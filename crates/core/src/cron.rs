@@ -212,8 +212,7 @@ impl Cron {
                 y += 1;
             }
             if self.month[m as usize] {
-                return NaiveDateTime::from_timestamp_opt(0, 0)
-                    .and_then(|_| chrono::NaiveDate::from_ymd_opt(y, m, 1))
+                return chrono::NaiveDate::from_ymd_opt(y, m, 1)
                     .and_then(|d| d.and_hms_opt(0, 0, 0));
             }
         }

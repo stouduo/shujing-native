@@ -639,6 +639,7 @@ pub struct ToolboxTab {
     pub hash: crate::toolbox::HashTool,
     pub cron: crate::toolbox::CronTool,
     pub regex: crate::toolbox::RegexTool,
+    pub sm4: crate::toolbox::Sm4Tool,
     pub jwt: crate::toolbox::JwtTool,
 }
 
@@ -668,6 +669,7 @@ impl Default for ToolboxTab {
             jwt: Default::default(),
             cron: Default::default(),
             regex: Default::default(),
+            sm4: Default::default(),
         }
     }
 }

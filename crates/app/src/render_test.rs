@@ -8684,6 +8684,41 @@ fn render_toolbox_hash() {
         tb.regex.pattern = r"(a+".into();
         tb.regex.text = "abc".into();
     });
+    // SM4:固定密钥/IV 保证可复现(密文取自 core 的 OpenSSL 基准同款算法)
+    const SM4_KEY: &str = "0123456789abcdeffedcba9876543210";
+    const SM4_IV: &str = "000102030405060708090a0b0c0d0e0f";
+    shot_tool("toolbox_sm4_enc", crate::toolbox::Tool::Sm4, |tb| {
+        tb.sm4.key = SM4_KEY.into();
+        tb.sm4.iv = SM4_IV.into();
+        tb.sm4.input = "数镜 SM4 加解密测试".into();
+    });
+    shot_tool("toolbox_sm4_ecb", crate::toolbox::Tool::Sm4, |tb| {
+        tb.sm4.mode = 0;
+        tb.sm4.key = SM4_KEY.into();
+        tb.sm4.input = "hello".into();
+    });
+    shot_tool("toolbox_sm4_dec", crate::toolbox::Tool::Sm4, |tb| {
+        tb.sm4.encrypt = false;
+        tb.sm4.key = SM4_KEY.into();
+        tb.sm4.iv = SM4_IV.into();
+        tb.sm4.in_fmt = 1;
+        tb.sm4.out_fmt = 0;
+        // 对应 CBC 加密 "数镜 SM4 加解密测试" 的密文,由 core 现算填入
+        let key: [u8; 16] = std::array::from_fn(|i| u8::from_str_radix(&SM4_KEY[2 * i..2 * i + 2], 16).unwrap());
+        let iv: [u8; 16] = std::array::from_fn(|i| u8::from_str_radix(&SM4_IV[2 * i..2 * i + 2], 16).unwrap());
+        let ct = shujing_core::sm4_tool::encrypt(
+            shujing_core::sm4_tool::Mode::Cbc,
+            &key,
+            Some(&iv),
+            "数镜 SM4 加解密测试".as_bytes(),
+        )
+        .unwrap();
+        tb.sm4.input = ct.iter().map(|b| format!("{b:02x}")).collect();
+    });
+    shot_tool("toolbox_sm4_error", crate::toolbox::Tool::Sm4, |tb| {
+        tb.sm4.key = "0123".into();
+        tb.sm4.input = "hello".into();
+    });
 }
 
 /// 测试用 HS256 令牌:签名现算(core 的 HMAC),只为驱动页面状态;
@@ -8896,8 +8931,106 @@ fn toolbox_regex_states() {
     assert_label_contains(&h, "unclosed group");
 }
 
-/// 断言页面上存在文本包含 `needle` 的节点(状态行/说明文字是 Label,
-/// 其文本落在 accesskit 节点的 value 上,不在 label)
+/// 页面上是否存在值包含 `needle` 的节点(输入框/输出框走 value)
+fn has_value(h: &egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>, needle: &str) -> bool {
+    h.query_all_by(|n: &egui_kittest::kittest::Node| {
+        n.value().map_or(false, |v| v.contains(needle))
+    })
+    .count()
+        > 0
+}
+
+/// SM4 页:默认态是 加密+CBC;密文与 OpenSSL 对拍值一致;点“解密”自动换成 Hex 进/文本出;
+/// CTR 等长;密钥过短报可读错误
+#[test]
+fn toolbox_sm4_states() {
+    use shujing_core::sm4_tool as sm4;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut app, idx) = hash_app(2);
+    app.auto_connect_done = true;
+    // 什么都不设:验证默认态(此前 derive(Default) 给的是 解密+ECB)
+    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+        tb.tool = crate::toolbox::Tool::Sm4;
+    }
+    let app = std::cell::RefCell::new(app);
+    let setup = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1200.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup.get() {
+                    setup.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                let mut b = app.borrow_mut();
+                draw_app(&mut b, ctx);
+            },
+            app,
+        );
+    h.run_steps(6);
+    let set = |h: &mut egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>, f: &dyn Fn(&mut crate::toolbox::Sm4Tool)| {
+        let mut b = h.state().borrow_mut();
+        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+            f(&mut tb.sm4);
+        }
+    };
+    let get = |h: &egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>| -> (bool, usize, usize, usize) {
+        let b = h.state().borrow();
+        match &b.tabs[idx].kind {
+            TabKind::Toolbox(tb) => (tb.sm4.encrypt, tb.sm4.mode, tb.sm4.in_fmt, tb.sm4.out_fmt),
+            _ => unreachable!(),
+        }
+    };
+    // 默认态:加密 + CBC + UTF-8 进 Hex 出
+    assert_eq!(get(&h), (true, 1, 0, 1), "默认态应为 加密+CBC");
+    // 加密结果与 OpenSSL `enc -sm4-cbc` 的输出一致(手工对拍过的值)
+    const KEY: &str = "0123456789abcdeffedcba9876543210";
+    const IV: &str = "000102030405060708090a0b0c0d0e0f";
+    const CT: &str = "ae9af277c972be224f68815bc6597dbcb93b6efe0e05856c1ffb960eb491ac19";
+    set(&mut h, &|s| {
+        s.key = KEY.into();
+        s.iv = IV.into();
+        s.input = "数镜 SM4 加解密测试".into();
+    });
+    h.run_steps(4);
+    assert!(has_value(&h, CT), "页面密文与 OpenSSL 不一致");
+    // 点"解密":方向、输入/输出格式一起换
+    h.get_by_label("解密").click();
+    h.run_steps(4);
+    assert_eq!(get(&h), (false, 1, 1, 0), "切到解密后应 Hex 进、文本出");
+    set(&mut h, &|s| s.input = CT.into());
+    h.run_steps(4);
+    assert!(has_value(&h, "数镜 SM4 加解密测试"), "解密应取回原文");
+    // CTR:流式,输出与输入等长(hello 5 字节 → 10 个十六进制字符)
+    set(&mut h, &|s| {
+        s.encrypt = true;
+        s.mode = 2;
+        s.in_fmt = 0;
+        s.out_fmt = 1;
+        s.input = "hello".into();
+    });
+    h.run_steps(4);
+    let want = sm4::encode_text(
+        sm4::TextFmt::Hex,
+        &sm4::encrypt(sm4::Mode::Ctr, &sm4::parse_hex16(KEY, "k").unwrap(), Some(&sm4::parse_hex16(IV, "i").unwrap()), b"hello").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(want.len(), 10);
+    assert!(has_value(&h, &want), "CTR 模式输出不对");
+    // 密钥过短:可读错误
+    set(&mut h, &|s| {
+        s.mode = 1;
+        s.key = "0123".into();
+    });
+    h.run_steps(4);
+    assert_label_contains(&h, "密钥必须是 16 字节(32 个十六进制字符),实际 2 字节");
+}
+
+
 fn assert_label_contains(
     h: &egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>,
     needle: &str,

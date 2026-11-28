@@ -5802,6 +5802,8 @@ dependencies = [
  "base64 0.22.1",
  "calamine",
  "chrono",
+ "cipher 0.5.2",
+ "ctr 0.10.1",
  "digest 0.10.7",
  "futures-util",
  "hmac 0.12.1",
@@ -5824,6 +5826,7 @@ dependencies = [
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
+ "sm4",
  "tiberius",
  "tokio",
  "tokio-postgres",
@@ -5902,6 +5905,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bdd58c3c93c3d278ca835519292445cb4b0d4dc59ccfdf7ceadaab3f8aeb4038"
 dependencies = [
  "version_check",
+]
+
+[[package]]
+name = "sm4"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ff2d621883cdeeaee6759d39f4bc8cd314b29db72b6ac3d6714b31422512ee11"
+dependencies = [
+ "cipher 0.5.2",
 ]
 
 [[package]]

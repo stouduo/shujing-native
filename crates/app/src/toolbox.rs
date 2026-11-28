@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 工具条目:(分类, 名称)。分类只用于导航分组
-const TOOLS: [(&str, &str, Tool); 8] = [
+const TOOLS: [(&str, &str, Tool); 9] = [
     ("编解码", "Base64 / URL / Hex", Tool::Codec),
     ("时间", "时间戳 ⇄ 日期", Tool::Timestamp),
     ("生成器", "UUID", Tool::Uuid),
@@ -20,6 +20,7 @@ const TOOLS: [(&str, &str, Tool); 8] = [
     ("令牌", "JWT", Tool::Jwt),
     ("定时", "Cron 表达式", Tool::Cron),
     ("文本", "正则测试", Tool::Regex),
+    ("加密", "SM4 国密", Tool::Sm4),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,6 +33,7 @@ pub enum Tool {
     Jwt,
     Cron,
     Regex,
+    Sm4,
 }
 
 pub fn draw_toolbox_view(ctx: &egui::Context, tab_id: &str, tb: &mut ToolboxTab) -> Vec<TabAction> {
@@ -79,6 +81,7 @@ pub fn draw_toolbox_view(ctx: &egui::Context, tab_id: &str, tb: &mut ToolboxTab)
             Tool::Jwt => draw_jwt(ui, &mut tb.jwt, wide, &mut actions),
             Tool::Cron => draw_cron(ui, &mut tb.cron, wide, &mut actions),
             Tool::Regex => draw_regex(ui, &mut tb.regex, wide, &mut actions),
+            Tool::Sm4 => draw_sm4(ui, &mut tb.sm4, wide, &mut actions),
         }
     });
     actions
@@ -1614,7 +1617,206 @@ fn draw_regex(
     }
 }
 
-/// 真机自截图用的样例令牌(现算 HS256,落在有效期内,展示"签名有效")
+// ---------------------------------------------------------------- SM4
+
+const SM4_MODES: [&str; 3] = ["ECB", "CBC", "CTR"];
+const TEXT_FMTS: [&str; 3] = ["UTF-8", "Hex", "Base64"];
+
+/// SM4 页状态。加密/解密、模式、密钥/IV(Hex)、输入输出格式;结果按全部输入缓存
+#[derive(Clone)]
+pub struct Sm4Tool {
+    /// true=加密 false=解密
+    pub encrypt: bool,
+    /// 0 ECB / 1 CBC / 2 CTR
+    pub mode: usize,
+    /// 密钥与 IV,十六进制
+    pub key: String,
+    pub iv: String,
+    pub input: String,
+    /// 输入/输出格式:0 UTF-8 / 1 Hex / 2 Base64
+    pub in_fmt: usize,
+    pub out_fmt: usize,
+    last: (bool, usize, String, String, String, usize, usize),
+    result: Option<Result<String, String>>,
+}
+
+impl Default for Sm4Tool {
+    fn default() -> Self {
+        Sm4Tool {
+            // 默认加密 + CBC(国密业务里最常见的组合),明文 UTF-8 进、密文 Hex 出
+            encrypt: true,
+            mode: 1,
+            key: String::new(),
+            iv: String::new(),
+            input: String::new(),
+            in_fmt: 0,
+            out_fmt: 1,
+            last: Default::default(),
+            result: None,
+        }
+    }
+}
+
+impl Sm4Tool {
+    fn text_fmt(i: usize) -> shujing_core::sm4_tool::TextFmt {
+        match i {
+            0 => shujing_core::sm4_tool::TextFmt::Utf8,
+            1 => shujing_core::sm4_tool::TextFmt::Hex,
+            _ => shujing_core::sm4_tool::TextFmt::Base64,
+        }
+    }
+
+    fn mode_of(i: usize) -> shujing_core::sm4_tool::Mode {
+        match i {
+            0 => shujing_core::sm4_tool::Mode::Ecb,
+            1 => shujing_core::sm4_tool::Mode::Cbc,
+            _ => shujing_core::sm4_tool::Mode::Ctr,
+        }
+    }
+
+    /// 任一输入变了才重算
+    fn refresh(&mut self) {
+        use shujing_core::sm4_tool as sm4;
+        let key = (
+            self.encrypt,
+            self.mode,
+            self.key.clone(),
+            self.iv.clone(),
+            self.input.clone(),
+            self.in_fmt,
+            self.out_fmt,
+        );
+        if key == self.last {
+            return;
+        }
+        self.last = key;
+        let mode = Self::mode_of(self.mode);
+        let run = || -> Result<String, String> {
+            let key = sm4::parse_hex16(&self.key, "密钥")?;
+            let iv_buf = if mode.needs_iv() {
+                Some(sm4::parse_hex16(&self.iv, "IV")?)
+            } else {
+                None
+            };
+            let iv = iv_buf.as_ref();
+            let bytes = sm4::decode_text(Self::text_fmt(self.in_fmt), &self.input)?;
+            let out = if self.encrypt {
+                sm4::encrypt(mode, &key, iv, &bytes)?
+            } else {
+                sm4::decrypt(mode, &key, iv, &bytes)?
+            };
+            sm4::encode_text(Self::text_fmt(self.out_fmt), &out)
+        };
+        self.result = Some(run());
+    }
+}
+
+/// 下拉框:返回选中的下标(值就是下标的十进制字符串)
+fn fmt_select(ui: &mut egui::Ui, id: &str, names: &[&str], selected: &mut usize) {
+    let opts: Vec<(String, String)> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (i.to_string(), n.to_string()))
+        .collect();
+    if let Some(v) = theme::select(ui, id, &selected.to_string(), &opts, 110.0) {
+        if let Ok(i) = v.parse() {
+            *selected = i;
+        }
+    }
+}
+
+/// 国密 SM4 加解密:ECB/CBC(PKCS#7)与 CTR;输入即输出
+fn draw_sm4(ui: &mut egui::Ui, t: &mut Sm4Tool, wide: f32, actions: &mut Vec<TabAction>) {
+    let p = theme::c();
+    ui.heading(RichText::new("SM4 国密").size(theme::fs_px(15.0)));
+    ui.add_space(8.0);
+    let dirs = ["加密", "解密"];
+    let before = usize::from(!t.encrypt);
+    let mut dir = before;
+    theme::form_tabs(ui, &dirs, &mut dir);
+    // 切换方向时把输入/输出格式换成顺手的默认(加密:文本→Hex;解密:Hex→文本)
+    if dir != before {
+        t.encrypt = dir == 0;
+        t.in_fmt = if t.encrypt { 0 } else { 1 };
+        t.out_fmt = if t.encrypt { 1 } else { 0 };
+    }
+    let mode = Sm4Tool::mode_of(t.mode);
+    theme::form_row(ui, "参数", |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("模式").size(theme::fs_px(11.5)).color(p.muted));
+            fmt_select(ui, "sm4-mode", &SM4_MODES, &mut t.mode);
+            ui.label(RichText::new("输入").size(theme::fs_px(11.5)).color(p.muted));
+            fmt_select(ui, "sm4-in", &TEXT_FMTS, &mut t.in_fmt);
+            ui.label(RichText::new("输出").size(theme::fs_px(11.5)).color(p.muted));
+            fmt_select(ui, "sm4-out", &TEXT_FMTS, &mut t.out_fmt);
+        })
+    });
+    theme::form_row(ui, "密钥", |ui| {
+        ui.horizontal(|ui| {
+            theme::field_hint(ui, "sm4-key", &mut t.key, 300.0, false, "16 字节,32 个十六进制字符");
+            if theme::button(ui, "随机", theme::BtnKind::Secondary).clicked() {
+                t.key = shujing_core::sm4_tool::random_hex16();
+            }
+        })
+    });
+    if mode.needs_iv() {
+        theme::form_row(ui, "IV", |ui| {
+            ui.horizontal(|ui| {
+                theme::field_hint(ui, "sm4-iv", &mut t.iv, 300.0, false, "16 字节,32 个十六进制字符");
+                if theme::button(ui, "随机", theme::BtnKind::Secondary).clicked() {
+                    t.iv = shujing_core::sm4_tool::random_hex16();
+                }
+            })
+        });
+    }
+    let in_label = if t.encrypt { "明文" } else { "密文" };
+    theme::form_field_multiline(ui, in_label, "sm4-in", &mut t.input, wide, 4);
+    t.refresh();
+
+    match &t.result {
+        None => {}
+        Some(Err(e)) => {
+            ui.add_space(6.0);
+            ui.label(RichText::new(e).size(theme::fs_px(12.0)).color(p.red));
+        }
+        Some(Ok(out)) => {
+            let mut shown = out.clone();
+            ui.add_space(6.0);
+            theme::form_row(ui, if t.encrypt { "密文" } else { "明文" }, |ui| {
+                theme::code_box(
+                    ui,
+                    "sm4-out",
+                    &mut shown,
+                    theme::fit_width(wide, ui.available_width()),
+                    4,
+                    "",
+                )
+            });
+            button_row(ui, |ui| {
+                let plain = out.clone();
+                if theme::button(ui, "复制输出", theme::BtnKind::Secondary).clicked() {
+                    actions.push(TabAction::CopyToClipboard {
+                        text: plain.clone(),
+                        toast: COPIED.into(),
+                    });
+                }
+                if theme::button(ui, "输出变输入", theme::BtnKind::Secondary).clicked()
+                    && !plain.is_empty()
+                {
+                    t.input = plain;
+                }
+            });
+        }
+    }
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("国密 SM4(GB/T 32907-2016)。ECB/CBC 用 PKCS#7 填充,CTR 为流式不填充;解密结果不是合法 UTF-8 时请把输出格式切到 Hex")
+            .size(theme::fs_px(11.0))
+            .color(p.muted),
+    );
+}
+
+
 pub fn toolbox_jwt_sample_for_shot() -> String {
     use base64::Engine as _;
     let b64 = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);

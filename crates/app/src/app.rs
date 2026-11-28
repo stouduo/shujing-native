@@ -740,6 +740,22 @@ impl ShujingApp {
                     }
                 }
             }
+            Ok("toolbox-sm4") => {
+                app.open_toolbox();
+                let idx = app
+                    .tabs
+                    .iter()
+                    .position(|t| matches!(&t.kind, TabKind::Toolbox(_)));
+                if let Some(i) = idx {
+                    app.active_tab = i;
+                    if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
+                        tb.tool = crate::toolbox::Tool::Sm4;
+                        tb.sm4.key = "0123456789abcdeffedcba9876543210".into();
+                        tb.sm4.iv = "000102030405060708090a0b0c0d0e0f".into();
+                        tb.sm4.input = "数镜 SM4 加解密测试".into();
+                    }
+                }
+            }
             Ok("toolbox-regex") => {
                 app.open_toolbox();
                 let idx = app
