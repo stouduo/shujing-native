@@ -1,0 +1,438 @@
+//! HTTP 客户端:方法/URL/请求头/请求体,后台异步发送,响应含状态/头/体/耗时。
+//!
+//! 这里的"正确"用真实往返定义:测试内起一个 std::net 微型 HTTP 服务器,
+//! 断言客户端发出的请求行/头/体逐字节到达、响应解析正确(状态/头/体/截断),
+//! 重定向与超时走真实 302 与真睡眠。请求体超过预览上限只截断显示,
+//! 原始大小如实报;curl 命令按 POSIX shell 单引号转义输出。
+
+use std::time::{Duration, Instant};
+
+/// 一次请求:方法/URL/头/体。body 的 content_type 由 UI 按 body 模式给
+/// (JSON/表单/原文),用户在头表里显式写了 Content-Type 时以用户为准
+#[derive(Debug, Clone, Default)]
+pub struct HttpRequest {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<RequestBody>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RequestBody {
+    pub content_type: String,
+    pub text: String,
+}
+
+/// 一次响应:状态/原因短语/响应头/体/耗时/是否发生重定向
+#[derive(Debug, Clone)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub reason: String,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+    /// 体超过预览上限被截断(原始大小在 body_bytes)
+    pub body_truncated: bool,
+    pub body_bytes: usize,
+    pub duration_ms: u64,
+    /// 跟随重定向后的最终 URL
+    pub final_url: String,
+    pub redirected: bool,
+}
+
+/// 响应体预览上限(1MB):预览框不渲染几 MB 文本,超出截断
+const MAX_BODY_PREVIEW: usize = 1_000_000;
+
+/// 发送请求。异步(调用方在 tokio runtime 上跑)
+pub async fn send(
+    req: &HttpRequest,
+    timeout: Duration,
+    follow_redirects: bool,
+) -> Result<HttpResponse, String> {
+    let url = req.url.trim();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("URL 需以 http:// 或 https:// 开头".into());
+    }
+    let method = if req.method.trim().is_empty() {
+        "GET"
+    } else {
+        req.method.trim()
+    };
+    let verb = reqwest::Method::from_bytes(method.to_uppercase().as_bytes())
+        .map_err(|_| format!("未知方法: {method}"))?;
+    let mut builder = reqwest::Client::builder().timeout(timeout);
+    if !follow_redirects {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+    }
+    let client = builder.build().map_err(|e| e.to_string())?;
+    let mut rb = client.request(verb, url);
+    for (k, v) in &req.headers {
+        if k.trim().is_empty() {
+            continue;
+        }
+        rb = rb.header(k.trim(), v);
+    }
+    if let Some(body) = &req.body {
+        // 用户没写 Content-Type 才按 body 模式补
+        if !body.text.is_empty()
+            && !req
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        {
+            rb = rb.header("Content-Type", &body.content_type);
+        }
+        rb = rb.body(body.text.clone());
+    }
+    let started = Instant::now();
+    let resp = rb.send().await.map_err(readable_err)?;
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let status = resp.status().as_u16();
+    let reason = resp.status().canonical_reason().unwrap_or("").to_string();
+    let final_url = resp.url().to_string();
+    let redirected = final_url != url;
+    let headers: Vec<(String, String)> = resp
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
+        .collect();
+    let bytes = resp.bytes().await.map_err(readable_err)?;
+    let body_bytes = bytes.len();
+    let (body, body_truncated) = if body_bytes > MAX_BODY_PREVIEW {
+        (
+            String::from_utf8_lossy(&bytes[..MAX_BODY_PREVIEW]).into_owned(),
+            true,
+        )
+    } else {
+        (String::from_utf8_lossy(&bytes).into_owned(), false)
+    };
+    Ok(HttpResponse {
+        status,
+        reason,
+        headers,
+        body,
+        body_truncated,
+        body_bytes,
+        duration_ms,
+        final_url,
+        redirected,
+    })
+}
+
+/// reqwest 错误转人话:超时/连接失败是常见两类,点明而不是甩 error 链
+fn readable_err(e: reqwest::Error) -> String {
+    if e.is_timeout() {
+        format!("请求超时(超过设定时限): {e}")
+    } else if e.is_connect() {
+        format!("连接失败: {e}")
+    } else {
+        e.to_string()
+    }
+}
+
+/// 导出为 POSIX shell 的 cURL 命令(单引号包裹,内部单引号按 '\'')
+pub fn to_curl(req: &HttpRequest) -> String {
+    fn shq(s: &str) -> String {
+        format!("'{}'", s.replace('\'', r"'\''"))
+    }
+    let method = if req.method.trim().is_empty() {
+        "GET"
+    } else {
+        req.method.trim()
+    };
+    let mut out = format!("curl -X {} {}", method, shq(req.url.trim()));
+    for (k, v) in &req.headers {
+        if k.trim().is_empty() {
+            continue;
+        }
+        out += &format!(" -H {}", shq(&format!("{k}: {v}")));
+    }
+    if let Some(body) = &req.body {
+        if !body.text.is_empty() {
+            // 与 send 一致:用户已写 Content-Type 头时不重复补
+            let user_ct = req
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
+            if !user_ct {
+                out += &format!(" -H {}", shq(&format!("Content-Type: {}", body.content_type)));
+            }
+            out += &format!(" --data-raw {}", shq(&body.text));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpListener};
+    use std::sync::{Arc, Mutex};
+
+    /// 测试内微型 HTTP 服务器:每个连接读一个完整请求(头+按 Content-Length 的体),
+    /// 交给 handler 回响应字节,然后关连接;收到的请求原文都存进 Arc 供断言
+    fn start_server(
+        handler: impl Fn(&str) -> Vec<u8> + Send + 'static,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let recv2 = received.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut s = match stream {
+                    Ok(s) => s,
+                    Err(_) => break,
+                };
+                let (req_text, leftover_closed) = match read_request(&mut s) {
+                    Ok(x) => x,
+                    Err(_) => break,
+                };
+                recv2.lock().unwrap().push(req_text.clone());
+                let resp = handler(&req_text);
+                let _ = s.write_all(&resp);
+                let _ = s.flush();
+                let _ = s.shutdown(Shutdown::Both);
+                if leftover_closed {
+                    break;
+                }
+            }
+        });
+        (format!("http://{addr}"), received)
+    }
+
+    /// 读到 \r\n\r\n 后按 Content-Length 把体读满;返回请求原文
+    fn read_request(s: &mut std::net::TcpStream) -> std::io::Result<(String, bool)> {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let head_end = loop {
+            let n = s.read(&mut tmp)?;
+            if n == 0 {
+                return Ok((String::from_utf8_lossy(&buf).into_owned(), true));
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break i;
+            }
+        };
+        let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
+        let cl: usize = head
+            .split("content-length:")
+            .nth(1)
+            .map(|x| {
+                x.lines()
+                    .next()
+                    .unwrap_or("0")
+                    .trim()
+                    .parse()
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0);
+        let want = head_end + 4 + cl;
+        while buf.len() < want {
+            let n = s.read(&mut tmp)?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        }
+        Ok((
+            String::from_utf8_lossy(&buf[..want.min(buf.len())]).into_owned(),
+            false,
+        ))
+    }
+
+    fn http_resp(status: u16, reason: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+        let mut out = format!("HTTP/1.1 {status} {reason}\r\n");
+        for (k, v) in headers {
+            out += &format!("{k}: {v}\r\n");
+        }
+        out += &format!("Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+        let mut b = out.into_bytes();
+        b.extend_from_slice(body);
+        b
+    }
+
+    fn req_text_has(req: &str, needle: &str) -> bool {
+        req.contains(needle)
+    }
+
+    /// GET 往返:请求行/自定义头逐字节到达;响应状态/头/体解析正确
+    #[tokio::test(flavor = "multi_thread")]
+    async fn get_roundtrip() {
+        let (base, received) = start_server(move |_| {
+            http_resp(200, "OK", &[("X-Test", "1")], b"hello from test")
+        });
+        let req = HttpRequest {
+            method: "GET".into(),
+            url: format!("{base}/api?x=1"),
+            headers: vec![("X-Marker".into(), "1".into())],
+            body: None,
+        };
+        let resp = send(&req, Duration::from_secs(5), true).await.unwrap();
+        let sent = received.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        let r0 = &sent[0];
+        assert!(req_text_has(r0, "GET /api?x=1 HTTP/1.1"), "请求行: {r0}");
+        assert!(req_text_has(r0, "host:"), "Host 头应有(reqwest 发小写头名): {r0}");
+        // http crate 把头名规范化为小写,用户传 X-Marker 落到线上是 x-marker
+        assert!(req_text_has(r0, "x-marker: 1"), "自定义头应到达: {r0}");
+        drop(sent);
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.reason, "OK");
+        assert!(resp.headers.iter().any(|(k, v)| k == "x-test" && v == "1"), "响应头: {:?}", resp.headers);
+        assert_eq!(resp.body, "hello from test");
+        assert!(!resp.body_truncated);
+        assert_eq!(resp.body_bytes, 15);
+        assert_eq!(resp.final_url, req.url, "无重定向时 final_url == 请求 URL");
+        assert!(!resp.redirected);
+        assert!(resp.duration_ms < 10_000);
+    }
+
+    /// POST JSON:体原样到达,Content-Type 按体模式自动补(用户没写时)
+    #[tokio::test(flavor = "multi_thread")]
+    async fn post_json_roundtrip() {
+        let (base, received) = start_server(move |_| http_resp(201, "Created", &[], b"{}"));
+        let req = HttpRequest {
+            method: "POST".into(),
+            url: format!("{base}/users"),
+            headers: vec![],
+            body: Some(RequestBody {
+                content_type: "application/json".into(),
+                text: r#"{"name":"张三","n":42}"#.into(),
+            }),
+        };
+        let resp = send(&req, Duration::from_secs(5), true).await.unwrap();
+        let sent = received.lock().unwrap();
+        let r0 = &sent[0];
+        assert!(req_text_has(r0, "POST /users HTTP/1.1"), "请求行: {r0}");
+        assert!(
+            req_text_has(r0, "content-type: application/json"),
+            "自动补 Content-Type(原文 Content-Type): {r0}"
+        );
+        assert!(req_text_has(r0, r#""name":"张三""#), "体应原样到达: {r0}");
+        drop(sent);
+        assert_eq!(resp.status, 201);
+        assert_eq!(resp.reason, "Created");
+    }
+
+    /// 用户显式写了 Content-Type 时以用户为准,不重复补
+    #[tokio::test(flavor = "multi_thread")]
+    async fn user_content_type_wins() {
+        let (base, received) = start_server(move |_| http_resp(200, "OK", &[], b"ok"));
+        let req = HttpRequest {
+            method: "POST".into(),
+            url: format!("{base}/up"),
+            headers: vec![("Content-Type".into(), "text/csv".into())],
+            body: Some(RequestBody {
+                content_type: "application/json".into(),
+                text: "a,b".into(),
+            }),
+        };
+        send(&req, Duration::from_secs(5), true).await.unwrap();
+        let sent = received.lock().unwrap();
+        let r0 = &sent[0];
+        assert!(req_text_has(r0, "content-type: text/csv"), "{r0}");
+        assert!(!req_text_has(r0, "application/json"), "不应重复补: {r0}");
+    }
+
+    /// 重定向:跟随到底(302→200,final_url 变),不跟随则原样回 302
+    #[tokio::test(flavor = "multi_thread")]
+    async fn redirect_follow_and_not() {
+        let (base, _received) = start_server(move |req| {
+            if req.starts_with("GET /a ") {
+                http_resp(302, "Moved Permanently", &[("Location", "/b")], b"")
+            } else {
+                http_resp(200, "OK", &[], b"final landing")
+            }
+        });
+        let make = || HttpRequest {
+            method: "GET".into(),
+            url: format!("{base}/a"),
+            headers: vec![],
+            body: None,
+        };
+        let resp = send(&make(), Duration::from_secs(5), true).await.unwrap();
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body, "final landing");
+        assert!(resp.final_url.ends_with("/b"), "final_url 应是跳转后: {}", resp.final_url);
+        assert!(resp.redirected);
+        let resp = send(&make(), Duration::from_secs(5), false).await.unwrap();
+        assert_eq!(resp.status, 302, "不跟随应停在 302");
+        // reason 是按状态码查的 canonical_reason(302→Found),不是服务器短语
+        assert_eq!(resp.reason, "Found");
+        assert!(!resp.redirected);
+    }
+
+    /// 超时:服务器睡得比时限久,如实报超时而不是挂起
+    #[tokio::test(flavor = "multi_thread")]
+    async fn timeout_is_error() {
+        let (base, _received) = start_server(move |_| {
+            std::thread::sleep(Duration::from_millis(600));
+            http_resp(200, "OK", &[], b"late")
+        });
+        let req = HttpRequest {
+            method: "GET".into(),
+            url: format!("{base}/slow"),
+            headers: vec![],
+            body: None,
+        };
+        let err = send(&req, Duration::from_millis(150), true).await.unwrap_err();
+        assert!(err.contains("超时"), "应点明超时: {err}");
+    }
+
+    /// 非法 URL:可读错误点明要求,不是 reqwest 的底层报错
+    #[tokio::test]
+    async fn invalid_url_is_readable_error() {
+        for url in ["", "  ", "htp://x", "ftp://a", "/local/path"] {
+            let err = send(
+                &HttpRequest { url: url.into(), ..Default::default() },
+                Duration::from_secs(5),
+                true,
+            )
+            .await
+            .unwrap_err();
+            assert!(err.contains("http://"), "{url}: {err}");
+        }
+    }
+
+    /// cURL 导出:方法/URL/头/体齐,单引号按 shell 规则转义,无体时无 --data-raw
+    #[test]
+    fn curl_export() {
+        let req = HttpRequest {
+            method: "POST".into(),
+            url: "https://api.example.com/v1/u".into(),
+            headers: vec![("X-Note".into(), "it's a \"test\"".into())],
+            body: Some(RequestBody {
+                content_type: "application/json".into(),
+                text: r#"{"a":1}"#.into(),
+            }),
+        };
+        let c = to_curl(&req);
+        assert!(c.starts_with("curl -X POST 'https://api.example.com/v1/u'"), "{c}");
+        assert!(c.contains(r#"-H 'X-Note: it'\''s a "test"'"#), "单引号转义: {c}");
+        assert!(c.contains("-H 'Content-Type: application/json'"), "{c}");
+        assert!(c.contains(r#"--data-raw '{"a":1}'"#), "{c}");
+        let bare = to_curl(&HttpRequest { url: "https://a.b/".into(), ..Default::default() });
+        assert_eq!(bare, "curl -X GET 'https://a.b/'");
+        assert!(!bare.contains("--data-raw"), "无体不应带 --data-raw: {bare}");
+    }
+
+    /// 大响应:体按上限截断预览,原始大小如实报
+    #[tokio::test(flavor = "multi_thread")]
+    async fn large_body_truncated() {
+        let big = vec![b'x'; MAX_BODY_PREVIEW + 500_000];
+        let (base, _received) = start_server(move |_| http_resp(200, "OK", &[], &big));
+        let req = HttpRequest { url: format!("{base}/big"), ..Default::default() };
+        let resp = send(&req, Duration::from_secs(10), true).await.unwrap();
+        assert!(resp.body_truncated);
+        assert_eq!(resp.body_bytes, MAX_BODY_PREVIEW + 500_000);
+        assert_eq!(resp.body.len(), MAX_BODY_PREVIEW);
+        // 小响应不截断
+        let (base2, _) = start_server(move |_| http_resp(200, "OK", &[], b"tiny"));
+        let req = HttpRequest { url: format!("{base2}/tiny"), ..Default::default() };
+        let resp = send(&req, Duration::from_secs(5), true).await.unwrap();
+        assert!(!resp.body_truncated);
+        assert_eq!(resp.body, "tiny");
+    }
+}

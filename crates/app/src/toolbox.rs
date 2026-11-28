@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 工具条目:(分类, 名称)。分类只用于导航分组
-const TOOLS: [(&str, &str, Tool); 10] = [
+const TOOLS: [(&str, &str, Tool); 11] = [
     ("编解码", "Base64 / URL / Hex", Tool::Codec),
     ("时间", "时间戳 ⇄ 日期", Tool::Timestamp),
     ("生成器", "UUID", Tool::Uuid),
@@ -22,6 +22,7 @@ const TOOLS: [(&str, &str, Tool); 10] = [
     ("定时", "Cron 表达式", Tool::Cron),
     ("文本", "正则测试", Tool::Regex),
     ("加密", "SM4 国密", Tool::Sm4),
+    ("网络", "HTTP 客户端", Tool::Http),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,6 +37,7 @@ pub enum Tool {
     Cron,
     Regex,
     Sm4,
+    Http,
 }
 
 pub fn draw_toolbox_view(ctx: &egui::Context, tab_id: &str, tb: &mut ToolboxTab) -> Vec<TabAction> {
@@ -85,6 +87,7 @@ pub fn draw_toolbox_view(ctx: &egui::Context, tab_id: &str, tb: &mut ToolboxTab)
             Tool::Cron => draw_cron(ui, &mut tb.cron, wide, &mut actions),
             Tool::Regex => draw_regex(ui, &mut tb.regex, wide, &mut actions),
             Tool::Sm4 => draw_sm4(ui, &mut tb.sm4, wide, &mut actions),
+            Tool::Http => draw_http(ui, tab_id, &mut tb.http, wide, &mut actions),
         }
     });
     actions
@@ -2211,6 +2214,293 @@ pub fn toolbox_faker_field_for_test(
             param: param.into(),
         },
     )
+}
+
+// ---------------------------------------------------------------- HTTP 客户端
+
+const HTTP_METHODS: [&str; 7] = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
+const HTTP_BODY_MODES: [&str; 4] = ["无", "JSON", "表单", "原文"];
+
+/// HTTP 客户端页状态:请求(方法/URL/头/体)+ 选项。发送走后台任务,
+/// 结果按代次回填(重复发送/关标签后的迟到消息丢弃)
+#[derive(Clone)]
+pub struct HttpTool {
+    pub method: usize,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    /// 0 无 / 1 JSON / 2 表单 / 3 原文
+    pub body_mode: usize,
+    pub body: String,
+    pub follow: bool,
+    pub timeout_s: String,
+    /// 发送代次:每次发送 +1
+    gen: u64,
+    pub running: bool,
+    pub result: Option<Result<shujing_core::http_tool::HttpResponse, String>>,
+}
+
+impl Default for HttpTool {
+    fn default() -> Self {
+        HttpTool {
+            method: 0,
+            url: String::new(),
+            headers: Vec::new(),
+            body_mode: 0,
+            body: String::new(),
+            follow: true,
+            timeout_s: "30".into(),
+            gen: 0,
+            running: false,
+            result: None,
+        }
+    }
+}
+
+impl HttpTool {
+    /// 页面当前输入 → 请求(体模式决定 content_type;用户写了 Content-Type 头
+    /// 时 core 侧以头为准)
+    pub fn build_request(&self) -> shujing_core::http_tool::HttpRequest {
+        let body = match self.body_mode {
+            0 => None,
+            1 => Some(shujing_core::http_tool::RequestBody {
+                content_type: "application/json".into(),
+                text: self.body.clone(),
+            }),
+            2 => Some(shujing_core::http_tool::RequestBody {
+                content_type: "application/x-www-form-urlencoded".into(),
+                text: self.body.clone(),
+            }),
+            _ => Some(shujing_core::http_tool::RequestBody {
+                content_type: "text/plain".into(),
+                text: self.body.clone(),
+            }),
+        };
+        shujing_core::http_tool::HttpRequest {
+            method: HTTP_METHODS[self.method].into(),
+            url: self.url.clone(),
+            headers: self.headers.clone(),
+            body,
+        }
+    }
+
+    /// 开始一次发送:标记 running 并返回要发的请求(running 中不发)
+    pub fn start_send(&mut self) -> Option<shujing_core::http_tool::HttpRequest> {
+        if self.running {
+            return None;
+        }
+        self.gen += 1;
+        self.running = true;
+        Some(self.build_request())
+    }
+
+    /// 当前发送代次(事件回填用)
+    pub fn gen(&self) -> u64 {
+        self.gen
+    }
+
+    /// 事件回填:代次不匹配 = 已重新发送/关标签后的迟到消息,丢弃
+    pub fn finish(
+        &mut self,
+        gen: u64,
+        result: Result<shujing_core::http_tool::HttpResponse, String>,
+    ) {
+        if gen != self.gen {
+            return;
+        }
+        self.running = false;
+        self.result = Some(result);
+    }
+}
+
+/// 字节数的人话显示(B/KB/MB)
+fn fmt_bytes(n: usize) -> String {
+    if n < 1024 {
+        format!("{n} B")
+    } else if n < 1024 * 1024 {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    } else {
+        format!("{:.2} MB", n as f64 / (1024.0 * 1024.0))
+    }
+}
+
+/// HTTP 客户端:方法/URL/头/体 + 发送(后台);响应状态/头/体/耗时
+fn draw_http(
+    ui: &mut egui::Ui,
+    tab_id: &str,
+    t: &mut HttpTool,
+    wide: f32,
+    actions: &mut Vec<TabAction>,
+) {
+    let p = theme::c();
+    ui.heading(RichText::new("HTTP 客户端").size(theme::fs_px(15.0)));
+    ui.add_space(8.0);
+    let avail = ui.available_width();
+    let (w_method, w_send) = (96.0, 72.0);
+    let w_url = (avail - w_method - w_send - 16.0).max(180.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        fmt_select(ui, "http-method", &HTTP_METHODS, &mut t.method);
+        theme::field_hint(ui, "http-url", &mut t.url, w_url, false, "https://api.example.com/v1/…");
+        let btn = if t.running {
+            theme::button(ui, "发送中…", theme::BtnKind::Secondary)
+        } else {
+            theme::button(ui, "发送", theme::BtnKind::Primary)
+        };
+        if btn.clicked() {
+            actions.push(TabAction::HttpSend { tab_id: tab_id.to_string() });
+        }
+    });
+    ui.add_space(4.0);
+    theme::form_row(ui, "选项", |ui| {
+        ui.horizontal(|ui| {
+            theme::checkbox(ui, &mut t.follow, "跟随重定向");
+            ui.label(RichText::new("超时").size(theme::fs_px(11.5)).color(p.muted));
+            theme::field_hint(ui, "http-timeout", &mut t.timeout_s, 56.0, false, "30");
+            ui.label(RichText::new("秒").size(theme::fs_px(11.5)).color(p.muted));
+        })
+    });
+
+    // 请求头:名/值/删;删除收集到行尾统一应用(避免同帧 id 复用)
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("请求头")
+            .size(theme::fs_px(12.0))
+            .strong()
+            .color(p.text),
+    );
+    ui.add_space(2.0);
+    let w_hk = 160.0;
+    let w_hv = (avail - w_hk - w_send - 16.0).max(120.0);
+    let mut remove: Option<usize> = None;
+    ui.spacing_mut().item_spacing.y = 4.0;
+    for (i, (k, v)) in t.headers.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            theme::field_hint(ui, &format!("http-hk-{i}"), k, w_hk, false, "名称");
+            theme::field_hint(ui, &format!("http-hv-{i}"), v, w_hv, false, "值");
+            if theme::button(ui, "✕", theme::BtnKind::Secondary).clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        t.headers.remove(i);
+    }
+    if theme::button(ui, "+ 添加头", theme::BtnKind::Secondary).clicked() {
+        t.headers.push((String::new(), String::new()));
+    }
+
+    // 请求体
+    ui.add_space(6.0);
+    theme::form_tabs(ui, &HTTP_BODY_MODES, &mut t.body_mode);
+    if t.body_mode > 0 {
+        theme::form_field_multiline(ui, "内容", "http-body", &mut t.body, wide, 3);
+        let ct = match t.body_mode {
+            1 => "application/json",
+            2 => "application/x-www-form-urlencoded",
+            _ => "text/plain",
+        };
+        ui.label(
+            RichText::new(format!("发送时自动带 Content-Type: {ct}(头表里写了则以头表为准)"))
+                .size(theme::fs_px(11.0))
+                .color(p.muted),
+        );
+    }
+
+    // 响应区
+    ui.add_space(10.0);
+    if t.running {
+        ui.label(
+            RichText::new("发送中…")
+                .size(theme::fs_px(12.5))
+                .color(p.accent),
+        );
+    }
+    match &t.result {
+        None => {}
+        Some(Err(e)) => {
+            ui.label(RichText::new(e).size(theme::fs_px(12.0)).color(p.red));
+        }
+        Some(Ok(r)) => {
+            let st_color = if r.status < 400 {
+                p.green
+            } else {
+                p.red
+            };
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("{} {}", r.status, r.reason))
+                        .size(theme::fs_px(13.5))
+                        .strong()
+                        .color(st_color),
+                );
+                ui.label(
+                    RichText::new(format!("· {} · {}", r.duration_ms, fmt_bytes(r.body_bytes)))
+                        .size(theme::fs_px(12.0))
+                        .color(p.muted),
+                );
+            });
+            if r.redirected {
+                ui.label(
+                    RichText::new(format!("已重定向 → {}", r.final_url))
+                        .size(theme::fs_px(11.5))
+                        .color(p.muted),
+                );
+            }
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!("响应头({})", r.headers.len()))
+                    .size(theme::fs_px(12.0))
+                    .strong()
+                    .color(p.text),
+            );
+            ui.spacing_mut().item_spacing.y = 1.0;
+            for (k, v) in &r.headers {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(k.clone()).font(theme::mono(11.5)).color(p.muted));
+                    ui.label(RichText::new(v.clone()).font(theme::mono(11.5)).color(p.text));
+                });
+            }
+            ui.add_space(4.0);
+            let mut shown = r.body.clone();
+            theme::form_row(ui, "响应体", |ui| {
+                theme::code_box(
+                    ui,
+                    "http-body-out",
+                    &mut shown,
+                    theme::fit_width(wide, ui.available_width()),
+                    8,
+                    "",
+                )
+            });
+            if r.body_truncated {
+                ui.label(
+                    RichText::new(format!(
+                        "预览截断,共 {} 字节;完整内容请用「复制响应体」",
+                        fmt_bytes(r.body_bytes)
+                    ))
+                    .size(theme::fs_px(11.0))
+                    .color(p.muted),
+                );
+            }
+            button_row(ui, |ui| {
+                let body_text = r.body.clone();
+                if theme::button(ui, "复制响应体", theme::BtnKind::Secondary).clicked() {
+                    actions.push(TabAction::CopyToClipboard { text: body_text, toast: COPIED.into() });
+                }
+                let curl = shujing_core::http_tool::to_curl(&t.build_request());
+                if theme::button(ui, "复制 cURL", theme::BtnKind::Secondary).clicked() {
+                    actions.push(TabAction::CopyToClipboard { text: curl, toast: COPIED.into() });
+                }
+            });
+        }
+    }
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("请求由后台线程发出,超时/连接失败如实报告;响应体超过 1 MB 只预览前 1 MB,原始大小如实报")
+            .size(theme::fs_px(11.0))
+            .color(p.muted),
+    );
 }
 
 pub fn toolbox_jwt_sample_for_shot() -> String {

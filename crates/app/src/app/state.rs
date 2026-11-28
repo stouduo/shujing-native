@@ -641,6 +641,7 @@ pub struct ToolboxTab {
     pub regex: crate::toolbox::RegexTool,
     pub sm4: crate::toolbox::Sm4Tool,
     pub faker: crate::toolbox::FakerTool,
+    pub http: crate::toolbox::HttpTool,
     pub jwt: crate::toolbox::JwtTool,
 }
 
@@ -672,6 +673,7 @@ impl Default for ToolboxTab {
             regex: Default::default(),
             sm4: Default::default(),
             faker: Default::default(),
+            http: Default::default(),
         }
     }
 }

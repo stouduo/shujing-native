@@ -212,6 +212,11 @@ pub enum BgEvent {
         gen: u64,
         result: Result<shujing_core::hashing::FileDigests, String>,
     },
+    ToolboxHttpDone {
+        tab_id: String,
+        gen: u64,
+        result: Result<shujing_core::http_tool::HttpResponse, String>,
+    },
     ConnectDone {
         conn_id: String,
         result: Result<String, String>,
@@ -751,6 +756,27 @@ impl ShujingApp {
                     if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
                         tb.tool = crate::toolbox::Tool::Faker;
                         tb.faker.rows = "8".into();
+                    }
+                }
+            }
+            Ok("toolbox-http") => {
+                app.open_toolbox();
+                let idx = app
+                    .tabs
+                    .iter()
+                    .position(|t| matches!(&t.kind, TabKind::Toolbox(_)));
+                if let Some(i) = idx {
+                    app.active_tab = i;
+                    if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
+                        tb.tool = crate::toolbox::Tool::Http;
+                        tb.http.method = 1; // POST
+                        tb.http.url = "https://api.example.com/v1/users".into();
+                        tb.http.headers = vec![
+                            ("Authorization".into(), "Bearer demo-token".into()),
+                            ("X-Trace-Id".into(), "shot-001".into()),
+                        ];
+                        tb.http.body_mode = 1;
+                        tb.http.body = r#"{"name":"张三","role":"admin"}"#.into();
                     }
                 }
             }
@@ -1503,6 +1529,36 @@ impl ShujingApp {
                 tab_id: tid,
                 gen,
                 result: result.map_err(|e| e.to_string()),
+            });
+        });
+    }
+
+    /// 工具箱·HTTP 客户端:后台异步发送当前请求,结果按代次回填
+    pub fn toolbox_http_send(&mut self, tab_id: &str) {
+        let Some(tb) = self.toolbox_tab_mut(tab_id) else {
+            return;
+        };
+        let timeout = match tb.http.timeout_s.trim().parse::<u64>() {
+            Ok(n) if (1..=300).contains(&n) => std::time::Duration::from_secs(n),
+            _ => {
+                tb.http.running = false;
+                tb.http.result = Some(Err("超时应是 1..300 的整数秒".into()));
+                return;
+            }
+        };
+        let follow = tb.http.follow;
+        let Some(req) = tb.http.start_send() else {
+            return;
+        };
+        let gen = tb.http.gen();
+        let tx = self.event_tx.clone();
+        let tid = tab_id.to_string();
+        net::spawn(async move {
+            let result = shujing_core::http_tool::send(&req, timeout, follow).await;
+            let _ = tx.send(BgEvent::ToolboxHttpDone {
+                tab_id: tid,
+                gen,
+                result,
             });
         });
     }
@@ -6429,6 +6485,12 @@ impl ShujingApp {
                             f.error = None;
                         }
                         Err(e) => f.error = Some(e),
+                    }
+                }
+                BgEvent::ToolboxHttpDone { tab_id, gen, result } => {
+                    if let Some(tb) = self.toolbox_tab_mut(&tab_id) {
+                        tb.http.finish(gen, result);
+                        dirty = true;
                     }
                 }
                 BgEvent::SearchDone {

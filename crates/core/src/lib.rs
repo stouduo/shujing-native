@@ -11,6 +11,7 @@ pub mod faker;
 pub mod kafka;
 pub mod kv;
 pub mod history;
+pub mod http_tool;
 pub mod lineage;
 #[cfg(feature = "heavy-mw")]
 pub mod mqtt;

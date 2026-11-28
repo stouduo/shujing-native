@@ -344,6 +344,10 @@ pub enum TabAction {
         tab_id: String,
         path: std::path::PathBuf,
     },
+    /// 工具箱·HTTP 客户端:发送当前请求,后台异步
+    HttpSend {
+        tab_id: String,
+    },
     /// 打开配置中心控制台
     OpenKvConsole {
         conn_id: String,
@@ -5059,6 +5063,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
         TabAction::PreviewParquet => app.preview_parquet_file(),
         TabAction::HashPickFile { tab_id } => app.toolbox_hash_pick(&tab_id),
         TabAction::HashFile { tab_id, path } => app.toolbox_hash_start(&tab_id, path),
+        TabAction::HttpSend { tab_id } => app.toolbox_http_send(&tab_id),
         TabAction::OpenTransfer { conn_id, db, table } => {
             app.open_transfer(&conn_id, db.as_deref(), &table)
         }

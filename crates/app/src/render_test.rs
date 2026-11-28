@@ -9223,6 +9223,269 @@ fn toolbox_faker_states() {
     assert_label_contains(&h, "至少生成 1 行");
 }
 
+/// 测试内微型 HTTP 服务器:每连接读一个完整请求,交给 handler 回响应;
+/// 返回 base URL(http://127.0.0.1:port)。与 core::http_tool 测试同款
+fn http_test_server(handler: impl Fn(&str) -> Vec<u8> + Send + 'static) -> String {
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpListener};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut s = match stream {
+                Ok(s) => s,
+                Err(_) => break,
+            };
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let head_end = loop {
+                let n = match s.read(&mut tmp) {
+                    Ok(0) | Err(_) => break usize::MAX,
+                    Ok(n) => n,
+                };
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break i;
+                }
+            };
+            if head_end == usize::MAX {
+                let _ = s.shutdown(Shutdown::Both);
+                continue;
+            }
+            let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
+            let cl: usize = head
+                .split("content-length:")
+                .nth(1)
+                .and_then(|x| x.lines().next().and_then(|l| l.trim().parse().ok()))
+                .unwrap_or(0);
+            let want = head_end + 4 + cl;
+            while buf.len() < want {
+                let n = match s.read(&mut tmp) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                buf.extend_from_slice(&tmp[..n]);
+            }
+            let req = String::from_utf8_lossy(&buf[..want.min(buf.len())]).into_owned();
+            let resp = handler(&req);
+            let _ = s.write_all(&resp);
+            let _ = s.flush();
+            let _ = s.shutdown(Shutdown::Both);
+        }
+    });
+    format!("http://{addr}")
+}
+
+fn http_resp_bytes(status: u16, reason: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+    let mut out = format!("HTTP/1.1 {status} {reason}\r\n");
+    for (k, v) in headers {
+        out += &format!("{k}: {v}\r\n");
+    }
+    out += &format!("Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+    let mut b = out.into_bytes();
+    b.extend_from_slice(body);
+    b
+}
+
+/// 工具箱快照:HTTP 客户端五种状态(空表单 / 已填 POST / 有响应 / 请求错误 / 最小窗宽)
+#[test]
+fn render_toolbox_http() {
+    let shot = |name: &str, w: f32, setup: fn(&mut crate::toolbox::HttpTool)| {
+        let (mut app, idx) = hash_app(2);
+        if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+            tb.tool = crate::toolbox::Tool::Http;
+            setup(&mut tb.http);
+        }
+        let app = std::cell::RefCell::new(app);
+        render(name, w, 720.0, true, move |ctx| {
+            let mut b = app.borrow_mut();
+            draw_app(&mut b, ctx);
+        });
+    };
+    shot("toolbox_http_form", 1200.0, |_: &mut crate::toolbox::HttpTool| {});
+    shot("toolbox_http_filled", 1200.0, |h: &mut crate::toolbox::HttpTool| {
+        h.method = 1;
+        h.url = "https://api.example.com/v1/users".into();
+        h.headers = vec![
+            ("Authorization".into(), "Bearer demo-token".into()),
+            ("X-Trace-Id".into(), "shot-001".into()),
+        ];
+        h.body_mode = 1;
+        h.body = r#"{"name":"张三","role":"admin"}"#.into();
+    });
+    shot("toolbox_http_response", 1200.0, |h: &mut crate::toolbox::HttpTool| {
+        h.url = "http://127.0.0.1:9/v1/users".into();
+        h.result = Some(Ok(shujing_core::http_tool::HttpResponse {
+            status: 200,
+            reason: "OK".into(),
+            headers: vec![
+                ("content-type".into(), "application/json".into()),
+                ("x-request-id".into(), "req-20261129-001".into()),
+            ],
+            body: "{\n  \"id\": 42,\n  \"name\": \"张三\"\n}".into(),
+            body_truncated: false,
+            body_bytes: 31,
+            duration_ms: 34,
+            final_url: "http://127.0.0.1:9/v1/users".into(),
+            redirected: false,
+        }));
+    });
+    shot("toolbox_http_error", 1200.0, |h: &mut crate::toolbox::HttpTool| {
+        h.url = "htp://bad.example.com".into();
+        h.result = Some(Err("URL 需以 http:// 或 https:// 开头".into()));
+    });
+    shot("toolbox_http_narrow", 1024.0, |_: &mut crate::toolbox::HttpTool| {});
+}
+
+/// HTTP 页:点发送走真实本地服务器;响应回填渲染;重定向开/关;体模式带
+/// Content-Type;非法 URL/超时红字;加删头按钮
+#[test]
+fn toolbox_http_states() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let base = http_test_server(|req| {
+        if req.starts_with("GET /ok ") {
+            http_resp_bytes(200, "OK", &[("X-Test", "1")], b"http tool works")
+        } else if req.starts_with("POST /echo ") {
+            // 回显请求体
+            let body = req.split("\r\n\r\n").nth(1).unwrap_or("");
+            let echoed = format!("echoed: {body}");
+            http_resp_bytes(201, "Created", &[], echoed.as_bytes())
+        } else if req.starts_with("GET /redir ") {
+            http_resp_bytes(302, "Found", &[("Location", "/ok")], b"")
+        } else {
+            http_resp_bytes(404, "Not Found", &[], b"nope")
+        }
+    });
+    let (mut app, idx) = hash_app(2);
+    app.auto_connect_done = true;
+    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+        tb.tool = crate::toolbox::Tool::Http;
+        tb.http.url = format!("{base}/ok");
+    }
+    let app = std::cell::RefCell::new(app);
+    let setup = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1200.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup.get() {
+                    setup.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                let mut b = app.borrow_mut();
+                draw_app(&mut b, ctx);
+                // 真实路径在 draw_shell 里消费后台事件;夹具 draw_app 不含,补上
+                b.drain_events(ctx);
+            },
+            app,
+        );
+    h.run_steps(6);
+    let set = |h: &mut egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>,
+               f: &dyn Fn(&mut crate::toolbox::HttpTool)| {
+        let mut b = h.state().borrow_mut();
+        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+            f(&mut tb.http);
+        }
+    };
+    // 等待响应回填(后台异步,帧数不定):轮询直到出现或超时
+    let wait_for = |h: &mut egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>,
+                    needle: &str| {
+        for _ in 0..60 {
+            h.run_steps(2);
+            if has_value(h, needle) {
+                return true;
+            }
+        }
+        false
+    };
+    // GET:发送 → 响应状态/体渲染
+    h.get_by_label("发送").click();
+    assert!(
+        wait_for(&mut h, "http tool works"),
+        "GET 响应体未渲染"
+    );
+    assert!(has_value(&h, "200 OK"), "状态行未渲染");
+    assert!(has_value(&h, "x-test"), "响应头未渲染");
+    // POST JSON:体回显
+    set(&mut h, &|t| {
+        t.method = 1;
+        t.body_mode = 1;
+        t.body = r#"{"k":"v"}"#.into();
+        t.url = format!("{base}/echo");
+    });
+    h.run_steps(3);
+    h.get_by_label("发送").click();
+    assert!(wait_for(&mut h, "echoed: {\"k\":\"v\"}"), "POST 体未回显");
+    assert!(has_value(&h, "201 Created"), "201 状态未渲染");
+    // 重定向:默认跟随到底
+    set(&mut h, &|t| {
+        t.method = 0;
+        t.body_mode = 0;
+        t.url = format!("{base}/redir");
+    });
+    h.run_steps(3);
+    h.get_by_label("发送").click();
+    assert!(wait_for(&mut h, "已重定向"), "重定向提示未渲染");
+    assert!(has_value(&h, "http tool works"), "应跟到 /ok 的响应体");
+    // 关闭跟随:停在 302
+    set(&mut h, &|t| t.follow = false);
+    h.run_steps(3);
+    h.get_by_label("发送").click();
+    assert!(wait_for(&mut h, "302 Found"), "不跟随应停在 302");
+    // 非法 URL:红字点明要求
+    set(&mut h, &|t| t.url = "htp://x".into());
+    h.run_steps(3);
+    h.get_by_label("发送").click();
+    assert!(wait_for(&mut h, "URL 需以 http://"), "非法 URL 应红字提示");
+    // 非法超时:红字
+    set(&mut h, &|t| {
+        t.url = format!("{base}/ok");
+        t.timeout_s = "0".into();
+    });
+    h.run_steps(3);
+    h.get_by_label("发送").click();
+    assert!(wait_for(&mut h, "超时应是 1..300 的整数秒"), "非法超时应红字");
+    // 加头/删头按钮:加一行后删掉第一行,行数与首行名对上
+    set(&mut h, &|t| {
+        t.timeout_s = "30".into();
+        t.headers = vec![("X-A".into(), "1".into())];
+    });
+    h.run_steps(3);
+    h.get_by_label("+ 添加头").click();
+    h.run_steps(2);
+    let count1 = match &h.state().borrow().tabs[idx].kind {
+        TabKind::Toolbox(tb) => tb.http.headers.len(),
+        _ => unreachable!(),
+    };
+    assert_eq!(count1, 2, "点添加头应加一行");
+    let first_x = h.query_all_by_label("✕").next().expect("应有删除按钮");
+    first_x.click();
+    h.run_steps(2);
+    let (count2, first_name) = match &h.state().borrow().tabs[idx].kind {
+        TabKind::Toolbox(tb) => (tb.http.headers.len(), tb.http.headers[0].0.clone()),
+        _ => unreachable!(),
+    };
+    assert_eq!(count2, 1, "点 ✕ 应回到一行");
+    // 第一个 ✕ 属于第 0 行:删掉 X-A,原第 1 行(空名)顶上来
+    assert_eq!(first_name, "", "应删掉第 0 行而不是别的行");
+    // 再发一次成功的:结果区出现,「复制 cURL」按钮可达
+    set(&mut h, &|t| {
+        t.method = 0;
+        t.body_mode = 0;
+        t.url = format!("{base}/ok");
+        t.timeout_s = "30".into();
+    });
+    h.run_steps(3);
+    h.get_by_label("发送").click();
+    assert!(wait_for(&mut h, "http tool works"), "最后一次发送应成功");
+    h.get_by_label("复制 cURL");
+    h.get_by_label("复制响应体");
+}
+
 /// 造假器字段参数解析纯函数:Int 范围/单值、Decimal 小数位、Enum 逗号、Fixed 原文
 #[test]
 fn toolbox_faker_field_parsing() {
