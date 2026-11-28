@@ -6,6 +6,7 @@ pub mod backend;
 pub mod clickhouse;
 pub mod composite;
 pub mod cron;
+pub mod faker;
 #[cfg(feature = "heavy-mw")]
 pub mod kafka;
 pub mod kv;

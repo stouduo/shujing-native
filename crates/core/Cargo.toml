@@ -30,6 +30,7 @@ ctr = { workspace = true }
 rand = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true }
+uuid = { workspace = true }
 futures-util = { workspace = true }
 rdkafka = { workspace = true, optional = true }
 rumqttc = { workspace = true, optional = true }

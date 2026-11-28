@@ -11,10 +11,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 工具条目:(分类, 名称)。分类只用于导航分组
-const TOOLS: [(&str, &str, Tool); 9] = [
+const TOOLS: [(&str, &str, Tool); 10] = [
     ("编解码", "Base64 / URL / Hex", Tool::Codec),
     ("时间", "时间戳 ⇄ 日期", Tool::Timestamp),
     ("生成器", "UUID", Tool::Uuid),
+    ("生成器", "测试数据", Tool::Faker),
     ("格式化", "JSON", Tool::Json),
     ("摘要", "哈希 / HMAC", Tool::Hash),
     ("令牌", "JWT", Tool::Jwt),
@@ -28,6 +29,7 @@ pub enum Tool {
     Codec,
     Timestamp,
     Uuid,
+    Faker,
     Json,
     Hash,
     Jwt,
@@ -76,6 +78,7 @@ pub fn draw_toolbox_view(ctx: &egui::Context, tab_id: &str, tb: &mut ToolboxTab)
             Tool::Codec => draw_codec(ui, &mut tb.codec, wide),
             Tool::Timestamp => draw_timestamp(ui, &mut tb.ts),
             Tool::Uuid => draw_uuid(ui, &mut tb.uuid, wide),
+            Tool::Faker => draw_faker(ui, &mut tb.faker, wide, &mut actions),
             Tool::Json => draw_json(ui, &mut tb.json, wide),
             Tool::Hash => draw_hash(ui, tab_id, &mut tb.hash, wide, &mut actions),
             Tool::Jwt => draw_jwt(ui, &mut tb.jwt, wide, &mut actions),
@@ -1816,6 +1819,399 @@ fn draw_sm4(ui: &mut egui::Ui, t: &mut Sm4Tool, wide: f32, actions: &mut Vec<Tab
     );
 }
 
+
+// ---------------------------------------------------------------- 测试数据造假器
+
+const FK_FMTS: [&str; 3] = ["JSON", "CSV", "SQL(INSERT)"];
+
+/// 字段表的一行:列名 + 类型(ALL_KINDS 下标)+ 唯一开关 + 参数文本。
+/// 参数语义随类型:Int `0..100` / Decimal `0..100@2`(小数位,省略=2)/
+/// Date·Timestamp `起..止`(YYYY-MM-DD)/ Enum 逗号分隔 / Fixed 原文;
+/// 其余类型无参数(输入框禁用)
+#[derive(Default, Clone, PartialEq)]
+pub struct FkField {
+    pub name: String,
+    pub kind: usize,
+    pub unique: bool,
+    pub param: String,
+}
+
+/// 造假器页状态:行数/种子/表名/格式 + 字段表;结果按全部输入缓存,输入即算
+#[derive(Clone)]
+pub struct FakerTool {
+    pub table: String,
+    pub rows: String,
+    pub seed: String,
+    /// 0 JSON / 1 CSV / 2 SQL(INSERT)
+    pub fmt: usize,
+    pub fields: Vec<FkField>,
+    /// 预设下拉的选中下标(0=自定义,仅 UI 态)
+    pub preset: usize,
+    last: (String, String, String, usize, Vec<FkField>),
+    result: Option<Result<String, String>>,
+}
+
+impl Default for FakerTool {
+    fn default() -> Self {
+        let mk = |n: &str, k: usize, u: bool, p: &str| FkField {
+            name: n.into(),
+            kind: k,
+            unique: u,
+            param: p.into(),
+        };
+        FakerTool {
+            table: "users".into(),
+            rows: "20".into(),
+            seed: "42".into(),
+            fmt: 0,
+            fields: vec![
+                mk("姓名", 0, false, ""),
+                mk("手机号", 1, true, ""),
+                mk("注册时间", 7, false, "2024-01-01..2026-12-31"),
+            ],
+            preset: 0,
+            last: Default::default(),
+            result: None,
+        }
+    }
+}
+
+const FK_PRESETS: [&str; 2] = ["用户表", "订单表"];
+
+fn fk_preset_fields(name: &str) -> Vec<FkField> {
+    let mk = |n: &str, k: usize, u: bool, p: &str| FkField {
+        name: n.into(),
+        kind: k,
+        unique: u,
+        param: p.into(),
+    };
+    match name {
+        "用户表" => vec![
+            mk("姓名", 0, false, ""),
+            mk("手机号", 1, true, ""),
+            mk("身份证号", 2, true, ""),
+            mk("邮箱", 3, false, ""),
+            mk("注册时间", 7, false, "2024-01-01..2026-12-31"),
+            mk("余额", 6, false, "0..100000@2"),
+            mk("状态", 9, false, "活跃,冻结,注销"),
+        ],
+        _ => vec![
+            mk("订单号", 4, true, ""),
+            mk("金额", 6, false, "1..9999@2"),
+            mk("下单时间", 8, false, "2026-01-01..2026-11-30"),
+            mk("支付方式", 9, false, "微信,支付宝,银行卡"),
+            mk("来源 IP", 10, false, ""),
+            mk("备注", 11, false, "正常订单"),
+        ],
+    }
+}
+
+/// 参数文本解析:两个数字 `a..b` 或单值 `a`(起止相同)
+fn fk_parse_num_range(s: &str, what: &str) -> Result<(String, String), String> {
+    match s.split_once("..") {
+        Some((a, b)) => {
+            a.trim().parse::<f64>().map_err(|_| format!("{a} 不是数字({what})"))?;
+            b.trim().parse::<f64>().map_err(|_| format!("{b} 不是数字({what})"))?;
+            Ok((a.trim().into(), b.trim().into()))
+        }
+        None => {
+            s.trim().parse::<f64>().map_err(|_| format!("{s} 不是数字({what})"))?;
+            Ok((s.trim().into(), s.trim().into()))
+        }
+    }
+}
+
+/// UI 字段行 → core Field。参数文本按类型解析;语法错误点名字段行号
+fn fk_field_core(idx: usize, f: &FkField) -> Result<shujing_core::faker::Field, String> {
+    use shujing_core::faker::Kind;
+    let kind = shujing_core::faker::ALL_KINDS[f.kind].0;
+    let mut cf = shujing_core::faker::Field {
+        name: f.name.trim().to_string(),
+        kind,
+        unique: f.unique,
+        ..Default::default()
+    };
+    let param = f.param.trim();
+    let err = |msg: String| {
+        format!("第 {} 个字段「{}」: {}", idx + 1, if f.name.trim().is_empty() { "(未命名)" } else { f.name.trim() }, msg)
+    };
+    match kind {
+        Kind::Int => {
+            let (a, b) = fk_parse_num_range(param, "整数")
+                .map_err(err)?;
+            cf.int_range = (a.parse().map_err(|_| err(format!("{a} 超出整数范围")))?,
+                            b.parse().map_err(|_| err(format!("{b} 超出整数范围")))?);
+        }
+        Kind::Decimal => {
+            // 0..100@2:小数位写在 @ 后,省略=2
+            let (body, dec) = match param.rsplit_once('@') {
+                Some((b, d)) => (b.trim(), d.trim().parse::<u8>().map_err(|_| err(format!("{d} 不是小数位数")))?),
+                None => (param, 2),
+            };
+            let (a, b) = fk_parse_num_range(body, "小数").map_err(err)?;
+            cf.dec_range = (
+                a.parse().map_err(|_| err(format!("{a} 超出小数范围")))?,
+                b.parse().map_err(|_| err(format!("{b} 超出小数范围")))?,
+            );
+            cf.decimals = dec.min(15);
+        }
+        Kind::Date | Kind::Timestamp => {
+            let (a, b) = param.split_once("..").ok_or_else(|| err("应为 起..止,如 2024-01-01..2024-12-31".into()))?;
+            cf.date_from = a.trim().into();
+            cf.date_to = b.trim().into();
+        }
+        Kind::Enum => {
+            cf.choices = param
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+        Kind::Fixed => cf.fixed = f.param.clone(),
+        _ => {}
+    }
+    Ok(cf)
+}
+
+impl FakerTool {
+    /// 任一输入变了才重算
+    fn refresh(&mut self) {
+        let key = (
+            self.table.clone(),
+            self.rows.clone(),
+            self.seed.clone(),
+            self.fmt,
+            self.fields.clone(),
+        );
+        if key == self.last {
+            return;
+        }
+        self.last = key;
+        self.result = Some(self.run());
+    }
+
+    fn run(&self) -> Result<String, String> {
+        use shujing_core::faker as fk;
+        let rows: usize = self
+            .rows
+            .trim()
+            .parse()
+            .map_err(|_| "行数应是非负整数".to_string())?;
+        if rows == 0 {
+            return Err("至少生成 1 行".into());
+        }
+        // 预览每帧渲染,行数给上限防卡顿
+        if rows > 1000 {
+            return Err("行数上限 1000,要更多请生成后落库再扩".into());
+        }
+        let seed: u64 = self
+            .seed
+            .trim()
+            .parse()
+            .map_err(|_| "种子应是非负整数".to_string())?;
+        let fields = self
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(i, f)| fk_field_core(i, f))
+            .collect::<Result<Vec<_>, _>>()?;
+        let table = fk::generate(&fields, rows, seed)?;
+        match self.fmt {
+            0 => Ok(fk::table_to_json(&table)),
+            1 => Ok(fk::table_to_csv(&table)),
+            _ => {
+                let name = self.table.trim();
+                if name.is_empty() {
+                    return Err("SQL 输出需要表名".into());
+                }
+                Ok(fk::table_to_sql(&table, name))
+            }
+        }
+    }
+}
+
+/// 各类型的参数占位提示
+fn fk_param_hint(kind: usize) -> &'static str {
+    match kind {
+        5 => "0..100",
+        6 => "0..100@2",
+        7 | 8 => "2024-01-01..2024-12-31",
+        9 => "选项一,选项二,选项三",
+        11 => "固定文本",
+        _ => "无参数",
+    }
+}
+
+/// 测试数据造假器:字段表 + 行数/种子 + JSON/CSV/SQL 三种输出。输入即算,
+/// 同种子输出逐字节一致
+fn draw_faker(
+    ui: &mut egui::Ui,
+    t: &mut FakerTool,
+    wide: f32,
+    actions: &mut Vec<TabAction>,
+) {
+    let p = theme::c();
+    ui.heading(RichText::new("测试数据").size(theme::fs_px(15.0)));
+    ui.add_space(8.0);
+    theme::form_row(ui, "输出", |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("行数").size(theme::fs_px(11.5)).color(p.muted));
+            theme::field_hint(ui, "fk-rows", &mut t.rows, 64.0, false, "20");
+            ui.label(RichText::new("种子").size(theme::fs_px(11.5)).color(p.muted));
+            theme::field_hint(ui, "fk-seed", &mut t.seed, 90.0, false, "42");
+            ui.label(RichText::new("格式").size(theme::fs_px(11.5)).color(p.muted));
+            fmt_select(ui, "fk-fmt", &FK_FMTS, &mut t.fmt);
+            if t.fmt == 2 {
+                ui.label(RichText::new("表名").size(theme::fs_px(11.5)).color(p.muted));
+                theme::field_hint(ui, "fk-table", &mut t.table, 120.0, false, "users");
+            }
+        })
+    });
+    theme::form_row(ui, "预设", |ui| {
+        ui.horizontal(|ui| {
+            let sel = if t.preset == 0 {
+                "自定义".to_string()
+            } else {
+                FK_PRESETS[t.preset - 1].to_string()
+            };
+            let opts: Vec<(String, String)> = std::iter::once(("__none".to_string(), "自定义".to_string()))
+                .chain(FK_PRESETS.iter().map(|n| (n.to_string(), n.to_string())))
+                .collect();
+            if let Some(v) = theme::select(ui, "fk-preset", &sel, &opts, 150.0) {
+                if v == "__none" {
+                    t.preset = 0;
+                } else if let Some(i) = FK_PRESETS.iter().position(|x| *x == v) {
+                    t.preset = i + 1;
+                    t.fields = fk_preset_fields(&v);
+                }
+            }
+        })
+    });
+
+    // 字段表:列头 + 每行(列名/类型/参数/唯一/删除);删除收集到行尾统一应用
+    ui.add_space(6.0);
+    let avail = ui.available_width();
+    let (w_name, w_kind, w_del) = (110.0, 110.0, 28.0);
+    let w_rest = avail - w_name - w_kind - w_del - 8.0 * 5.0;
+    let w_param = (w_rest - 58.0).max(110.0);
+    let head = |ui: &mut egui::Ui, w: f32, label: &str| {
+        // 与数据行同一套宽度序列逐列 allocate,天然对齐
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 14.0), egui::Sense::hover());
+        ui.painter().text(
+            rect.left_top(),
+            egui::Align2::LEFT_TOP,
+            label,
+            egui::FontId::proportional(theme::fs_px(10.5)),
+            p.muted,
+        );
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        head(ui, w_name, "列名");
+        head(ui, w_kind, "类型");
+        head(ui, w_param, "参数");
+        head(ui, 58.0, "唯一");
+    });
+    ui.add_space(2.0);
+    ui.spacing_mut().item_spacing.y = 4.0;
+    let kind_names: Vec<&str> = shujing_core::faker::ALL_KINDS.iter().map(|(_, n)| *n).collect();
+    let mut remove: Option<usize> = None;
+    for (i, f) in t.fields.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            theme::field_hint(ui, &format!("fk-name-{i}"), &mut f.name, w_name, false, "列名");
+            fmt_select(ui, &format!("fk-kind-{i}"), &kind_names, &mut f.kind);
+            let has_param = matches!(f.kind, 5..=9 | 11);
+            theme::field_hint_en(
+                ui,
+                &format!("fk-param-{i}"),
+                &mut f.param,
+                w_param,
+                false,
+                fk_param_hint(f.kind),
+                has_param,
+            );
+            theme::checkbox(ui, &mut f.unique, "");
+            if theme::button(ui, "✕", theme::BtnKind::Secondary).clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        // 至少留一个字段(空表在 core 校验里报错,但 UI 上删光无从下手恢复)
+        if t.fields.len() > 1 {
+            t.fields.remove(i);
+        }
+    }
+    if theme::button(ui, "+ 添加字段", theme::BtnKind::Secondary).clicked() {
+        t.fields.push(FkField::default());
+    }
+    t.refresh();
+
+    match &t.result {
+        None => {}
+        Some(Err(e)) => {
+            ui.add_space(6.0);
+            ui.label(RichText::new(e).size(theme::fs_px(12.0)).color(p.red));
+        }
+        Some(Ok(out)) => {
+            let mut shown = out.clone();
+            ui.add_space(6.0);
+            theme::form_row(ui, "预览", |ui| {
+                theme::code_box(
+                    ui,
+                    "fk-out",
+                    &mut shown,
+                    theme::fit_width(wide, ui.available_width()),
+                    8,
+                    "",
+                )
+            });
+            button_row(ui, |ui| {
+                let text = out.clone();
+                if theme::button(ui, "复制输出", theme::BtnKind::Secondary).clicked() {
+                    actions.push(TabAction::CopyToClipboard { text, toast: COPIED.into() });
+                }
+            });
+        }
+    }
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("种子固定则输出逐字节一致,可复现;数据均为随机虚构、格式合法,仅供开发测试填充(身份证校验码符合 GB 11643)")
+            .size(theme::fs_px(11.0))
+            .color(p.muted),
+    );
+}
+
+/// 行为测试入口:驱动一次刷新并返回输出(渲染层每帧算,这里给断言用)
+#[cfg(test)]
+pub fn toolbox_faker_run_for_test(t: &mut FakerTool) -> String {
+    t.refresh();
+    match t.result.clone() {
+        Some(Ok(s)) => s,
+        Some(Err(e)) => format!("ERR: {e}"),
+        None => String::new(),
+    }
+}
+
+/// 行为测试入口:单个字段行的参数解析
+#[cfg(test)]
+pub fn toolbox_faker_field_for_test(
+    name: &str,
+    kind: usize,
+    param: &str,
+    unique: bool,
+) -> Result<shujing_core::faker::Field, String> {
+    fk_field_core(
+        0,
+        &FkField {
+            name: name.into(),
+            kind,
+            unique,
+            param: param.into(),
+        },
+    )
+}
 
 pub fn toolbox_jwt_sample_for_shot() -> String {
     use base64::Engine as _;

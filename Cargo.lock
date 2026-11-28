@@ -5831,6 +5831,7 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tokio-util",
+ "uuid",
  "wasmi",
 ]
 

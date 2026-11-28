@@ -740,6 +740,20 @@ impl ShujingApp {
                     }
                 }
             }
+            Ok("toolbox-faker") => {
+                app.open_toolbox();
+                let idx = app
+                    .tabs
+                    .iter()
+                    .position(|t| matches!(&t.kind, TabKind::Toolbox(_)));
+                if let Some(i) = idx {
+                    app.active_tab = i;
+                    if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
+                        tb.tool = crate::toolbox::Tool::Faker;
+                        tb.faker.rows = "8".into();
+                    }
+                }
+            }
             Ok("toolbox-sm4") => {
                 app.open_toolbox();
                 let idx = app

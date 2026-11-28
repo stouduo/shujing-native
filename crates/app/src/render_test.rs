@@ -9030,6 +9030,224 @@ fn toolbox_sm4_states() {
     assert_label_contains(&h, "密钥必须是 16 字节(32 个十六进制字符),实际 2 字节");
 }
 
+/// 工具箱快照:测试数据造假器四种状态(默认 JSON / SQL / 参数错误 / 窄窗)
+#[test]
+fn render_toolbox_faker() {
+    let shot = |name: &str, setup: fn(&mut crate::toolbox::FakerTool)| {
+        let (mut app, idx) = hash_app(2);
+        if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+            tb.tool = crate::toolbox::Tool::Faker;
+            setup(&mut tb.faker);
+        }
+        let app = std::cell::RefCell::new(app);
+        render(name, 1200.0, 720.0, true, move |ctx| {
+            let mut b = app.borrow_mut();
+            draw_app(&mut b, ctx);
+        });
+    };
+    shot("toolbox_faker_json", |f| {
+        f.rows = "8".into();
+        f.fields = {
+            let mk = |n: &str, k: usize, u: bool, p: &str| crate::toolbox::FkField {
+                name: n.into(),
+                kind: k,
+                unique: u,
+                param: p.into(),
+            };
+            vec![
+                mk("姓名", 0, false, ""),
+                mk("手机号", 1, true, ""),
+                mk("邮箱", 3, false, ""),
+                mk("注册时间", 7, false, "2024-01-01..2026-12-31"),
+                mk("余额", 6, false, "0..100000@2"),
+                mk("状态", 9, false, "活跃,冻结,注销"),
+            ]
+        };
+    });
+    shot("toolbox_faker_sql", |f| {
+        f.fmt = 2;
+        f.rows = "3".into();
+    });
+    shot("toolbox_faker_error", |f| {
+        f.fields[0].kind = 5; // 整数,参数填非法文本 → 红字点名字段
+        f.fields[0].param = "abc".into();
+    });
+    // 合法最小窗宽(1024):字段表参数列收窄但不溢出
+    let (mut app, idx) = hash_app(2);
+    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+        tb.tool = crate::toolbox::Tool::Faker;
+        tb.faker.rows = "8".into();
+    }
+    let app = std::cell::RefCell::new(app);
+    render("toolbox_faker_narrow", 1024.0, 720.0, true, move |ctx| {
+        let mut b = app.borrow_mut();
+        draw_app(&mut b, ctx);
+    });
+}
+
+/// 造假器页:页面输出与 core 同种子结果逐字节一致(取片段断言);
+/// 种子变了输出变;格式切 SQL/CSV;参数非法点名字段;增删字段按钮;行数上限报错
+#[test]
+fn toolbox_faker_states() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut app, idx) = hash_app(2);
+    app.auto_connect_done = true;
+    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+        tb.tool = crate::toolbox::Tool::Faker;
+    }
+    let app = std::cell::RefCell::new(app);
+    let setup = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1200.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup.get() {
+                    setup.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                let mut b = app.borrow_mut();
+                draw_app(&mut b, ctx);
+            },
+            app,
+        );
+    h.run_steps(6);
+    let set = |h: &mut egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>,
+               f: &dyn Fn(&mut crate::toolbox::FakerTool)| {
+        let mut b = h.state().borrow_mut();
+        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+            f(&mut tb.faker);
+        }
+    };
+    // 默认态(种子 42、行数 20):页面输出 = core 同输入输出,取第一个手机号片段断言
+    let expect = {
+        let mut b = h.state().borrow_mut();
+        match &b.tabs[idx].kind {
+            TabKind::Toolbox(tb) => {
+                let mut t = tb.faker.clone();
+                crate::toolbox::toolbox_faker_run_for_test(&mut t)
+            }
+            _ => unreachable!(),
+        }
+    };
+    assert!(expect.contains("姓名"), "默认态应有 JSON 输出: {expect:.200}");
+    let first_mobile = expect
+        .lines()
+        .find(|l| l.contains("手机号"))
+        .map(|l| l.trim().trim_end_matches(',').to_string())
+        .expect("默认态应有手机号字段");
+    let tail = first_mobile
+        .split(": ")
+        .nth(1)
+        .map(|s| s.trim_matches(',').trim_matches('"').to_string())
+        .expect("手机号行应有值");
+    assert!(tail.chars().all(|c| c.is_ascii_digit()) && tail.len() == 11, "取到的应是一个手机号: {tail}");
+    assert!(has_value(&h, &tail), "页面应展示 core 同种子输出中的手机号 {tail}");
+    // 种子变了 → 手机号必然变(取新种子输出的第一个手机号,与旧的不同)
+    set(&mut h, &|f| f.seed = "43".into());
+    h.run_steps(4);
+    let expect43 = {
+        let mut b = h.state().borrow_mut();
+        match &b.tabs[idx].kind {
+            TabKind::Toolbox(tb) => {
+                let mut t = tb.faker.clone();
+                t.seed = "43".into();
+                crate::toolbox::toolbox_faker_run_for_test(&mut t)
+            }
+            _ => unreachable!(),
+        }
+    };
+    let mobile43 = expect43
+        .lines()
+        .find(|l| l.contains("手机号"))
+        .map(|l| l.split(": ").nth(1).unwrap().trim_matches(',').trim_matches('"').to_string())
+        .unwrap();
+    assert_ne!(tail, mobile43, "种子 42/43 的首个手机号应不同");
+    assert!(has_value(&h, &mobile43), "页面应切到种子 43 的输出");
+    // 格式切 SQL:INSERT 语句 + 表名输入框生效
+    set(&mut h, &|f| {
+        f.fmt = 2;
+        f.table = "t_users".into();
+        f.seed = "42".into();
+    });
+    h.run_steps(4);
+    assert!(has_value(&h, "INSERT INTO `t_users`"), "SQL 输出应带表名");
+    assert!(has_value(&h, "'姓名'") || has_value(&h, "姓名"), "SQL 列名应来自字段表");
+    // 参数非法:点名字段行号
+    set(&mut h, &|f| {
+        f.fmt = 0;
+        f.fields[0].kind = 5; // 整数
+        f.fields[0].param = "abc".into();
+    });
+    h.run_steps(4);
+    assert_label_contains(&h, "第 1 个字段「姓名」");
+    assert_label_contains(&h, "不是数字");
+    // 增删字段按钮:点击添加 → 行数 +1;点第一个 ✕ → 行数 -1 且删的是第 0 行
+    set(&mut h, &|f| {
+        f.fields[0].param = String::new();
+    });
+    h.run_steps(3);
+    let count0 = match &h.state().borrow().tabs[idx].kind {
+        TabKind::Toolbox(tb) => tb.faker.fields.len(),
+        _ => unreachable!(),
+    };
+    h.get_by_label("+ 添加字段").click();
+    h.run_steps(3);
+    let count1 = match &h.state().borrow().tabs[idx].kind {
+        TabKind::Toolbox(tb) => tb.faker.fields.len(),
+        _ => unreachable!(),
+    };
+    assert_eq!(count1, count0 + 1, "点添加字段应加一行");
+    // ✕ 按钮多个同名:取节点坐标点第一个
+    let first_x = h
+        .query_all_by_label("✕")
+        .next()
+        .expect("应有删除按钮");
+    first_x.click();
+    h.run_steps(3);
+    let (count2, first_name) = match &h.state().borrow().tabs[idx].kind {
+        TabKind::Toolbox(tb) => (tb.faker.fields.len(), tb.faker.fields[0].name.clone()),
+        _ => unreachable!(),
+    };
+    assert_eq!(count2, count0, "点 ✕ 应回到原行数");
+    assert_ne!(first_name, "姓名", "应删掉第 0 行而不是最后一行");
+    // 行数上限与零行:可读报错
+    set(&mut h, &|f| f.rows = "2000".into());
+    h.run_steps(4);
+    assert_label_contains(&h, "行数上限 1000");
+    set(&mut h, &|f| f.rows = "0".into());
+    h.run_steps(4);
+    assert_label_contains(&h, "至少生成 1 行");
+}
+
+/// 造假器字段参数解析纯函数:Int 范围/单值、Decimal 小数位、Enum 逗号、Fixed 原文
+#[test]
+fn toolbox_faker_field_parsing() {
+    use shujing_core::faker::Kind;
+    let f = |k: usize, p: &str| crate::toolbox::toolbox_faker_field_for_test("x", k, p, false).unwrap();
+    assert_eq!(f(5, "0..100").int_range, (0, 100), "Int 范围");
+    assert_eq!(f(5, "42").int_range, (42, 42), "Int 单值");
+    assert_eq!(f(6, "0..100@3").decimals, 3, "Decimal 小数位");
+    assert_eq!(f(6, "0..100").decimals, 2, "Decimal 缺省 2 位");
+    assert_eq!(f(6, "3.14").dec_range.0, 3.14, "Decimal 单值");
+    assert_eq!(f(7, "2024-01-01..2024-06-30").date_from, "2024-01-01");
+    assert_eq!(f(8, "2024-01-01..2024-06-30").date_to, "2024-06-30");
+    let e = f(9, "甲,乙 ,, 丙");
+    assert_eq!(e.choices, ["甲", "乙", "丙"], "Enum 逗号分隔,去空项");
+    assert_eq!(f(11, "原样文本").fixed, "原样文本", "Fixed 原文");
+    // 非法参数:可读错误点名字段
+    let err = crate::toolbox::toolbox_faker_field_for_test("编号", 5, "abc", false).unwrap_err();
+    assert!(err.contains("编号") && err.contains("不是数字"), "{err}");
+    let err = crate::toolbox::toolbox_faker_field_for_test("日期", 7, "2024", false).unwrap_err();
+    assert!(err.contains("日期") && err.contains("起..止"), "{err}");
+    // ALL_KINDS 下标与 Kind 对应没错位(用首尾抽样锁)
+    assert_eq!(shujing_core::faker::ALL_KINDS[0].0, Kind::Name);
+    assert_eq!(shujing_core::faker::ALL_KINDS[11].0, Kind::Fixed);
+}
+
 
 fn assert_label_contains(
     h: &egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>,

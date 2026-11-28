@@ -1311,25 +1311,21 @@ pub fn field_hint_en(
         egui::pos2(rect.right() - 15.0, rect.center().y),
         egui::vec2(22.0, 22.0),
     );
-    let inner = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + 10.0, rect.top() + 3.0),
-        egui::pos2(
-            rect.right() - if pwd { 32.0 } else { 10.0 },
-            rect.bottom() - 3.0,
-        ),
-    );
+    // 内容子区用整框 rect 作 max_rect,内边距移进 TextEdit 的 margin:
+    // 若子区用内缩矩形,allocate_new_ui 结束会把父 cursor 拉回 inner.max+spacing
+    // (比框右缘左 10px),框后的控件会左移压到框线上
     let resp = ui
         .allocate_new_ui(
             egui::UiBuilder::new()
-                .max_rect(inner)
+                .max_rect(rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
                 let mut te = egui::TextEdit::singleline(text)
                     .id(egui::Id::new(id_salt))
                     .frame(false)
-                    .margin(egui::Margin::ZERO)
+                    .margin(egui::Margin::symmetric(10, 3))
                     .font(egui::FontId::proportional(fs_px(13.0)))
-                    .desired_width(inner.width());
+                    .desired_width(rect.width() - if pwd { 42.0 } else { 20.0 });
                 if pwd && !show {
                     te = te.password(true);
                 }
