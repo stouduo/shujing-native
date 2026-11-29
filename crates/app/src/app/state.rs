@@ -643,6 +643,7 @@ pub struct ToolboxTab {
     pub faker: crate::toolbox::FakerTool,
     pub http: crate::toolbox::HttpTool,
     pub rsa: crate::toolbox::RsaTool,
+    pub ws: crate::toolbox::WsTool,
     pub jwt: crate::toolbox::JwtTool,
 }
 
@@ -676,6 +677,7 @@ impl Default for ToolboxTab {
             faker: Default::default(),
             http: Default::default(),
             rsa: Default::default(),
+            ws: Default::default(),
         }
     }
 }

@@ -1,0 +1,62 @@
+{
+ "_": "RFC 6455 官方示例:握手取自 §1.3,帧编码取自 §5.7(rfc_bytes 为原文字节行,逐字)。握手应答另由 python hashlib+base64 独立复算,结果记在 python_recomputed",
+ "rfc": "https://www.rfc-editor.org/rfc/rfc6455",
+ "guid": "258EAFA5-E914-47DA-95CA-C5AB0DC85B11",
+ "handshake": {
+  "client_key": "dGhlIHNhbXBsZSBub25jZQ==",
+  "accept": "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
+  "python_recomputed": "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+ },
+ "frames": [
+  {
+   "name": "单帧无掩码文本",
+   "rfc_bytes": "0x81 0x05 0x48 0x65 0x6c 0x6c 0x6f",
+   "frame_hex": "810548656c6c6f",
+   "payload_text": "Hello"
+  },
+  {
+   "name": "单帧带掩码文本",
+   "rfc_bytes": "0x81 0x85 0x37 0xfa 0x21 0x3d 0x7f 0x9f 0x4d 0x51 0x58",
+   "frame_hex": "818537fa213d7f9f4d5158",
+   "payload_text": "Hello"
+  },
+  {
+   "name": "分片文本·第一帧(FIN=0)",
+   "rfc_bytes": "0x01 0x03 0x48 0x65 0x6c",
+   "frame_hex": "010348656c",
+   "payload_text": "Hel",
+   "delivered_text": "Hello"
+  },
+  {
+   "name": "分片文本·末帧(FIN=1)",
+   "rfc_bytes": "0x80 0x02 0x6c 0x6f",
+   "frame_hex": "80026c6f",
+   "payload_text": "lo",
+   "delivered_text": "Hello"
+  },
+  {
+   "name": "无掩码 Ping 请求",
+   "rfc_bytes": "0x89 0x05 0x48 0x65 0x6c 0x6c 0x6f",
+   "frame_hex": "890548656c6c6f",
+   "payload_text": "Hello"
+  },
+  {
+   "name": "带掩码 Pong 响应",
+   "rfc_bytes": "0x8a 0x85 0x37 0xfa 0x21 0x3d 0x7f 0x9f 0x4d 0x51 0x58",
+   "frame_hex": "8a8537fa213d7f9f4d5158",
+   "payload_text": "Hello"
+  },
+  {
+   "name": "256 字节二进制单帧",
+   "rfc_bytes": "0x82 0x7E 0x0100 [256 bytes of binary data]",
+   "frame_hex": "827e0100",
+   "payload_len": 256
+  },
+  {
+   "name": "64KiB 二进制单帧",
+   "rfc_bytes": "0x82 0x7F 0x0000000000010000 [65536 bytes of binary data]",
+   "frame_hex": "827f0000000000010000",
+   "payload_len": 65536
+  }
+ ]
+}

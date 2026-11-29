@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 工具条目:(分类, 名称)。分类只用于导航分组
-const TOOLS: [(&str, &str, Tool); 12] = [
+const TOOLS: [(&str, &str, Tool); 13] = [
     ("编解码", "Base64 / URL / Hex", Tool::Codec),
     ("时间", "时间戳 ⇄ 日期", Tool::Timestamp),
     ("生成器", "UUID", Tool::Uuid),
@@ -24,6 +24,7 @@ const TOOLS: [(&str, &str, Tool); 12] = [
     ("加密", "SM4 国密", Tool::Sm4),
     ("加密", "RSA", Tool::Rsa),
     ("网络", "HTTP 客户端", Tool::Http),
+    ("网络", "WebSocket / TCP", Tool::Ws),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -40,6 +41,7 @@ pub enum Tool {
     Sm4,
     Http,
     Rsa,
+    Ws,
 }
 
 pub fn draw_toolbox_view(ctx: &egui::Context, tab_id: &str, tb: &mut ToolboxTab) -> Vec<TabAction> {
@@ -56,6 +58,7 @@ pub fn draw_toolbox_view(ctx: &egui::Context, tab_id: &str, tb: &mut ToolboxTab)
                 // 把滚动区框死,保住"面板贴合内容"的旧行为(浮动滚动条不占宽度)
                 let nav_w = theme::menu_items_width(ui, TOOLS.iter().map(|(_, name, _)| *name));
                 ui.set_max_width(nav_w);
+                // auto_shrink 的顺序是 [横向, 纵向];宽度另有 max_width 钉死,这里只管纵向
                 egui::ScrollArea::vertical()
                     .id_salt(format!("toolbox-nav-scroll-{tab_id}"))
                     .auto_shrink([false, true])
@@ -115,6 +118,7 @@ fn draw_tool_page(ui: &mut egui::Ui, tab_id: &str, tb: &mut ToolboxTab, wide: f3
         Tool::Sm4 => draw_sm4(ui, &mut tb.sm4, wide, actions),
         Tool::Http => draw_http(ui, tab_id, &mut tb.http, wide, actions),
         Tool::Rsa => draw_rsa(ui, tab_id, &mut tb.rsa, wide, actions),
+        Tool::Ws => draw_ws(ui, tab_id, &mut tb.ws, actions),
     }
 }
 
@@ -3134,6 +3138,464 @@ pub fn toolbox_rsa_outcome_for_test(t: &mut RsaTool) -> RsaOutcome {
     t.outcome.clone().unwrap_or_default()
 }
 
+// ---------------------------------------------------------------- WebSocket / TCP
+
+/// 时间线最多留这么多行(更早的丢弃)
+const WS_MAX_ROWS: usize = 500;
+
+/// 会话状态
+pub const WS_IDLE: usize = 0;
+pub const WS_CONNECTING: usize = 1;
+pub const WS_CONNECTED: usize = 2;
+/// 本地已发关闭,等对端确认
+pub const WS_CLOSING: usize = 3;
+/// 已结束(正常关闭 / 裸断 / 失败);可以重新连接
+pub const WS_ENDED: usize = 4;
+
+const WS_SEND_KINDS: [&str; 2] = ["文本", "二进制(Hex)"];
+
+/// 时间线的一行
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WsRow {
+    /// HH:MM:SS.mmm
+    pub time: String,
+    /// → 发出 / ← 收到 / ● 状态
+    pub mark: &'static str,
+    pub kind: String,
+    /// "5 B"(状态行没有)
+    pub size: String,
+    pub text: String,
+    /// 发出的行用强调色
+    pub sent: bool,
+    /// 失败/异常用红色
+    pub error: bool,
+}
+
+/// WebSocket / TCP 页状态:地址、请求头、发送框、会话状态与时间线。
+/// 会话在后台任务里跑;指令经通道发过去,事件经 BgEvent 回来(按代次丢弃迟到消息)
+#[derive(Clone)]
+pub struct WsTool {
+    /// `ws://主机[:端口][/路径]`、`wss://…`,或 TCP 的 `主机:端口`
+    pub address: String,
+    /// 请求头(仅 WebSocket)
+    pub headers: Vec<(String, String)>,
+    pub timeout_s: String,
+    /// 0 文本 / 1 二进制(Hex)
+    pub send_kind: usize,
+    pub input: String,
+    pub state: usize,
+    /// 当前状态的说明:连的是什么 / 为什么结束
+    pub note: String,
+    pub rows: Vec<WsRow>,
+    tx: Option<tokio::sync::mpsc::UnboundedSender<shujing_core::ws_tool::Command>>,
+    /// 会话代次:每次连接 +1
+    gen: u64,
+}
+
+impl Default for WsTool {
+    fn default() -> Self {
+        WsTool {
+            address: "ws://127.0.0.1:8765".into(),
+            headers: Vec::new(),
+            timeout_s: "10".into(),
+            send_kind: 0,
+            input: String::new(),
+            state: WS_IDLE,
+            note: "未连接".into(),
+            rows: Vec::new(),
+            tx: None,
+            gen: 0,
+        }
+    }
+}
+
+impl WsTool {
+    pub(crate) fn push(
+        &mut self,
+        mark: &'static str,
+        kind: &str,
+        size: String,
+        text: String,
+        sent: bool,
+        error: bool,
+    ) {
+        if self.rows.len() >= WS_MAX_ROWS {
+            self.rows.remove(0);
+        }
+        self.rows.push(WsRow {
+            time: chrono::Local::now().format("%H:%M:%S%.3f").to_string(),
+            mark,
+            kind: kind.to_string(),
+            size,
+            text,
+            sent,
+            error,
+        });
+    }
+
+    pub fn can_connect(&self) -> bool {
+        matches!(self.state, WS_IDLE | WS_ENDED)
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.state == WS_CONNECTED
+    }
+
+    /// 发起连接:清空时间线、建指令通道、标记连接中;返回会话代次
+    pub(crate) fn on_connecting(
+        &mut self,
+        tx: tokio::sync::mpsc::UnboundedSender<shujing_core::ws_tool::Command>,
+    ) -> u64 {
+        self.rows.clear();
+        self.gen += 1;
+        self.tx = Some(tx);
+        self.state = WS_CONNECTING;
+        self.note = "连接中…".into();
+        self.gen
+    }
+
+    /// 地址本身不合法:不发起,直接进时间线
+    pub(crate) fn on_bad_endpoint(&mut self, message: String) {
+        self.tx = None;
+        self.state = WS_ENDED;
+        self.note = message.clone();
+        self.rows.clear();
+        self.push("●", "失败", String::new(), message, false, true);
+    }
+
+    /// 后台会话回报。代次不对 = 上一场会话的迟到消息,丢弃
+    pub(crate) fn on_event(&mut self, gen: u64, event: shujing_core::ws_tool::NetEvent) {
+        use shujing_core::ws_tool::{FrameKind, NetEvent};
+        if gen != self.gen {
+            return;
+        }
+        match event {
+            NetEvent::Connected { summary } => {
+                self.state = WS_CONNECTED;
+                self.note = format!("已连接 · {summary}");
+                self.push("●", "已连接", String::new(), summary, false, false);
+            }
+            NetEvent::Frame { sent, kind, data, note } => {
+                let mut text = shujing_core::ws_tool::preview(&data, 160);
+                if !note.is_empty() {
+                    text.push_str(&format!("  ({note})"));
+                }
+                let size = if kind == FrameKind::Close {
+                    String::new()
+                } else {
+                    format!("{} B", data.len())
+                };
+                self.push(if sent { "→" } else { "←" }, kind.name(), size, text, sent, false);
+            }
+            NetEvent::Closed { code, reason, detail } => {
+                self.tx = None;
+                self.state = WS_ENDED;
+                let how = match (code, reason.as_str()) {
+                    (Some(c), "") => format!("关闭码 {c}"),
+                    (Some(c), r) => format!("关闭码 {c} {r}"),
+                    (None, _) => "无关闭帧".to_string(),
+                };
+                self.note = format!("已结束 · {how} · {detail}");
+                self.push("●", "已关闭", String::new(), format!("{how} · {detail}"), false, false);
+            }
+            NetEvent::Failed { message } => {
+                self.tx = None;
+                self.state = WS_ENDED;
+                self.note = format!("失败 · {message}");
+                self.push("●", "失败", String::new(), message, false, true);
+            }
+        }
+    }
+
+    pub(crate) fn command(&self, cmd: shujing_core::ws_tool::Command) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(cmd);
+        }
+    }
+
+    /// 本地发起关闭
+    pub(crate) fn close(&mut self) {
+        if self.state == WS_CONNECTED {
+            self.command(shujing_core::ws_tool::Command::Close);
+            self.state = WS_CLOSING;
+            self.note.push_str(" · 关闭中");
+        }
+    }
+
+    /// 把输入框内容发出去(文本原样;二进制按 Hex 解析)。Hex 不合法时进时间线
+    pub(crate) fn send_input(&mut self) {
+        if self.send_kind == 1 {
+            match shujing_core::sm4_tool::decode_text(shujing_core::sm4_tool::TextFmt::Hex, &self.input) {
+                Ok(bytes) => self.command(shujing_core::ws_tool::Command::SendBinary(bytes)),
+                Err(e) => self.push("●", "失败", String::new(), format!("二进制(Hex)解析失败:{e}"), false, true),
+            }
+        } else {
+            self.command(shujing_core::ws_tool::Command::SendText(self.input.clone()));
+        }
+    }
+
+    /// 时间线的纯文本(复制用)
+    fn timeline_text(&self) -> String {
+        self.rows
+            .iter()
+            .map(|r| {
+                let mut line = format!("{}  {} {:<6}", r.time, r.mark, r.kind);
+                if !r.size.is_empty() {
+                    line.push_str(&format!(" {:>8}", r.size));
+                }
+                line.push_str("  ");
+                line.push_str(&r.text);
+                line
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+/// 地址的实时解读:协议、主机:端口、路径;不合法时给原因
+fn ws_endpoint_note(address: &str) -> (String, bool) {
+    match shujing_core::ws_tool::parse_endpoint(address) {
+        Ok(ep) => (format!("{} · {}", ep.kind.name(), ep.url()), false),
+        Err(e) => (e, true),
+    }
+}
+
+/// WebSocket / TCP 调试:连接、收发、事件时间线
+fn draw_ws(ui: &mut egui::Ui, tab_id: &str, t: &mut WsTool, actions: &mut Vec<TabAction>) {
+    use shujing_core::ws_tool::EndpointKind;
+    let p = theme::c();
+    ui.heading(RichText::new("WebSocket / TCP").size(theme::fs_px(15.0)));
+    ui.add_space(8.0);
+
+    // 地址行不设"模式"下拉:地址本身就说明了协议(ws:// wss:// 是 WebSocket,
+    // 主机:端口 是 TCP),解读实时显示在下面一行
+    let is_ws = !matches!(
+        shujing_core::ws_tool::parse_endpoint(&t.address),
+        Ok(ep) if ep.kind == EndpointKind::Tcp
+    );
+
+    // 地址 + 超时 + 连接/断开
+    theme::form_row(ui, "地址", |ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                // 地址框吃掉剩下的宽度:扣掉标签、间距与按钮
+                let rest = 28.0 + 14.0 + 52.0 + 8.0 * 5.0 + 76.0;
+                theme::field_hint(
+                    ui,
+                    "ws-addr",
+                    &mut t.address,
+                    (ui.available_width() - rest).max(200.0),
+                    false,
+                    "ws://127.0.0.1:8765/path 或 主机:端口(TCP)",
+                );
+                ui.label(RichText::new("超时").size(theme::fs_px(11.5)).color(p.muted));
+                theme::field_hint(ui, "ws-timeout", &mut t.timeout_s, 52.0, false, "10");
+                ui.label(RichText::new("秒").size(theme::fs_px(11.5)).color(p.muted));
+                if t.can_connect() {
+                    if theme::button(ui, "连接", theme::BtnKind::Primary).clicked() {
+                        actions.push(TabAction::WsConnect { tab_id: tab_id.to_string() });
+                    }
+                } else if t.state == WS_CONNECTING {
+                    // 可点但无事发生:连接结果由后台会话回报
+                    theme::button(ui, "连接中…", theme::BtnKind::Secondary);
+                } else if t.state == WS_CLOSING {
+                    theme::button(ui, "关闭中…", theme::BtnKind::Secondary);
+                } else if theme::button(ui, "断开", theme::BtnKind::Secondary).clicked() {
+                    actions.push(TabAction::WsDisconnect { tab_id: tab_id.to_string() });
+                }
+            });
+            let (note, bad) = ws_endpoint_note(&t.address);
+            ui.label(
+                RichText::new(note)
+                    .size(theme::fs_px(11.0))
+                    .color(if bad { p.red } else { p.muted }),
+            );
+        })
+    });
+
+    // 请求头(只对 WebSocket 有意义)
+    if is_ws {
+        theme::form_row(ui, "请求头", |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let mut remove: Option<usize> = None;
+                let w_hk = 160.0;
+                let w_hv = (ui.available_width() - w_hk - 40.0).max(140.0);
+                for (i, (k, v)) in t.headers.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        theme::field_hint(ui, &format!("ws-hk-{i}"), k, w_hk, false, "请求头名称");
+                        theme::field_hint(ui, &format!("ws-hv-{i}"), v, w_hv, false, "值");
+                        if theme::button(ui, "✕", theme::BtnKind::Secondary).clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = remove {
+                    t.headers.remove(i);
+                }
+                if theme::button(ui, "+ 添加请求头", theme::BtnKind::Secondary).clicked() {
+                    t.headers.push((String::new(), String::new()));
+                }
+            })
+        });
+    }
+
+    // 状态行:会话到哪一步了
+    ui.add_space(8.0);
+    let (dot, color) = match t.state {
+        WS_CONNECTED => ("●", p.green),
+        WS_CONNECTING | WS_CLOSING => ("●", p.orange),
+        WS_ENDED if t.rows.last().is_some_and(|r| r.error) => ("●", p.red),
+        _ => ("●", p.muted),
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        ui.label(RichText::new(dot).size(theme::fs_px(12.0)).color(color));
+        ui.label(RichText::new(&t.note).size(theme::fs_px(12.0)).color(color));
+        if t.is_connected() && is_ws {
+            if theme::button(ui, "Ping", theme::BtnKind::Secondary).clicked() {
+                actions.push(TabAction::WsPing { tab_id: tab_id.to_string() });
+            }
+        }
+        if !t.rows.is_empty() {
+            if theme::button(ui, "清空时间线", theme::BtnKind::Secondary).clicked() {
+                t.rows.clear();
+            }
+            let text = t.timeline_text();
+            if theme::button(ui, "复制时间线", theme::BtnKind::Secondary).clicked() {
+                actions.push(TabAction::CopyToClipboard { text, toast: COPIED.into() });
+            }
+        }
+    });
+
+    // 时间线:与代码框同款底框,高度随内容收缩(最多 280),新行自动到底
+    ui.add_space(4.0);
+    // 不用 Frame 包:Frame::show 会吃满剩余高度(滚动区又把父 ui 撑满)。
+    // 改成先在背景层放一个占位形状,滚动区画完后把底框替换进去(egui 给 Frame 画底色
+    // 也是这个手法),框的高度就等于内容高度
+    let bg = ui.painter().add(egui::Shape::Noop);
+    let timeline = egui::ScrollArea::vertical()
+        .id_salt("ws-timeline")
+        .max_height(280.0)
+        // auto_shrink 的顺序是 [横向, 纵向]:横向占满、纵向贴内容(最高 280)
+        .auto_shrink([false, true])
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.add_space(6.0);
+            if t.rows.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new("还没有事件:点「连接」开始一场会话")
+                            .size(theme::fs_px(12.0))
+                            .color(p.muted),
+                    );
+                });
+            }
+            for row in &t.rows {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    ui.add_space(10.0);
+                    let main = if row.error {
+                        p.red
+                    } else if row.sent {
+                        p.accent
+                    } else {
+                        p.text
+                    };
+                    ui.label(RichText::new(&row.time).font(theme::mono(11.0)).color(p.muted));
+                    ui.label(RichText::new(row.mark).font(theme::mono(11.5)).color(main));
+                    ui.add_sized(
+                        [44.0, 16.0],
+                        egui::Label::new(
+                            RichText::new(&row.kind).font(theme::mono(11.5)).color(main).strong(),
+                        ),
+                    );
+                    ui.add_sized(
+                        [58.0, 16.0],
+                        egui::Label::new(RichText::new(&row.size).font(theme::mono(11.0)).color(p.muted)),
+                    );
+                    ui.label(RichText::new(&row.text).font(theme::mono(11.5)).color(main));
+                });
+            }
+            ui.add_space(6.0);
+        });
+    // 注意:输出里的 inner_rect 是收缩之前的可用矩形,不是实际占位。
+    // 实际占位 = min(内容高, 可用高)(纵向 auto_shrink 的语义)
+    let box_rect = egui::Rect::from_min_size(
+        timeline.inner_rect.min,
+        egui::vec2(
+            timeline.inner_rect.width(),
+            timeline.content_size.y.min(timeline.inner_rect.height()),
+        ),
+    );
+    ui.painter().set(
+        bg,
+        egui::Shape::Rect(egui::epaint::RectShape::new(
+            box_rect,
+            egui::CornerRadius::same(theme::radius_ctrl() as u8),
+            p.input_bg,
+            egui::Stroke::new(1.0, p.border),
+            egui::StrokeKind::Inside,
+        )),
+    );
+
+    // 内容:多行代码框(多行 JSON 很常见);连接后才能发,⌘↵ 也能发
+    let can_send = t.is_connected() && !t.input.trim().is_empty();
+    ui.add_space(8.0);
+    theme::form_row(ui, "内容", |ui| {
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                fmt_select(ui, "ws-send-kind", &WS_SEND_KINDS, &mut t.send_kind);
+                // 按钮只画一次:别把绘制写进 if 条件(条件为真且没点中时会再画一个)
+                let send_kind = if can_send {
+                    theme::BtnKind::Primary
+                } else {
+                    theme::BtnKind::Secondary
+                };
+                if can_send && theme::button(ui, "发送", send_kind).clicked() {
+                    actions.push(TabAction::WsSend { tab_id: tab_id.to_string() });
+                }
+                if t.state == WS_IDLE {
+                    ui.label(RichText::new("连接后可发送").size(theme::fs_px(11.0)).color(p.muted));
+                } else if can_send {
+                    ui.label(RichText::new("⌘↵ 发送").size(theme::fs_px(11.0)).color(p.muted));
+                }
+            });
+            let hint = if t.send_kind == 1 {
+                "48 65 6c 6c 6f(字节间空白可有可无)"
+            } else {
+                "要发送的文本(JSON、消息…)"
+            };
+            let resp = theme::code_box(
+                ui,
+                "ws-input",
+                &mut t.input,
+                ui.available_width(),
+                3,
+                hint,
+            );
+            if can_send
+                && resp.has_focus()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command)
+            {
+                actions.push(TabAction::WsSend { tab_id: tab_id.to_string() });
+            }
+        })
+    });
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("WebSocket 按帧收发(文本/二进制/Ping),收到 Ping 会自动回 Pong;TCP 是原始字节流,每次读到的字节块记一行。会话在后台进行,关掉标签即断开")
+            .size(theme::fs_px(11.0))
+            .color(p.muted),
+    );
+}
+
 pub fn toolbox_jwt_sample_for_shot() -> String {
     use base64::Engine as _;
     let b64 = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
@@ -3219,5 +3681,109 @@ mod rsa_tests {
         assert!(t.finish_generate(g2, Err("这一代的失败".into())));
         assert_eq!(t.gen_error.as_deref(), Some("这一代的失败"));
         assert!(!t.generating);
+    }
+}
+
+#[cfg(test)]
+mod ws_tests {
+    use super::*;
+    use shujing_core::ws_tool::{Command, FrameKind, NetEvent};
+
+    fn connected() -> (WsTool, tokio::sync::mpsc::UnboundedReceiver<Command>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut t = WsTool::default();
+        assert_eq!(t.on_connecting(tx), 1);
+        assert_eq!(t.state, WS_CONNECTING);
+        assert!(!t.is_connected() && !t.can_connect());
+        t.on_event(1, NetEvent::Connected { summary: "HTTP 101 Switching Protocols · 3 ms".into() });
+        assert_eq!(t.state, WS_CONNECTED);
+        assert!(t.is_connected());
+        (t, rx)
+    }
+
+    /// 状态机(不接后台,确定性):连接中 → 已连接 → 关闭中(通道里收到 Close)→ 已结束;
+    /// 旧代次的事件丢弃;失败也回到"可重连"
+    #[test]
+    fn session_state_machine() {
+        let (mut t, mut rx) = connected();
+        assert!(t.note.contains("已连接") && t.note.contains("HTTP 101"));
+        // 旧代次:丢弃
+        t.on_event(0, NetEvent::Failed { message: "stale".into() });
+        assert_eq!(t.state, WS_CONNECTED);
+        assert_eq!(t.rows.len(), 1);
+        // 发送:通道里收到对应指令
+        t.input = "hi".into();
+        t.send_input();
+        assert_eq!(rx.try_recv().unwrap(), Command::SendText("hi".into()));
+        t.send_kind = 1;
+        t.input = "01 02".into();
+        t.send_input();
+        assert_eq!(rx.try_recv().unwrap(), Command::SendBinary(vec![1, 2]));
+        // 非法 Hex:进时间线、不发送
+        t.input = "zz".into();
+        t.send_input();
+        assert!(rx.try_recv().is_err(), "非法 Hex 不该发出去");
+        assert!(t.rows.last().unwrap().error && t.rows.last().unwrap().text.contains("Hex"));
+        t.command(Command::Ping(b"hb".to_vec()));
+        assert_eq!(rx.try_recv().unwrap(), Command::Ping(b"hb".to_vec()));
+        // 本地关闭:进入关闭中,通道里收到 Close;此时不能再发
+        t.close();
+        assert_eq!(t.state, WS_CLOSING);
+        assert!(!t.is_connected() && !t.can_connect());
+        assert_eq!(rx.try_recv().unwrap(), Command::Close);
+        // 对端确认 → 已结束;之后可以重连
+        t.on_event(1, NetEvent::Closed { code: Some(1000), reason: String::new(), detail: "本地发起关闭,对端已确认".into() });
+        assert_eq!(t.state, WS_ENDED);
+        assert!(t.can_connect());
+        assert!(t.note.contains("关闭码 1000"));
+        // 重连是新的一场:代次 +1、时间线清空
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        assert_eq!(t.on_connecting(tx), 2);
+        assert!(t.rows.is_empty());
+        // 失败 → 已结束(可重连),时间线红行
+        t.on_event(2, NetEvent::Failed { message: "连接被拒绝".into() });
+        assert_eq!(t.state, WS_ENDED);
+        assert!(t.can_connect() && t.rows.last().unwrap().error);
+    }
+
+    /// 事件 → 时间线行:方向、类型、大小、预览、说明
+    #[test]
+    fn events_become_rows() {
+        let (mut t, _rx) = connected();
+        t.on_event(1, NetEvent::Frame { sent: true, kind: FrameKind::Text, data: "a\nb".as_bytes().to_vec(), note: String::new() });
+        t.on_event(1, NetEvent::Frame { sent: false, kind: FrameKind::Binary, data: vec![0xff, 0x00], note: String::new() });
+        t.on_event(1, NetEvent::Frame { sent: false, kind: FrameKind::Ping, data: b"hb".to_vec(), note: "已自动回复 Pong".into() });
+        t.on_event(1, NetEvent::Closed { code: None, reason: String::new(), detail: "连接断开(对端没有发关闭帧就断了)".into() });
+        let rows: Vec<String> = t.rows.iter().map(|r| format!("{} {} {} {}{}", r.mark, r.kind, r.size, r.text, if r.sent { " [sent]" } else { "" })).collect();
+        assert_eq!(
+            rows,
+            vec![
+                "● 已连接  HTTP 101 Switching Protocols · 3 ms".to_string(),
+                "→ 文本 3 B a\\nb [sent]".to_string(),
+                "← 二进制 2 B ff 00".to_string(),
+                "← Ping 2 B hb  (已自动回复 Pong)".to_string(),
+                "● 已关闭  无关闭帧 · 连接断开(对端没有发关闭帧就断了)".to_string(),
+            ]
+        );
+        assert!(t.timeline_text().lines().count() == 5);
+        // 时间线有上限:更早的行被丢掉
+        for i in 0..(WS_MAX_ROWS + 5) {
+            t.push("●", "x", String::new(), i.to_string(), false, false);
+        }
+        assert_eq!(t.rows.len(), WS_MAX_ROWS);
+        assert_eq!(t.rows.last().unwrap().text, (WS_MAX_ROWS + 4).to_string());
+    }
+
+    /// 地址不合法:不建会话,直接进时间线
+    #[test]
+    fn bad_endpoint_is_immediate() {
+        let mut t = WsTool::default();
+        t.on_bad_endpoint("主机名为空".into());
+        assert_eq!(t.state, WS_ENDED);
+        assert!(t.can_connect());
+        assert_eq!(t.rows.len(), 1);
+        assert!(t.rows[0].error && t.rows[0].text == "主机名为空");
+        assert_eq!(ws_endpoint_note("ws://"), ("主机名为空".to_string(), true));
+        assert_eq!(ws_endpoint_note("127.0.0.1:9").1, false);
     }
 }

@@ -7,7 +7,7 @@ description = "数镜原生版核心:连接池/SQL 执行/编辑回写/结构查
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["net"] }
 tokio-postgres = { workspace = true }
 mysql_async = { workspace = true }
 rusqlite = { workspace = true }
@@ -30,6 +30,8 @@ rsa = { version = "0.10", features = ["pkcs1v15"] }
 # 两代 sha1 并存:上面的 sha1(0.10)给 hashing 的摘要;rsa 0.10 用的是 digest 0.11 一代
 sha1_rsa = { package = "sha1", version = "0.11", default-features = false, features = ["oid"] }
 getrandom = { version = "0.4", features = ["sys_rng"] }
+# WebSocket 客户端;wss 用 webpki 根证书(与 reqwest 同一套,不引系统证书库)
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 cipher = { workspace = true }
 ctr = { workspace = true }
 rand = { workspace = true }

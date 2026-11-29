@@ -222,6 +222,11 @@ pub enum BgEvent {
         gen: u64,
         result: Result<(String, String), String>,
     },
+    ToolboxWsEvent {
+        tab_id: String,
+        gen: u64,
+        event: shujing_core::ws_tool::NetEvent,
+    },
     ConnectDone {
         conn_id: String,
         result: Result<String, String>,
@@ -761,6 +766,30 @@ impl ShujingApp {
                     if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
                         tb.tool = crate::toolbox::Tool::Faker;
                         tb.faker.rows = "8".into();
+                    }
+                }
+            }
+            Ok("toolbox-ws") => {
+                app.open_toolbox();
+                let idx = app
+                    .tabs
+                    .iter()
+                    .position(|t| matches!(&t.kind, TabKind::Toolbox(_)));
+                if let Some(i) = idx {
+                    app.active_tab = i;
+                    let tab_id = app.tabs[i].id.clone();
+                    // 装机包真机自截图:给了 SHUJING_WS_URL 就真连、真发
+                    // (对手是本地起的手写 RFC 服务器),否则只展示表单
+                    let url = std::env::var("SHUJING_WS_URL")
+                        .unwrap_or_else(|_| "wss://echo.example.com/ws".to_string());
+                    if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
+                        tb.tool = crate::toolbox::Tool::Ws;
+                        tb.ws.address = url;
+                        tb.ws.input = "Hello from 数镜".into();
+                    }
+                    if std::env::var("SHUJING_WS_URL").is_ok() {
+                        app.toolbox_ws_connect(&tab_id);
+                        app.toolbox_ws_send(&tab_id);
                     }
                 }
             }
@@ -1607,6 +1636,68 @@ impl ShujingApp {
                 result,
             });
         });
+    }
+
+    /// 工具箱·WebSocket/TCP:解析地址、建指令通道、后台起会话。
+    /// 地址不合法时不发起,直接进时间线
+    pub fn toolbox_ws_connect(&mut self, tab_id: &str) {
+        let Some(tb) = self.toolbox_tab_mut(tab_id) else {
+            return;
+        };
+        let ep = match shujing_core::ws_tool::parse_endpoint(&tb.ws.address) {
+            Ok(ep) => ep,
+            Err(e) => {
+                tb.ws.on_bad_endpoint(e);
+                return;
+            }
+        };
+        let headers = tb.ws.headers.clone();
+        let secs = tb.ws.timeout_s.trim().parse::<u64>().unwrap_or(10).clamp(1, 300);
+        let timeout = std::time::Duration::from_secs(secs);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let gen = tb.ws.on_connecting(tx);
+        let tx_ev = self.event_tx.clone();
+        let tid = tab_id.to_string();
+        net::spawn(async move {
+            let forward = move |event| {
+                let _ = tx_ev.send(BgEvent::ToolboxWsEvent {
+                    tab_id: tid.clone(),
+                    gen,
+                    event,
+                });
+            };
+            if ep.kind == shujing_core::ws_tool::EndpointKind::Tcp {
+                shujing_core::ws_tool::run_tcp(&ep, timeout, rx, forward).await;
+            } else {
+                shujing_core::ws_tool::run_ws(&ep, &headers, timeout, rx, forward).await;
+            }
+        });
+    }
+
+    /// 工具箱·WebSocket/TCP:发送输入框内容
+    pub fn toolbox_ws_send(&mut self, tab_id: &str) {
+        let Some(tb) = self.toolbox_tab_mut(tab_id) else {
+            return;
+        };
+        if tb.ws.input.trim().is_empty() {
+            return;
+        }
+        tb.ws.send_input();
+    }
+
+    /// 工具箱·WebSocket:发一个 Ping
+    pub fn toolbox_ws_ping(&mut self, tab_id: &str) {
+        if let Some(tb) = self.toolbox_tab_mut(tab_id) {
+            tb.ws
+                .command(shujing_core::ws_tool::Command::Ping(b"ping".to_vec()));
+        }
+    }
+
+    /// 工具箱·WebSocket/TCP:本地发起关闭
+    pub fn toolbox_ws_disconnect(&mut self, tab_id: &str) {
+        if let Some(tb) = self.toolbox_tab_mut(tab_id) {
+            tb.ws.close();
+        }
     }
 
     /// 打开 Kafka 控制台(拉 topic 列表)
@@ -6545,6 +6636,13 @@ impl ShujingApp {
                         if tb.rsa.finish_generate(gen, result) {
                             dirty = true;
                         }
+                    }
+                }
+                BgEvent::ToolboxWsEvent { tab_id, gen, event } => {
+                    // 代次不对(上一场会话的迟到消息)由 on_event 自己丢弃
+                    if let Some(tb) = self.toolbox_tab_mut(&tab_id) {
+                        tb.ws.on_event(gen, event);
+                        dirty = true;
                     }
                 }
                 BgEvent::SearchDone {

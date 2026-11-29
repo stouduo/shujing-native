@@ -353,6 +353,22 @@ pub enum TabAction {
         tab_id: String,
         bits: usize,
     },
+    /// 工具箱·WebSocket/TCP:按地址发起会话(后台)
+    WsConnect {
+        tab_id: String,
+    },
+    /// 工具箱·WebSocket/TCP:本地发起关闭
+    WsDisconnect {
+        tab_id: String,
+    },
+    /// 工具箱·WebSocket/TCP:发送输入框内容
+    WsSend {
+        tab_id: String,
+    },
+    /// 工具箱·WebSocket:发一个 Ping
+    WsPing {
+        tab_id: String,
+    },
     /// 打开配置中心控制台
     OpenKvConsole {
         conn_id: String,
@@ -5070,6 +5086,10 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
         TabAction::HashFile { tab_id, path } => app.toolbox_hash_start(&tab_id, path),
         TabAction::HttpSend { tab_id } => app.toolbox_http_send(&tab_id),
         TabAction::RsaGenerate { tab_id, bits } => app.toolbox_rsa_generate(&tab_id, bits),
+        TabAction::WsConnect { tab_id } => app.toolbox_ws_connect(&tab_id),
+        TabAction::WsDisconnect { tab_id } => app.toolbox_ws_disconnect(&tab_id),
+        TabAction::WsSend { tab_id } => app.toolbox_ws_send(&tab_id),
+        TabAction::WsPing { tab_id } => app.toolbox_ws_ping(&tab_id),
         TabAction::OpenTransfer { conn_id, db, table } => {
             app.open_transfer(&conn_id, db.as_deref(), &table)
         }

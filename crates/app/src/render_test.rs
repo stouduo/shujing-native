@@ -9961,6 +9961,478 @@ fn toolbox_scroll_reaches_hidden_content() {
     assert!(verdict.max.y <= 632.0, "滚到底后验签结论应可见,实际 {verdict:?}");
 }
 
+/// 页面测试用的手写 WebSocket 回声服务器(按 RFC 6455:握手用 core 的 accept_key,
+/// 之后 文本/二进制原样回、Ping 回 Pong、Close 回 Close)。记录收到的请求头供断言
+#[derive(Default)]
+struct TestWsLog {
+    headers: Vec<(String, String)>,
+    pings: Vec<String>,
+    binary: Vec<Vec<u8>>,
+    closed: bool,
+}
+
+fn ws_test_echo_server() -> (String, std::sync::Arc<std::sync::Mutex<TestWsLog>>) {
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpListener};
+    struct F {
+        opcode: u8,
+        payload: Vec<u8>,
+    }
+    fn read_frame(s: &mut std::net::TcpStream) -> std::io::Result<F> {
+        let mut h = [0u8; 2];
+        s.read_exact(&mut h)?;
+        let (masked, len7) = (h[1] & 0x80 != 0, h[1] & 0x7f);
+        let len: usize = match len7 {
+            0x7E => {
+                let mut b = [0u8; 2];
+                s.read_exact(&mut b)?;
+                u16::from_be_bytes(b) as usize
+            }
+            n => n as usize,
+        };
+        let mut mask = [0u8; 4];
+        if masked {
+            s.read_exact(&mut mask)?;
+        }
+        let mut payload = vec![0u8; len];
+        s.read_exact(&mut payload)?;
+        if masked {
+            for (i, b) in payload.iter_mut().enumerate() {
+                *b ^= mask[i % 4];
+            }
+        }
+        let _ = masked;
+        Ok(F { opcode: h[0] & 0x0f, payload })
+    }
+    fn frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x80 | opcode];
+        match payload.len() {
+            n if n < 126 => out.push(n as u8),
+            n => {
+                out.push(0x7E);
+                out.extend_from_slice(&(n as u16).to_be_bytes());
+            }
+        }
+        out.extend_from_slice(payload);
+        out
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let log = std::sync::Arc::new(std::sync::Mutex::new(TestWsLog::default()));
+    let log2 = log.clone();
+    std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap();
+        let mut req = Vec::new();
+        let mut b = [0u8; 1];
+        while !req.ends_with(b"\r\n\r\n") {
+            if s.read_exact(&mut b).is_err() {
+                return;
+            }
+            req.push(b[0]);
+        }
+        let text = String::from_utf8_lossy(&req).into_owned();
+        let headers: Vec<(String, String)> = text
+            .split("\r\n")
+            .filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string())))
+            .collect();
+        let key = headers
+            .iter()
+            .find(|(k, _)| k == "sec-websocket-key")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        log2.lock().unwrap().headers = headers;
+        let resp = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+            shujing_core::ws_tool::accept_key(&key)
+        );
+        if s.write_all(resp.as_bytes()).is_err() {
+            return;
+        }
+        loop {
+            let f = match read_frame(&mut s) {
+                Ok(f) => f,
+                Err(_) => break,
+            };
+            match f.opcode {
+                0x1 => {
+                    if s.write_all(&frame(0x1, &f.payload)).is_err() {
+                        break;
+                    }
+                }
+                0x2 => {
+                    log2.lock().unwrap().binary.push(f.payload.clone());
+                    if s.write_all(&frame(0x2, &f.payload)).is_err() {
+                        break;
+                    }
+                }
+                0x9 => {
+                    log2.lock().unwrap().pings.push(String::from_utf8_lossy(&f.payload).into_owned());
+                    if s.write_all(&frame(0xA, &f.payload)).is_err() {
+                        break;
+                    }
+                }
+                0x8 => {
+                    log2.lock().unwrap().closed = true;
+                    let mut reply = vec![0x88];
+                    let code: Vec<u8> = if f.payload.len() >= 2 {
+                        f.payload[..2].to_vec()
+                    } else {
+                        1000u16.to_be_bytes().to_vec()
+                    };
+                    reply.push(code.len() as u8);
+                    reply.extend_from_slice(&code);
+                    let _ = s.write_all(&reply);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let _ = s.shutdown(Shutdown::Both);
+    });
+    (format!("ws://127.0.0.1:{port}/echo"), log)
+}
+
+/// 页面测试用的 TCP 回声服务器
+fn tcp_test_echo_server() -> String {
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpListener};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap();
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = s.read(&mut buf) {
+            if n == 0 || s.write_all(&buf[..n]).is_err() {
+                break;
+            }
+        }
+        let _ = s.shutdown(Shutdown::Both);
+    });
+    format!("127.0.0.1:{port}")
+}
+
+fn ws_app(tool: crate::toolbox::Tool) -> (ShujingApp, usize) {
+    let (mut app, idx) = hash_app(2);
+    app.auto_connect_done = true;
+    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+        tb.tool = tool;
+    }
+    (app, idx)
+}
+
+/// 等到页面状态满足条件(后台会话按真实时间回报,帧数不定)
+fn ws_wait(
+    h: &mut egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>,
+    idx: usize,
+    what: &str,
+    pred: &dyn Fn(&crate::toolbox::WsTool) -> bool,
+) -> crate::toolbox::WsTool {
+    for _ in 0..300 {
+        h.run_steps(2);
+        let t = match &h.state().borrow().tabs[idx].kind {
+            TabKind::Toolbox(tb) => tb.ws.clone(),
+            _ => unreachable!(),
+        };
+        if pred(&t) {
+            // 状态是帧尾消费事件时更新的;再画两帧,节点树才反映最新状态
+            h.run_steps(2);
+            return t;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let t = match &h.state().borrow().tabs[idx].kind {
+        TabKind::Toolbox(tb) => tb.ws.clone(),
+        _ => unreachable!(),
+    };
+    panic!("等不到:{what};页面状态 {:?} 时间线 {:?}", t.note, t.rows);
+}
+
+/// 把一条时间线压成 "mark kind size text" 的列表(断言用)
+fn ws_rows(t: &crate::toolbox::WsTool) -> Vec<String> {
+    t.rows
+        .iter()
+        .map(|r| format!("{} {} {} {}", r.mark, r.kind, r.size, r.text))
+        .collect()
+}
+
+/// 工具箱快照:WebSocket / TCP 页四态(未连接 / 会话进行中 / 已关闭 / 最小窗宽)
+#[test]
+fn render_toolbox_ws() {
+    use shujing_core::ws_tool::{FrameKind, NetEvent};
+    let shot = |name: &str, w: f32, setup: fn(&mut crate::toolbox::WsTool)| {
+        let (mut app, idx) = ws_app(crate::toolbox::Tool::Ws);
+        if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+            setup(&mut tb.ws);
+        }
+        let app = std::cell::RefCell::new(app);
+        render(name, w, 720.0, true, move |ctx| {
+            let mut b = app.borrow_mut();
+            draw_app(&mut b, ctx);
+        });
+    };
+    shot("toolbox_ws_idle", 1200.0, |_| {});
+    shot("toolbox_ws_session", 1200.0, |t| {
+        t.address = "wss://echo.example.com/ws?token=demo".into();
+        t.headers = vec![("Authorization".into(), "Bearer demo-token".into())];
+        let feed = |t: &mut crate::toolbox::WsTool, e: NetEvent| t.on_event(1, e);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        t.on_connecting(tx);
+        feed(t, NetEvent::Connected { summary: "HTTP 101 Switching Protocols · 12 ms".into() });
+        feed(t, NetEvent::Frame { sent: true, kind: FrameKind::Text, data: br#"{"type":"subscribe","topic":"orders"}"#.to_vec(), note: String::new() });
+        feed(t, NetEvent::Frame { sent: false, kind: FrameKind::Text, data: r#"{"type":"subscribed","topic":"orders"}"#.to_string().into_bytes(), note: String::new() });
+        feed(t, NetEvent::Frame { sent: false, kind: FrameKind::Ping, data: b"hb".to_vec(), note: "已自动回复 Pong".into() });
+        feed(t, NetEvent::Frame { sent: false, kind: FrameKind::Binary, data: vec![0x00, 0x01, 0xff, 0xfe, 0x80], note: String::new() });
+        t.input = r#"{"type":"ping"}"#.into();
+    });
+    shot("toolbox_ws_closed", 1200.0, |t| {
+        let feed = |t: &mut crate::toolbox::WsTool, e: NetEvent| t.on_event(1, e);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        t.on_connecting(tx);
+        feed(t, NetEvent::Connected { summary: "HTTP 101 Switching Protocols · 8 ms".into() });
+        feed(t, NetEvent::Frame { sent: true, kind: FrameKind::Text, data: b"hello".to_vec(), note: String::new() });
+        feed(t, NetEvent::Closed { code: Some(1001), reason: "Going away".into(), detail: "对端发起关闭".into() });
+        t.address = "ws://127.0.0.1:8765".into();
+    });
+    shot("toolbox_ws_tcp_error", 1024.0, |t| {
+        let feed = |t: &mut crate::toolbox::WsTool, e: NetEvent| t.on_event(1, e);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        t.address = "127.0.0.1:9".into();
+        t.on_connecting(tx);
+        feed(t, NetEvent::Failed { message: "连接被拒绝:目标端口没有服务在监听,或防火墙拦截".into() });
+    });
+}
+
+/// WebSocket / TCP 页:走真实全链路(页面点连接 → 后台会话 → 本地手写服务器 → 事件回填)。
+/// 默认态、地址解读、连接被拒、连接/发送/回声/Ping/断开、请求头送达、迟到的旧会话事件丢弃、
+/// 地址不合法、TCP 收发、Hex 发送与其错误
+#[test]
+fn toolbox_ws_states() {
+    use crate::toolbox::{WS_CONNECTED, WS_ENDED, WS_IDLE};
+    use shujing_core::ws_tool::NetEvent;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // 没人听的端口(先占后放)
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let (echo_url, echo_log) = ws_test_echo_server();
+    let (mut app, idx) = ws_app(crate::toolbox::Tool::Ws);
+    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+        tb.ws.address = format!("ws://127.0.0.1:{dead_port}/");
+    }
+    let app = std::cell::RefCell::new(app);
+    let setup = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1200.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup.get() {
+                    setup.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                let mut b = app.borrow_mut();
+                draw_app(&mut b, ctx);
+                // 会话在后台任务里跑:事件消费链在 draw_shell 里,夹具不含,补上
+                b.drain_events(ctx);
+            },
+            app,
+        );
+    h.run_steps(6);
+    type H = egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>;
+    let set = |h: &mut H, f: &dyn Fn(&mut crate::toolbox::WsTool)| {
+        let mut b = h.state().borrow_mut();
+        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+            f(&mut tb.ws);
+        }
+    };
+    let tool = |h: &H| -> crate::toolbox::WsTool {
+        match &h.state().borrow().tabs[idx].kind {
+            TabKind::Toolbox(tb) => tb.ws.clone(),
+            _ => unreachable!(),
+        }
+    };
+    let labels = |h: &H, needle: &str| -> usize {
+        h.query_all_by(|n: &egui_kittest::kittest::Node| {
+            n.role() == egui::accesskit::Role::Label && n.value().map_or(false, |v| v.contains(needle))
+        })
+        .count()
+    };
+
+    // 默认态:未连接、时间线空;地址下方有解读
+    let t = tool(&h);
+    assert_eq!((t.state, t.note.as_str(), t.rows.len()), (WS_IDLE, "未连接", 0));
+    assert_eq!(labels(&h, "WebSocket(明文) · ws://127.0.0.1:"), 1, "地址解读行");
+
+    // 连接被拒:真实后台会话回报,进时间线(红),回到可重连的状态
+    h.get_by_label("连接").click();
+    let t = ws_wait(&mut h, idx, "连接被拒", &|t| t.state == WS_ENDED);
+    assert!(t.note.contains("连接被拒绝"), "{}", t.note);
+    assert!(ws_rows(&t).iter().any(|r| r.contains("失败") && r.contains("连接被拒绝")), "{:?}", ws_rows(&t));
+    assert!(t.can_connect(), "失败后应能重新连接");
+
+    // 连到手写回声服务器,带一个自定义请求头
+    set(&mut h, &|t| {
+        t.address = echo_url.clone();
+        t.headers = vec![("X-Trace-Id".into(), "ws-test-001".into())];
+    });
+    h.run_steps(3);
+    h.get_by_label("连接").click();
+    h.run_steps(1);
+    let t = ws_wait(&mut h, idx, "已连接", &|t| t.state == WS_CONNECTED);
+    assert!(t.note.contains("HTTP 101") && t.note.contains("已连接"), "{}", t.note);
+    assert_eq!(ws_rows(&t).len(), 1, "新会话应清空旧时间线");
+
+    // 发文本 → 原样回声
+    set(&mut h, &|t| t.input = "Hello 数镜".into());
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label("发送").count(), 1, "发送按钮只该有一个");
+    h.get_by_label("发送").click();
+    let t = ws_wait(&mut h, idx, "回声", &|t| t.rows.iter().any(|r| r.mark == "←" && r.kind == "文本"));
+    let rows = ws_rows(&t);
+    assert!(rows.iter().any(|r| r.starts_with("→ 文本 12 B Hello 数镜")), "{rows:?}");
+    assert!(rows.iter().any(|r| r.starts_with("← 文本 12 B Hello 数镜")), "{rows:?}");
+    assert!(labels(&h, "←") >= 1, "时间线应渲染出来");
+
+    // Ping → Pong
+    h.get_by_label("Ping").click();
+    let t = ws_wait(&mut h, idx, "Pong", &|t| t.rows.iter().any(|r| r.kind == "Pong"));
+    assert!(ws_rows(&t).iter().any(|r| r.starts_with("→ Ping 4 B")) && ws_rows(&t).iter().any(|r| r.starts_with("← Pong 4 B ping")));
+
+    // Hex 发送:服务器收到的是字节;非法 Hex 进时间线
+    set(&mut h, &|t| {
+        t.send_kind = 1;
+        t.input = "ff 00 7f".into();
+    });
+    h.run_steps(3);
+    h.get_by_label("发送").click();
+    let t = ws_wait(&mut h, idx, "二进制回声", &|t| t.rows.iter().any(|r| r.mark == "←" && r.kind == "二进制"));
+    assert_eq!(echo_log.lock().unwrap().binary, vec![vec![0xff, 0x00, 0x7f]], "服务器收到的应是这 3 个字节");
+    assert!(ws_rows(&t).iter().any(|r| r.starts_with("← 二进制 3 B ff 00 7f")), "{:?}", ws_rows(&t));
+    let before = t.rows.len();
+    set(&mut h, &|t| t.input = "zz".into());
+    h.run_steps(3);
+    h.get_by_label("发送").click();
+    let t = ws_wait(&mut h, idx, "Hex 报错", &|t| t.rows.len() > before);
+    assert!(ws_rows(&t)[before].contains("Hex") && ws_rows(&t)[before].contains("失败"), "{:?}", ws_rows(&t));
+    assert_eq!(echo_log.lock().unwrap().binary.len(), 1, "非法 Hex 不该发出去");
+
+    // 上一场会话的迟到事件:代次不对,丢弃
+    let n = t.rows.len();
+    set(&mut h, &|t| t.on_event(0, NetEvent::Failed { message: "stale".into() }));
+    h.run_steps(2);
+    assert_eq!(tool(&h).rows.len(), n, "旧代次的事件不该进时间线");
+
+    // 断开:本地发关闭帧 → 服务器回关闭帧 → 已结束
+    // (关闭中是瞬态,本地服务器回得太快,不在这里断言;状态迁移见 toolbox::ws_tests)
+    h.get_by_label("断开").click();
+    let t = ws_wait(&mut h, idx, "已关闭", &|t| t.state == WS_ENDED);
+    assert!(t.note.contains("关闭码 1000") && t.note.contains("本地发起关闭,对端已确认"), "{}", t.note);
+    assert!(ws_rows(&t).iter().any(|r| r.contains("已关闭")), "{:?}", ws_rows(&t));
+    {
+        let lg = echo_log.lock().unwrap();
+        assert!(lg.closed, "服务器应收到关闭帧");
+        assert_eq!(lg.pings, vec!["ping".to_string()]);
+        let mut trace = None;
+        for (k, v) in &lg.headers {
+            if k == "x-trace-id" {
+                trace = Some(v.as_str());
+            }
+        }
+        assert_eq!(trace, Some("ws-test-001"), "自定义请求头应送达");
+    }
+
+    // 地址不合法:解读行变红;点连接不发起,直接进时间线
+    set(&mut h, &|t| t.address = "ws://".into());
+    h.run_steps(3);
+    assert_eq!(labels(&h, "主机名为空"), 1);
+    h.get_by_label("连接").click();
+    ws_wait(&mut h, idx, "地址错误进时间线", &|t| t.rows.iter().any(|r| r.text.contains("主机名为空")));
+
+    // TCP:地址是 主机:端口,没有请求头与 Ping;收发是原始字节
+    let tcp_addr = tcp_test_echo_server();
+    set(&mut h, &|t| {
+        t.address = tcp_addr.clone();
+        t.send_kind = 0;
+    });
+    h.run_steps(3);
+    assert_eq!(labels(&h, "TCP · "), 1, "TCP 的地址解读");
+    assert_eq!(labels(&h, "+ 添加请求头"), 0, "TCP 没有请求头");
+    h.get_by_label("连接").click();
+    ws_wait(&mut h, idx, "TCP 已连接", &|t| t.state == WS_CONNECTED && t.note.contains("TCP 已建立"));
+    set(&mut h, &|t| t.input = "raw bytes".into());
+    h.run_steps(3);
+    h.get_by_label("发送").click();
+    let t = ws_wait(&mut h, idx, "TCP 回声", &|t| t.rows.iter().any(|r| r.mark == "←" && r.text.contains("raw bytes")));
+    // 按角色精确匹配:页脚说明里也有 "Ping" 字样
+    let ping_buttons = h
+        .query_all_by(|n: &egui_kittest::kittest::Node| {
+            n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Ping")
+        })
+        .count();
+    assert_eq!(ping_buttons, 0, "TCP 没有 Ping 按钮");
+    assert!(ws_rows(&t).iter().any(|r| r.starts_with("← 二进制 9 B raw bytes")), "{:?}", ws_rows(&t));
+}
+
+/// 像素纪律:时间线底框必须贴内容收口。ScrollArea 输出里的 inner_rect 是收缩之前的
+/// 可用矩形,拿它画框会多出一大截(占满 max_height)。这个问题节点位置测不出来
+/// (布局本来就对,错的只是画出来的框),只能看像素
+#[test]
+fn toolbox_ws_timeline_hugs_content() {
+    use shujing_core::ws_tool::{FrameKind, NetEvent};
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut app, idx) = ws_app(crate::toolbox::Tool::Ws);
+    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        tb.ws.on_connecting(tx);
+        tb.ws.on_event(1, NetEvent::Connected { summary: "HTTP 101 Switching Protocols · 12 ms".into() });
+        for data in [b"one".to_vec(), b"two".to_vec(), b"three".to_vec(), b"four".to_vec()] {
+            tb.ws.on_event(1, NetEvent::Frame { sent: false, kind: FrameKind::Text, data, note: String::new() });
+        }
+    }
+    let app = std::cell::RefCell::new(app);
+    let setup = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1200.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup.get() {
+                    setup.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                draw_app(&mut app.borrow_mut(), ctx);
+            },
+            app,
+        );
+    h.run_steps(8);
+    let img = h.render().expect("render 失败");
+    let border = crate::theme::c().border;
+    // 量法:深色主题下 input_bg 与页面背景同色,底色量不出框;页面内容又紧贴导航分隔线,
+    // 框的左边框与分隔线重合。所以量框的右边框那条竖线——x = 2374px(框右缘内描边),
+    // 这一列上最长的一段描边色就是时间线框(下面的内容代码框只有 110px 左右)
+    let x: u32 = 2374;
+    let is_border = |y: u32| {
+        let [r, g, b, _] = img.get_pixel(x, y).0;
+        [r, g, b] == [border.r(), border.g(), border.b()]
+    };
+    let mut longest = 0u32;
+    let mut cur = 0u32;
+    for y in 0..img.height() {
+        cur = if is_border(y) { cur + 1 } else { 0 };
+        longest = longest.max(cur);
+    }
+    // 5 行内容约 152pt:右边框去掉上下圆角 ≈ 288px;
+    // 若错用收缩前的可用矩形,框高 280pt,右边框 ≈ 544px
+    assert!((250..=330).contains(&longest), "时间线右边框长度异常:{longest}px(应约 288px)");
+}
 /// 造假器字段参数解析纯函数:Int 范围/单值、Decimal 小数位、Enum 逗号、Fixed 原文
 #[test]
 fn toolbox_faker_field_parsing() {
