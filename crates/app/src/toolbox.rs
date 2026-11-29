@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 工具条目:(分类, 名称)。分类只用于导航分组
-const TOOLS: [(&str, &str, Tool); 14] = [
+const TOOLS: [(&str, &str, Tool); 15] = [
     ("编解码", "Base64 / URL / Hex", Tool::Codec),
     ("时间", "时间戳 ⇄ 日期", Tool::Timestamp),
     ("生成器", "UUID", Tool::Uuid),
@@ -26,6 +26,7 @@ const TOOLS: [(&str, &str, Tool); 14] = [
     ("网络", "HTTP 客户端", Tool::Http),
     ("网络", "WebSocket / TCP", Tool::Ws),
     ("图像", "二维码", Tool::Qr),
+    ("图像", "图片转换", Tool::Img),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,6 +45,7 @@ pub enum Tool {
     Rsa,
     Ws,
     Qr,
+    Img,
 }
 
 pub fn draw_toolbox_view(ctx: &egui::Context, tab_id: &str, tb: &mut ToolboxTab) -> Vec<TabAction> {
@@ -122,6 +124,7 @@ fn draw_tool_page(ui: &mut egui::Ui, tab_id: &str, tb: &mut ToolboxTab, wide: f3
         Tool::Rsa => draw_rsa(ui, tab_id, &mut tb.rsa, wide, actions),
         Tool::Ws => draw_ws(ui, tab_id, &mut tb.ws, actions),
         Tool::Qr => draw_qr(ui, tab_id, &mut tb.qr, wide, actions),
+        Tool::Img => draw_img(ui, tab_id, &mut tb.img, wide, actions),
     }
 }
 
@@ -3796,6 +3799,329 @@ fn draw_qr(ui: &mut egui::Ui, tab_id: &str, t: &mut QrTool, wide: f32, actions: 
             .color(p.muted),
     );
 }
+// ---------------------------------------------------------------- 图片转换
+
+const IMG_QUALITY_DEFAULT: &str = "85";
+
+#[derive(Clone)]
+pub struct ImpTool {
+    /// 当前源文件路径(展示用)
+    pub path: String,
+    pub bytes: Option<Vec<u8>>,
+    pub info: Option<shujing_core::img_tool::ImgInfo>,
+    /// 加载/解码错误
+    pub error: String,
+    /// shujing_core::img_tool::ALL_OUT_FORMATS 的下标
+    pub out_fmt: usize,
+    /// JPEG 质量(1-100 的十进制文本)
+    pub quality: String,
+    /// 缩放宽/高:空=原尺寸;一边空(或 0)=按另一边等比
+    pub resize_w: String,
+    pub resize_h: String,
+    pub result: Option<shujing_core::img_tool::ImgOut>,
+    pub result_error: String,
+    /// 源图缩略(后台解码生成)
+    pub preview: Option<egui::TextureHandle>,
+    pub loading: bool,
+    pub converting: bool,
+    gen: u64,
+}
+
+impl Default for ImpTool {
+    fn default() -> Self {
+        ImpTool {
+            path: String::new(),
+            bytes: None,
+            info: None,
+            error: String::new(),
+            out_fmt: 1, // JPEG
+            quality: IMG_QUALITY_DEFAULT.into(),
+            resize_w: String::new(),
+            resize_h: String::new(),
+            result: None,
+            result_error: String::new(),
+            preview: None,
+            loading: false,
+            converting: false,
+            gen: 0,
+        }
+    }
+}
+
+impl ImpTool {
+    pub(crate) fn bump_gen(&mut self) -> u64 {
+        self.gen += 1;
+        self.gen
+    }
+
+    pub(crate) fn gen(&self) -> u64 {
+        self.gen
+    }
+
+    /// 选了新文件:清掉上一张的一切,等后台解码回报
+    pub fn set_bytes(&mut self, path: String, bytes: Vec<u8>) {
+        self.path = path;
+        self.bytes = Some(bytes);
+        self.info = None;
+        self.error.clear();
+        self.result = None;
+        self.result_error.clear();
+        self.preview = None;
+        self.loading = true;
+        self.converting = false;
+    }
+
+    /// 后台解码回报(代次不匹配=迟到消息,丢弃)
+    pub fn load_done(
+        &mut self,
+        ctx: &egui::Context,
+        gen: u64,
+        result: Result<
+            (
+                shujing_core::img_tool::ImgInfo,
+                Option<egui::ColorImage>,
+            ),
+            String,
+        >,
+    ) {
+        if gen != self.gen {
+            return;
+        }
+        self.loading = false;
+        match result {
+            Ok((info, thumb)) => {
+                self.info = Some(info);
+                self.preview = thumb.map(|ci| {
+                    ctx.load_texture(
+                        "img-preview",
+                        ci,
+                        egui::TextureOptions::default(),
+                    )
+                });
+            }
+            Err(e) => {
+                self.error = e;
+                self.info = None;
+                self.preview = None;
+                self.bytes = None;
+            }
+        }
+    }
+
+    /// 解析转换参数:UI 文本 → (输出格式, 质量, 缩放)
+    pub fn parse_params(
+        &self,
+    ) -> Result<(shujing_core::img_tool::ImgFormat, u8, Option<(u32, u32)>), String> {
+        use shujing_core::img_tool::ImgFormat;
+        let fmt = shujing_core::img_tool::ALL_OUT_FORMATS[self.out_fmt].1;
+        let quality: u8 = if self.quality.trim().is_empty() {
+            IMG_QUALITY_DEFAULT.parse().unwrap()
+        } else {
+            self.quality
+                .trim()
+                .parse::<u8>()
+                .map_err(|_| format!("JPEG 质量应是 1-100 的整数,当前「{}」", self.quality.trim()))?
+        };
+        if !(1..=100).contains(&quality) {
+            return Err(format!("JPEG 质量应是 1-100 的整数,当前 {quality}"));
+        }
+        let parse_side = |s: &str, name: &str| -> Result<u32, String> {
+            let t = s.trim();
+            if t.is_empty() {
+                return Ok(0);
+            }
+            t.parse::<u32>()
+                .map_err(|_| format!("缩放{name}应是非负整数,当前「{t}」"))
+        };
+        let w = parse_side(&self.resize_w, "宽")?;
+        let h = parse_side(&self.resize_h, "高")?;
+        let resize = if w == 0 && h == 0 {
+            None
+        } else {
+            Some((w, h))
+        };
+        Ok((fmt, quality, resize))
+    }
+
+    /// 后台转换回报(代次不匹配=迟到消息,丢弃)
+    pub fn convert_done(
+        &mut self,
+        gen: u64,
+        result: Result<shujing_core::img_tool::ImgOut, String>,
+    ) {
+        if gen != self.gen {
+            return;
+        }
+        self.converting = false;
+        match result {
+            Ok(out) => {
+                self.result = Some(out);
+                self.result_error.clear();
+            }
+            Err(e) => {
+                self.result_error = e;
+                self.result = None;
+            }
+        }
+    }
+
+    /// 结果是否可保存
+    pub fn has_result(&self) -> bool {
+        self.result.is_some()
+    }
+}
+
+/// 图片转换:选择文件即加载预览;格式/质量/缩放即时可改,转换在后台进行
+fn draw_img(ui: &mut egui::Ui, tab_id: &str, t: &mut ImpTool, wide: f32, actions: &mut Vec<TabAction>) {
+    eprintln!("DRAW_IMG start");
+    let p = theme::c();
+    let p = theme::c();
+    ui.heading(RichText::new("图片转换").size(theme::fs_px(15.0)));
+    ui.add_space(8.0);
+
+    // 文件行:选择 + 路径 + 信息
+    theme::form_row(ui, "文件", |ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if theme::button(ui, "选择图片…", theme::BtnKind::Primary).clicked() {
+                    actions.push(TabAction::ImgPickFile { tab_id: tab_id.to_string() });
+                }
+                if !t.path.is_empty() {
+                    let name = t
+                        .path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&t.path)
+                        .to_string();
+                    ui.label(RichText::new(name).size(theme::fs_px(12.0)).color(p.text));
+                }
+            });
+            if let Some(info) = &t.info {
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {}×{} · {}",
+                        info.format,
+                        info.width,
+                        info.height,
+                        humans_bytes(info.file_bytes)
+                    ))
+                    .size(theme::fs_px(11.0))
+                    .color(p.muted),
+                );
+            } else if !t.path.is_empty() && t.loading {
+                ui.label(RichText::new("解码中…").size(theme::fs_px(11.0)).color(p.muted));
+            }
+        })
+    });
+    if !t.error.is_empty() {
+        ui.add_space(6.0);
+        ui.label(RichText::new(&t.error).size(theme::fs_px(12.0)).color(p.red));
+    }
+
+    // 预览:源图缩略,按可用高度收缩
+    if let Some(tex) = &t.preview {
+        ui.add_space(8.0);
+        let size = tex.size_vec2();
+        let avail = ui.available_width().min(340.0);
+        let scale = (avail / size.x).min(1.0);
+        let shown = size * scale;
+        // add_sized 是下限:纹理会按自然尺寸撑爆页面,必须用 max_size 约束
+        ui.add(
+            egui::Image::new((tex.id(), size))
+                .max_size(egui::vec2(shown.x, shown.y)),
+        );
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(format!("预览 {}×{} px", size.x as i32, size.y as i32))
+                .size(theme::fs_px(11.0))
+                .color(p.muted),
+        );
+    }
+
+    // 输出参数
+    ui.add_space(8.0);
+    let out_fmt = shujing_core::img_tool::ALL_OUT_FORMATS
+        .get(t.out_fmt)
+        .map(|(_, f)| *f);
+    theme::form_row(ui, "输出", |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let names: Vec<&str> = shujing_core::img_tool::ALL_OUT_FORMATS
+                .iter()
+                .map(|(l, _)| *l)
+                .collect();
+            fmt_select(ui, "img-out", &names, &mut t.out_fmt);
+            if out_fmt == Some(shujing_core::img_tool::ImgFormat::Jpeg) {
+                ui.label(RichText::new("质量").size(theme::fs_px(11.5)).color(p.muted));
+                theme::field_hint(ui, "img-quality", &mut t.quality, 52.0, false, "85");
+            }
+            ui.label(RichText::new("缩放宽").size(theme::fs_px(11.5)).color(p.muted));
+            theme::field_hint(ui, "img-w", &mut t.resize_w, 60.0, false, "原尺寸");
+            ui.label(RichText::new("高").size(theme::fs_px(11.5)).color(p.muted));
+            theme::field_hint(ui, "img-h", &mut t.resize_h, 60.0, false, "等比");
+            let can = t.bytes.is_some() && !t.loading && !t.converting;
+            if theme::button(ui, "转换", theme::BtnKind::Primary).clicked() {
+                actions.push(TabAction::ImgConvert { tab_id: tab_id.to_string() });
+            }
+            let _ = can;
+        })
+    });
+    if t.converting {
+        ui.add_space(4.0);
+        ui.label(RichText::new("转换中…").size(theme::fs_px(11.5)).color(p.muted));
+    }
+    if !t.result_error.is_empty() {
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(&t.result_error)
+                .size(theme::fs_px(12.0))
+                .color(p.red),
+        );
+    }
+
+    // 结果:格式/尺寸/大小 + 保存
+    if let Some(out) = &t.result {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.label(
+                RichText::new(format!(
+                    "已转换:{} · {}×{} · {}",
+                    out.format.name(),
+                    out.width,
+                    out.height,
+                    humans_bytes(out.bytes.len())
+                ))
+                .size(theme::fs_px(12.0))
+                .color(p.green),
+            );
+            if theme::button(ui, "保存…", theme::BtnKind::Secondary).clicked() {
+                actions.push(TabAction::ImgSave { tab_id: tab_id.to_string() });
+            }
+        });
+    }
+
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("支持 PNG / JPEG / BMP / GIF / WebP / TGA 读取;输出 PNG / JPEG / BMP / GIF 与 WebP(WebP 仅无损)。缩放留空=原尺寸,一边留空=按另一边等比;JPEG 的透明像素会合成到白底")
+            .size(theme::fs_px(11.0))
+            .color(p.muted),
+    );
+}
+
+/// 字节数的人话表示(KB/MB)
+fn humans_bytes(n: usize) -> String {
+    if n >= 1024 * 1024 {
+        format!("{:.1} MB", n as f64 / (1024.0 * 1024.0))
+    } else if n >= 1024 {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    } else {
+        format!("{n} B")
+    }
+}
+
 
 
 pub fn toolbox_jwt_sample_for_shot() -> String {

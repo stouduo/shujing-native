@@ -48,7 +48,8 @@ rust_xlsxwriter = { workspace = true }
 calamine = { workspace = true }
 wasmi = { workspace = true }
 qrcodegen = "1.8"
-image = { version = "0.25", default-features = false, features = ["png"] }
+# 图片工具:读 png/jpeg/bmp/gif/webp/tga,写 png/jpeg/bmp/gif/webp(webp 仅无损)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp", "tga"] }
 
 [features]
 default = ["heavy-mw"]

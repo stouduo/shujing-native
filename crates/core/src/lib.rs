@@ -26,6 +26,7 @@ mod model;
 pub mod redis_ops;
 pub mod regex_tool;
 pub mod rsa_tool;
+pub mod img_tool;
 pub mod qr_tool;
 pub mod ws_tool;
 pub mod config_crypto;

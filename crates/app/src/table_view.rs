@@ -374,6 +374,18 @@ pub enum TabAction {
         tab_id: String,
         fmt: usize,
     },
+    /// 图片转换:选择源文件
+    ImgPickFile {
+        tab_id: String,
+    },
+    /// 图片转换:后台执行转换
+    ImgConvert {
+        tab_id: String,
+    },
+    /// 图片转换:保存结果
+    ImgSave {
+        tab_id: String,
+    },
     /// 打开配置中心控制台
     OpenKvConsole {
         conn_id: String,
@@ -5096,6 +5108,9 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
         TabAction::WsSend { tab_id } => app.toolbox_ws_send(&tab_id),
         TabAction::WsPing { tab_id } => app.toolbox_ws_ping(&tab_id),
         TabAction::QrSave { tab_id, fmt } => app.toolbox_qr_save(&tab_id, fmt),
+        TabAction::ImgPickFile { tab_id } => app.toolbox_img_pick_file(&tab_id),
+        TabAction::ImgConvert { tab_id } => app.toolbox_img_convert(&tab_id),
+        TabAction::ImgSave { tab_id } => app.toolbox_img_save(&tab_id),
         TabAction::OpenTransfer { conn_id, db, table } => {
             app.open_transfer(&conn_id, db.as_deref(), &table)
         }

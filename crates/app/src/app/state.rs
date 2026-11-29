@@ -645,6 +645,7 @@ pub struct ToolboxTab {
     pub rsa: crate::toolbox::RsaTool,
     pub ws: crate::toolbox::WsTool,
     pub qr: crate::toolbox::QrTool,
+    pub img: crate::toolbox::ImpTool,
     pub jwt: crate::toolbox::JwtTool,
 }
 
@@ -680,6 +681,7 @@ impl Default for ToolboxTab {
             rsa: Default::default(),
             ws: Default::default(),
             qr: Default::default(),
+            img: Default::default(),
         }
     }
 }

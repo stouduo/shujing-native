@@ -19,6 +19,8 @@ base64 = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
 rfd = "0.15"
+# 图片工具缩略图解码(与 core 同版本 image)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp", "tga"] }
 
 # Linux 桌面必需(winit 在 Linux 无平台 feature 会 compile_error)
 [target.'cfg(target_os = "macos")'.dependencies]

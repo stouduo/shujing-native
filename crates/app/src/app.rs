@@ -217,6 +217,19 @@ pub enum BgEvent {
         gen: u64,
         result: Result<shujing_core::http_tool::HttpResponse, String>,
     },
+    ToolboxImgLoaded {
+        tab_id: String,
+        gen: u64,
+        result: Result<
+            (shujing_core::img_tool::ImgInfo, Option<egui::ColorImage>),
+            String,
+        >,
+    },
+    ToolboxImgConverted {
+        tab_id: String,
+        gen: u64,
+        result: Result<shujing_core::img_tool::ImgOut, String>,
+    },
     ToolboxRsaGenDone {
         tab_id: String,
         gen: u64,
@@ -766,6 +779,39 @@ impl ShujingApp {
                     if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
                         tb.tool = crate::toolbox::Tool::Faker;
                         tb.faker.rows = "8".into();
+                    }
+                }
+            }
+            Ok("toolbox-img") => {
+                app.open_toolbox();
+                let idx = app
+                    .tabs
+                    .iter()
+                    .position(|t| matches!(&t.kind, TabKind::Toolbox(_)));
+                if let Some(i) = idx {
+                    app.active_tab = i;
+                    if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
+                        tb.tool = crate::toolbox::Tool::Img;
+                        // 装机包真机全链路:SHUJING_IMG_SRC 加载源图进页面;
+                        // SHUJING_IMG_SAVE 按页面默认参数(JPEG q85、等比宽 160)
+                        // 真转换真写文件,供与 sips/直接调用逐字节对拍
+                        if let Ok(src) = std::env::var("SHUJING_IMG_SRC") {
+                            if let Ok(bytes) = std::fs::read(&src) {
+                                tb.img.set_bytes(src.clone(), bytes);
+                                if let Ok(save) = std::env::var("SHUJING_IMG_SAVE") {
+                                    if let Ok(out) = shujing_core::img_tool::convert(
+                                        &std::fs::read(&src).unwrap_or_default(),
+                                        shujing_core::img_tool::ImgFormat::Jpeg,
+                                        85,
+                                        Some((160, 0)),
+                                    ) {
+                                        if let Err(e) = std::fs::write(&save, out.bytes) {
+                                            eprintln!("IMG_SAVE_FAIL {e}");
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1728,6 +1774,106 @@ impl ShujingApp {
     pub fn toolbox_ws_disconnect(&mut self, tab_id: &str) {
         if let Some(tb) = self.toolbox_tab_mut(tab_id) {
             tb.ws.close();
+        }
+    }
+
+    /// 工具箱·图片:选文件 → 同步读字节 → 后台解码信息+缩略(大图解码不能卡 UI)
+    pub fn toolbox_img_pick_file(&mut self, tab_id: &str) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(
+                "图片",
+                &["png", "jpg", "jpeg", "bmp", "gif", "webp", "tga"],
+            )
+            .pick_file()
+        else {
+            return;
+        };
+        let Ok(bytes) = std::fs::read(&path) else {
+            self.toast_error(format!("{}: {}", ui_kit::t!("Read failed", "读取失败"), path.display()));
+            return;
+        };
+        self.toolbox_img_load_bytes(tab_id, path.display().to_string(), bytes);
+    }
+
+    /// 图片工具加载字节(选文件与测试共用;对话框在 pick_file,这里只做后台解码)
+    pub fn toolbox_img_load_bytes(&mut self, tab_id: &str, path: String, bytes: Vec<u8>) {
+        let gen = {
+            let Some(tb) = self.toolbox_tab_mut(tab_id) else { return };
+            tb.img.set_bytes(path, bytes.clone());
+            tb.img.bump_gen()
+        };
+        let tx = self.event_tx.clone();
+        let tid = tab_id.to_string();
+        net::spawn_blocking(move || {
+            let result = decode_with_thumbnail(&bytes);
+            let _ = tx.send(BgEvent::ToolboxImgLoaded {
+                tab_id: tid,
+                gen,
+                result,
+            });
+        });
+    }
+
+    /// 工具箱·图片:后台转换(解码+缩放+编码都在 blocking 池)
+    pub fn toolbox_img_convert(&mut self, tab_id: &str) {
+        let Some(tb) = self.toolbox_tab_mut(tab_id) else { return };
+        let Some(bytes) = tb.img.bytes.clone() else { return };
+        let (fmt, quality, resize) = match tb.img.parse_params() {
+            Ok(p) => p,
+            Err(e) => {
+                tb.img.result_error = e;
+                tb.img.result = None;
+                return;
+            }
+        };
+        let gen = tb.img.bump_gen();
+        tb.img.converting = true;
+        tb.img.result = None;
+        tb.img.result_error.clear();
+        let tx = self.event_tx.clone();
+        let tid = tab_id.to_string();
+        net::spawn_blocking(move || {
+            let result = shujing_core::img_tool::convert(&bytes, fmt, quality, resize);
+            let _ = tx.send(BgEvent::ToolboxImgConverted {
+                tab_id: tid,
+                gen,
+                result,
+            });
+        });
+    }
+
+    /// 工具箱·图片:保存转换结果(对话框默认名带格式与尺寸)
+    pub fn toolbox_img_save(&mut self, tab_id: &str) {
+        let (bytes, fmt) = {
+            let Some(tb) = self.toolbox_tab_mut(tab_id) else { return };
+            match &tb.img.result {
+                Some(out) => (out.bytes.clone(), out.format),
+                None => return,
+            }
+        };
+        let (w, h) = {
+            let Some(tb) = self.toolbox_tab_mut(tab_id) else { return };
+            let out = tb.img.result.as_ref().unwrap();
+            (out.width, out.height)
+        };
+        let default_name = format!("图片-{}-{}x{}.{}", fmt.name(), w, h, fmt.ext());
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter(fmt.name(), &[fmt.ext()])
+            .save_file()
+        else {
+            return;
+        };
+        match std::fs::write(&path, bytes) {
+            Ok(_) => self.toast_error(format!(
+                "{} {}",
+                ui_kit::t!("Exported", "已导出到"),
+                path.display()
+            )),
+            Err(e) => self.toast_error(format!(
+                "{}: {e}",
+                ui_kit::t!("Export failed", "导出失败")
+            )),
         }
     }
 
@@ -6707,6 +6853,18 @@ impl ShujingApp {
                         dirty = true;
                     }
                 }
+                BgEvent::ToolboxImgLoaded { tab_id, gen, result } => {
+                    if let Some(tb) = self.toolbox_tab_mut(&tab_id) {
+                        tb.img.load_done(ctx, gen, result);
+                        dirty = true;
+                    }
+                }
+                BgEvent::ToolboxImgConverted { tab_id, gen, result } => {
+                    if let Some(tb) = self.toolbox_tab_mut(&tab_id) {
+                        tb.img.convert_done(gen, result);
+                        dirty = true;
+                    }
+                }
                 BgEvent::ToolboxRsaGenDone { tab_id, gen, result } => {
                     // 代次不匹配(关标签后重开/重复点击)=迟到消息,丢弃
                     if let Some(tb) = self.toolbox_tab_mut(&tab_id) {
@@ -6884,6 +7042,42 @@ fn rand_suffix() -> usize {
 }
 
 /// 写未压缩 TGA(32bit BGRA,顶左原点)
+/// 后台解码图片并生成 ≤320px 缩略(信息与缩略一次带回;解码大图不能卡 UI)
+fn decode_with_thumbnail(
+    bytes: &[u8],
+) -> Result<
+    (
+        shujing_core::img_tool::ImgInfo,
+        Option<egui::ColorImage>,
+    ),
+    String,
+> {
+    let info = shujing_core::img_tool::inspect(bytes)?;
+    let img = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("读取失败:{e}"))?
+        .decode()
+        .map_err(|_| format!("不是支持的图片格式({}),或文件损坏", shujing_core::img_tool::READ_FORMATS))?
+        .to_rgba8();
+    let (w, h) = (img.width(), img.height());
+    let scale = (320.0 / w.max(h) as f32).min(1.0);
+    let thumb = if scale < 1.0 {
+        image::imageops::resize(
+            &img,
+            ((w as f32 * scale) as u32).max(1),
+            ((h as f32 * scale) as u32).max(1),
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        img
+    };
+    let ci = egui::ColorImage::from_rgba_unmultiplied(
+        [thumb.width() as usize, thumb.height() as usize],
+        thumb.as_raw(),
+    );
+    Ok((info, Some(ci)))
+}
+
 fn write_tga(img: &egui::ColorImage, path: &std::path::Path) -> std::io::Result<()> {
     use std::io::Write;
     let mut f = std::fs::File::create(path)?;

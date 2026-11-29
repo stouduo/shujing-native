@@ -11179,3 +11179,275 @@ fn toolbox_qr_states() {
     let t = qr(&h);
     assert!(t.info.contains("纠错 H"), "节点检查后状态未变: {}", t.info);
 }
+
+/// 工具箱快照:图片转换页四态(空 / 已加载 / 转换完成 / 加载错误)
+#[test]
+fn render_toolbox_img() {
+    use image::ImageEncoder as _;
+    use shujing_core::img_tool::{self, ImgFormat};
+    let shot = |name: &str, w: f32, setup: fn(&mut crate::toolbox::ImpTool)| {
+        let (mut app, idx) = ws_app(crate::toolbox::Tool::Img);
+        if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+            setup(&mut tb.img);
+        }
+        let app = std::cell::RefCell::new(app);
+        render(name, w, 720.0, true, move |ctx| {
+            let mut b = app.borrow_mut();
+            draw_app(&mut b, ctx);
+        });
+    };
+    shot("toolbox_img_empty", 1200.0, |_| {});
+    shot("toolbox_img_converted", 1200.0, |t| {
+        let img = image::RgbaImage::from_pixel(320, 240, image::Rgba([30, 144, 255, 255]));
+        let mut buf = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut buf)
+            .write_image(img.as_raw(), 320, 240, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let info = img_tool::inspect(&buf).unwrap();
+        t.path = "/tmp/截图.png".into();
+        t.bytes = Some(buf.clone());
+        t.info = Some(info);
+        t.out_fmt = 0;
+        let out = img_tool::convert(&buf, ImgFormat::Webp, 0, None).unwrap();
+        t.result = Some(out);
+    });
+    shot("toolbox_img_error", 1200.0, |t| {
+        t.path = "/tmp/坏文件.png".into();
+        t.error = "不是支持的图片格式(PNG / JPEG / BMP / GIF / WebP / TGA),或文件损坏".into();
+    });
+    shot("toolbox_img_narrow", 1024.0, |t| {
+        t.path = "/tmp/a.png".into();
+        t.error = String::new();
+        t.info = Some(shujing_core::img_tool::ImgInfo {
+            format: "PNG",
+            width: 1920,
+            height: 1080,
+            file_bytes: 2_450_000,
+        });
+    });
+}
+
+/// 图片转换页行为:参数解析、真实后台转换(按钮→动作→blocking 池→回填)、
+/// 错误不残留、结果可保存;文件对话框(rfd)不可无头点击,装机人工验证
+#[test]
+fn toolbox_img_states() {
+    use image::ImageEncoder as _;
+    use shujing_core::img_tool::{self, ImgFormat};
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut app, idx) = ws_app(crate::toolbox::Tool::Img);
+    let tab_id = app.tabs[idx].id.clone();
+    // 测试源图:640×480 渐变
+    let img = image::RgbaImage::from_fn(640, 480, |x, y| {
+        image::Rgba([(x * 255 / 640) as u8, (y * 255 / 480) as u8, 90, 255])
+    });
+    let mut src = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut src)
+        .write_image(img.as_raw(), 640, 480, image::ExtendedColorType::Rgba8)
+        .unwrap();
+    // 真实加载路径在 build_state 之前启动:set_bytes 置状态,load_bytes 触发后台解码
+    // (事件在 harness 首帧后被夹具的 drain_events 消费)
+    app.toolbox_img_load_bytes(&tab_id, "/tmp/img_states.png".into(), src.clone());
+    let app = std::cell::RefCell::new(app);
+    let setup = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1200.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                // 字体/样式在下一帧生效:首帧只做安装(与 render_locked 同款纪律)
+                if !setup.get() {
+                    setup.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                let mut b = app.borrow_mut();
+                draw_app(&mut b, ctx);
+                // 后台解码/转换在帧尾事件链上,夹具不含,补上
+                b.drain_events(ctx);
+            },
+            app,
+        );
+    h.run_steps(6);
+    type H = egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>;
+    let img_state = |h: &H| -> crate::toolbox::ImpTool {
+        match &h.state().borrow().tabs[idx].kind {
+            TabKind::Toolbox(tb) => tb.img.clone(),
+            _ => unreachable!(),
+        }
+    };
+    let set = |h: &mut H, f: &dyn Fn(&mut crate::toolbox::ImpTool)| {
+        let mut b = h.state().borrow_mut();
+        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+            f(&mut tb.img);
+        }
+    };
+
+    // 后台解码完成:信息行与预览就位
+    let wait_loaded = |h: &mut H| {
+        for _ in 0..200 {
+            h.run_steps(2);
+            let t = img_state(h);
+            if t.info.is_some() && t.preview.is_some() {
+                h.run_steps(2);
+                return t;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        panic!("等不到解码完成");
+    };
+    let t = wait_loaded(&mut h);
+    let info = t.info.clone().unwrap();
+    assert_eq!((info.format, info.width, info.height), ("PNG", 640, 480));
+    assert!(t.preview.is_some(), "预览纹理应就位");
+
+    // 参数解析:空=默认 JPEG85 原尺寸;非法值报人话
+    let (fmt, q, resize) = t.parse_params().unwrap();
+    assert_eq!(fmt, ImgFormat::Jpeg);
+    assert_eq!(q, 85);
+    assert_eq!(resize, None);
+    set(&mut h, &|t| {
+        t.out_fmt = 0;
+        t.resize_w = "320".into();
+        t.resize_h = String::new();
+    });
+    h.run_steps(2);
+    let t = img_state(&h);
+    let (fmt, _q, resize) = t.parse_params().unwrap();
+    assert_eq!(fmt, ImgFormat::Png);
+    assert_eq!(resize, Some((320, 0)));
+    set(&mut h, &|t| {
+        t.resize_w = "abc".into();
+    });
+    h.run_steps(2);
+    let err = img_state(&h).parse_params().unwrap_err();
+    assert!(err.contains("缩放宽"), "{err}");
+    set(&mut h, &|t| {
+        t.resize_w = "320".into();
+        t.quality = "300".into();
+    });
+    h.run_steps(2);
+    let err = img_state(&h).parse_params().unwrap_err();
+    assert!(err.contains("质量"), "{err}");
+
+    // 走真实后台转换(点「转换」按钮 → 动作 → blocking 池 → 事件回填)
+    set(&mut h, &|t| {
+        t.out_fmt = 0; // PNG
+        t.resize_w = "320".into();
+        t.resize_h = String::new();
+        t.quality = "85".into();
+    });
+    h.run_steps(2);
+    h.get_by_label("转换").click();
+    let wait_converted = |h: &mut H| {
+        for _ in 0..200 {
+            h.run_steps(2);
+            let t = img_state(h);
+            if t.result.is_some() {
+                h.run_steps(2);
+                return t;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        panic!("等不到转换完成");
+    };
+    let t = wait_converted(&mut h);
+    let out = t.result.as_ref().unwrap();
+    assert_eq!(out.format, ImgFormat::Png);
+    assert_eq!((out.width, out.height), (320, 240), "等比缩放 640×480 → 320×240");
+    assert!(!out.bytes.is_empty());
+
+    // 输出尺寸说明行可达
+    let n = h.query_all_by(|n: &egui_kittest::kittest::Node| {
+        n.role() == egui::accesskit::Role::Label
+            && n.value().map_or(false, |v| v.contains("已转换:PNG · 320×240"))
+    })
+    .count();
+    assert!(n >= 1, "结果行应出现在页面上");
+    assert!(h.query_all_by_label("保存…").count() >= 1, "保存按钮可达");
+
+    // 转换参数错误:按钮点击后人话报错、不残留旧结果
+    set(&mut h, &|t| {
+        t.resize_w = "99999999".into();
+        t.resize_h = "99999999".into();
+    });
+    h.run_steps(2);
+    h.get_by_label("转换").click();
+    let wait_err = |h: &mut H| {
+        for _ in 0..200 {
+            h.run_steps(2);
+            let t = img_state(h);
+            if !t.result_error.is_empty() {
+                h.run_steps(2);
+                return t;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        panic!("等不到转换报错");
+    };
+    let t = wait_err(&mut h);
+    assert!(t.result_error.contains("过大") && t.result_error.contains("上限"), "{}", t.result_error);
+    assert!(t.result.is_none(), "出错后旧结果应清掉");
+
+    // 新加载会清掉转换结果(与真实选文件同一代码路径)
+    h.state()
+        .borrow_mut()
+        .toolbox_img_load_bytes(&tab_id, "/tmp/img_states2.png".into(), src.clone());
+    h.run_steps(2);
+    let t = img_state(&h);
+    assert!(t.result.is_none() && t.info.is_none());
+}
+
+/// 快照:已加载态走真实路径(后台解码→事件回填→纹理),预览区必须是真纹理
+#[test]
+fn render_toolbox_img_loaded() {
+    use image::ImageEncoder as _;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut app, idx) = ws_app(crate::toolbox::Tool::Img);
+    let tab_id = app.tabs[idx].id.clone();
+    let img = image::RgbaImage::from_fn(640, 480, |x, y| {
+        image::Rgba([(x * 255 / 640) as u8, (y * 255 / 480) as u8, 128, 255])
+    });
+    let mut src = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut src)
+        .write_image(img.as_raw(), 640, 480, image::ExtendedColorType::Rgba8)
+        .unwrap();
+    app.toolbox_img_load_bytes(&tab_id, "/tmp/渐变测试.png".into(), src);
+    let app = std::cell::RefCell::new(app);
+    let setup = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1200.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup.get() {
+                    setup.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                let mut b = app.borrow_mut();
+                draw_app(&mut b, ctx);
+                b.drain_events(ctx);
+            },
+            app,
+        );
+    for _ in 0..200 {
+        h.run_steps(2);
+        let ready = match &h.state().borrow().tabs[idx].kind {
+            TabKind::Toolbox(tb) => tb.img.preview.is_some(),
+            _ => unreachable!(),
+        };
+        if ready {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    h.run_steps(2);
+    let img = h.render().expect("render 失败");
+    let dir = std::path::PathBuf::from("/tmp/shujing_ui");
+    let _ = std::fs::create_dir_all(&dir);
+    img.save(dir.join("toolbox_img_loaded.png")).expect("保存失败");
+}
