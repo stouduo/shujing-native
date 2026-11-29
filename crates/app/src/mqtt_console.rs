@@ -115,7 +115,7 @@ pub fn draw_mqtt_view(
                     ui.label(
                         RichText::new(ui_kit::t!(
                             "No topics seen — click \"Browse Topics\"",
-                            "尚未发现主题——点「浏览主题」采样"
+                            ui_kit::t!("No topics yet — click \"Browse Topics\" to sample", "尚未发现主题——点「浏览主题」采样")
                         ))
                         .size(theme::fs_px(12.0))
                         .color(p.muted),

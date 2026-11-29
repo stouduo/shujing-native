@@ -21,6 +21,20 @@ macro_rules! t {
     };
 }
 
+/// tf!("{} B", "{} 字节", n):带格式化参数的 t!。format! 的格式串必须是
+/// 字面量,而 t! 返回运行期变量,所以带参数的文案走这里(宏展开后就是
+/// 字面量 format!,编译器照常检查占位符)
+#[macro_export]
+macro_rules! tf {
+    ($en:expr, $zh:expr, $($arg:tt)*) => {
+        if $crate::i18n::is_english() {
+            format!($en, $($arg)*)
+        } else {
+            format!($zh, $($arg)*)
+        }
+    };
+}
+
 /// 取文案:en 有英文用英文,否则原样(中文原文即默认语言)。
 /// 生命周期跟随入参(调用点都是 'static 字面量,直接使用无碍)
 pub fn t<'a>(en: &'a str, zh: &'a str) -> &'a str {

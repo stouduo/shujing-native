@@ -816,7 +816,7 @@ pub fn draw_global_search(app: &mut ShujingApp, ctx: &egui::Context) {
                             let hits_label = if ui_kit::i18n::is_english() {
                                 format!("Keys Matched: {}", gs.hits.len())
                             } else {
-                                format!("命中 {} 处", gs.hits.len())
+                                ui_kit::tf!("{} hits", "命中 {} 处", gs.hits.len())
                             };
                             ui.label(RichText::new(hits_label).size(theme::fs_px(11.5)).color(p.muted));
                             let hits = gs.hits.clone();
@@ -1061,7 +1061,7 @@ pub fn draw_confirm_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                 let toast = if ui_kit::i18n::is_english() {
                     format!("Connection {input_ok} deleted")
                 } else {
-                    format!("已删除连接 {}", input_ok)
+                    ui_kit::tf!("Deleted connection {}", "已删除连接 {}", input_ok)
                 };
                 app.toast_error(toast);
             } else if let Some(rest) = action
@@ -3161,7 +3161,7 @@ pub fn draw_data_diff_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                             d.only_src.len().max(d.dst_rows)
                         )
                     } else {
-                        format!("已达对比上限({} 行),结果可能不完整", d.only_src.len().max(d.dst_rows))
+                        ui_kit::tf!("Diff capped at {} rows; results may be incomplete", "已达对比上限({} 行),结果可能不完整", d.only_src.len().max(d.dst_rows))
                     };
                     ui.label(RichText::new(limit_line).size(theme::fs_px(10.5)).color(theme::c().orange));
                 }

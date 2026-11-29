@@ -526,7 +526,8 @@ impl ShujingApp {
                             c.name, dirty_hint
                         )
                     } else {
-                        format!(
+                        ui_kit::tf!(
+                            "Delete connection \"{}\" and its config?{}\nType the connection name to confirm:",
                             "删除连接「{}」及其配置?{}\n输入连接名以确认:",
                             c.name, dirty_hint
                         )
@@ -1790,12 +1791,13 @@ impl ShujingApp {
                                 }
                             )
                         } else {
-                            format!(
+                            ui_kit::tf!(
+                                "Clear ALL data of table {name}? This cannot be undone!\nType the table name to confirm:{}",
                                 "确认清空表 {name} 的全部数据?不可恢复!\n输入表名以确认:{}",
                                 if mysql {
                                     ""
                                 } else {
-                                    "(SQLite 用 DELETE 逐行清空)"
+                                    ui_kit::t!(" (SQLite clears rows one by one with DELETE)", "(SQLite 用 DELETE 逐行清空)")
                                 }
                             )
                         },

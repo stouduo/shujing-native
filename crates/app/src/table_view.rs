@@ -1235,7 +1235,7 @@ pub(crate) fn draw_table_view(
                             if ui_kit::i18n::is_english() {
                                 format!("{} rows", icons::thousands(t))
                             } else {
-                                format!("共 {} 行", icons::thousands(t))
+                                ui_kit::tf!("Total {} rows", "共 {} 行", icons::thousands(t))
                             }
                         }
                         None => ui_kit::t!("Read-only", "只读").to_string(),
@@ -1373,7 +1373,7 @@ pub(crate) fn draw_table_view(
                         let save_label = if ui_kit::i18n::is_english() {
                             format!("Save {}", tab.changes.len())
                         } else {
-                            format!("保存 {}", tab.changes.len())
+                            ui_kit::tf!("Save {}", "保存 {}", tab.changes.len())
                         };
                         let save =
                             theme::button_shortcut(ui, &save_label, "⌘S", theme::BtnKind::Success);
@@ -1665,7 +1665,7 @@ pub(crate) fn draw_table_view(
                         if ui_kit::i18n::is_english() {
                             format!("{} rows", icons::thousands(t))
                         } else {
-                            format!("共 {} 行", icons::thousands(t))
+                            ui_kit::tf!("Total {} rows", "共 {} 行", icons::thousands(t))
                         }
                     }
                     None => ui_kit::t!("Unknown rows", "行数未知").to_string(),
@@ -1720,7 +1720,7 @@ pub(crate) fn draw_table_view(
                         RichText::new(if ui_kit::i18n::is_english() {
                             format!("Filtered \"{}\"", icons::clip(&f, clip))
                         } else {
-                            format!("已筛选「{}」", icons::clip(&f, clip))
+                            ui_kit::tf!("Filtered \"{}\"", "已筛选「{}」", icons::clip(&f, clip))
                         })
                         .size(theme::fs_px(11.5))
                         .color(p.accent),
@@ -1748,7 +1748,7 @@ pub(crate) fn draw_table_view(
                         RichText::new(if ui_kit::i18n::is_english() {
                             format!("{} unsaved", tab.changes.len())
                         } else {
-                            format!("{} 处未保存", tab.changes.len())
+                            ui_kit::tf!("{} unsaved", "{} 处未保存", tab.changes.len())
                         })
                         .size(theme::fs_px(11.5))
                         .color(p.green),
@@ -1761,7 +1761,7 @@ pub(crate) fn draw_table_view(
                         let msg = if ui_kit::i18n::is_english() {
                             format!("Selected {}×{}", r2 - r1 + 1, c2 - c1 + 1)
                         } else {
-                            format!("已选 {}×{}", r2 - r1 + 1, c2 - c1 + 1)
+                            ui_kit::tf!("Selected {}×{}", "已选 {}×{}", r2 - r1 + 1, c2 - c1 + 1)
                         };
                         ui.label(RichText::new(msg).size(theme::fs_px(11.5)).color(p.accent))
                             .on_hover_text(ui_kit::t!(
@@ -1774,7 +1774,7 @@ pub(crate) fn draw_table_view(
                     let msg = if ui_kit::i18n::is_english() {
                         format!("Selected {} rows", tab.multi_sel.len())
                     } else {
-                        format!("已选 {} 行", tab.multi_sel.len())
+                        ui_kit::tf!("{} rows selected", "已选 {} 行", tab.multi_sel.len())
                     };
                     ui.label(RichText::new(msg).size(theme::fs_px(11.5)).color(p.accent))
                         .on_hover_text(ui_kit::t!(
@@ -1879,7 +1879,7 @@ pub(crate) fn draw_table_view(
                     let size_label = if ui_kit::i18n::is_english() {
                         format!("{} rows / page", tab.page_size)
                     } else {
-                        format!("{} 行/页", tab.page_size)
+                        ui_kit::tf!("{} / page", "{} 行/页", tab.page_size)
                     };
                     let _ = theme::tool_menu(ui, None, &size_label, "", |ui| {
                         ui.set_min_width(90.0);

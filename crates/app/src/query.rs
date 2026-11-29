@@ -469,7 +469,7 @@ pub fn draw_query_view(
                                 if ui_kit::i18n::is_english() {
                                     format!("Line {}: {}", f.line, msg)
                                 } else {
-                                    format!("第 {} 行:{}", f.line, msg)
+                                    ui_kit::tf!("Line {}: {}", "第 {} 行:{}", f.line, msg)
                                 }
                             } else {
                                 msg
@@ -762,7 +762,7 @@ pub fn draw_query_view(
                         RichText::new(if ui_kit::i18n::is_english() {
                             format!("OK · {} rows affected", r.affected)
                         } else {
-                            format!("OK · 影响 {} 行", r.affected)
+                            ui_kit::tf!("OK · {} rows affected", "OK · 影响 {} 行", r.affected)
                         })
                         .size(theme::fs_px(11.5))
                         .color(p.green),
@@ -854,7 +854,7 @@ pub fn draw_query_view(
                                 RichText::new(if ui_kit::i18n::is_english() {
                                     format!("{} changes (unsaved)", q.q_changes.len())
                                 } else {
-                                    format!("{} 处修改(未保存)", q.q_changes.len())
+                                    ui_kit::tf!("{} edits (unsaved)", "{} 处修改(未保存)", q.q_changes.len())
                                 })
                                 .size(theme::fs_px(11.5))
                                 .color(theme::c().orange),
@@ -1038,7 +1038,7 @@ pub fn draw_optimize_modal(
                             )
                         } else {
                             format!(
-                                "{danger} 项风险 · {warn} 项警告 · {} 项提示",
+                                "{danger} risks · {warn} warnings · {} hints",
                                 findings.len() - danger - warn
                             )
                         })

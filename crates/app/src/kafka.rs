@@ -272,7 +272,7 @@ pub fn draw_kafka_view(
                 ui.label(
                     RichText::new(ui_kit::t!(
                         "No messages loaded — click \"Read Earliest 200\"",
-                        "尚未读取消息——点「从头读取 200 条」"
+                        ui_kit::t!("No messages yet — click \"Read first 200\" to load", "尚未读取消息——点「从头读取 200 条」")
                     ))
                     .size(theme::fs_px(12.0))
                     .color(p.muted),

@@ -1348,7 +1348,11 @@ pub fn field_hint_en(
             show = !show;
             ui.memory_mut(|m| m.data.insert_temp(show_id, show));
         }
-        er.on_hover_text(if show { "隐藏密码" } else { "显示密码" });
+        er.on_hover_text(if show {
+            crate::t!("Hide password", "隐藏密码")
+        } else {
+            crate::t!("Show password", "显示密码")
+        });
     }
     if resp.has_focus() {
         // 聚焦态:1.5px 强调色描边 + 2px 淡外圈。此前外圈 3px@40% 太重,
@@ -2030,7 +2034,7 @@ pub fn modal_title(ui: &mut egui::Ui, title: &str) {
                     })
                 });
             }
-            r.on_hover_text("关闭 (Esc)");
+            r.on_hover_text(crate::t!("Close (Esc)", "关闭 (Esc)"));
         });
     });
     ui.add_space(10.0);

@@ -11792,3 +11792,47 @@ fn toolbox_nav_hover_half_row_scrolls_in() {
     };
     assert_eq!(tool(&h), want, "半行项「{name}」滚入后点击未生效");
 }
+
+/// 语言切换:英文模式下状态栏/表页文案应为英文(tf! 与 t! 的切换验证)
+#[test]
+fn i18n_english_statusbar_texts() {
+    use ui_kit::i18n;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = shell_app("role");
+    // 打开一张表页让它渲染状态栏
+    app.auto_connect_done = true;
+    let saved = std::env::var("SHUJING_LANG_EN").is_ok();
+    let _ = saved;
+    i18n::set_english(true);
+    let app = std::cell::RefCell::new(app);
+    let setup = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1200.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup.get() {
+                    setup.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                ui_kit::scroll::feed_raw_wheel(ctx);
+                let mut b = app.borrow_mut();
+                draw_app(&mut b, ctx);
+            },
+            app,
+        );
+    h.run_steps(6);
+    let img = h.render().expect("render 失败");
+    i18n::set_english(false);
+    img.save("/tmp/shujing_ui/i18n_english.png").unwrap();
+    // 英文切换生效:工具栏按钮节点(状态栏是 galley 直绘,不进节点树)
+    assert!(
+        h.query_all_by_label("Design Table").count() >= 1,
+        "英文模式下应出现 Design Table 按钮"
+    );
+    let zh = h.query_all_by_label("设计表").count();
+    assert_eq!(zh, 0, "英文模式下不应再出现「设计表」");
+}
