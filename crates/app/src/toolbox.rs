@@ -5,13 +5,13 @@ use crate::app::ToolboxTab;
 use crate::table_view::TabAction;
 use crate::theme;
 use chrono::Datelike;
-use egui::RichText;
+use egui::{Color32, Rect, RichText};
 use shujing_core::hashing::Algo;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 工具条目:(分类, 名称)。分类只用于导航分组
-const TOOLS: [(&str, &str, Tool); 13] = [
+const TOOLS: [(&str, &str, Tool); 14] = [
     ("编解码", "Base64 / URL / Hex", Tool::Codec),
     ("时间", "时间戳 ⇄ 日期", Tool::Timestamp),
     ("生成器", "UUID", Tool::Uuid),
@@ -25,6 +25,7 @@ const TOOLS: [(&str, &str, Tool); 13] = [
     ("加密", "RSA", Tool::Rsa),
     ("网络", "HTTP 客户端", Tool::Http),
     ("网络", "WebSocket / TCP", Tool::Ws),
+    ("图像", "二维码", Tool::Qr),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,6 +43,7 @@ pub enum Tool {
     Http,
     Rsa,
     Ws,
+    Qr,
 }
 
 pub fn draw_toolbox_view(ctx: &egui::Context, tab_id: &str, tb: &mut ToolboxTab) -> Vec<TabAction> {
@@ -119,6 +121,7 @@ fn draw_tool_page(ui: &mut egui::Ui, tab_id: &str, tb: &mut ToolboxTab, wide: f3
         Tool::Http => draw_http(ui, tab_id, &mut tb.http, wide, actions),
         Tool::Rsa => draw_rsa(ui, tab_id, &mut tb.rsa, wide, actions),
         Tool::Ws => draw_ws(ui, tab_id, &mut tb.ws, actions),
+        Tool::Qr => draw_qr(ui, tab_id, &mut tb.qr, wide, actions),
     }
 }
 
@@ -3595,6 +3598,205 @@ fn draw_ws(ui: &mut egui::Ui, tab_id: &str, t: &mut WsTool, actions: &mut Vec<Ta
             .color(p.muted),
     );
 }
+// ---------------------------------------------------------------- 二维码
+
+pub const QR_SCALES: [u32; 6] = [4, 6, 8, 10, 12, 16];
+const QR_SCALE_NAMES: [&str; 6] = ["4 px", "6 px", "8 px", "10 px", "12 px", "16 px"];
+const QR_QUIETS: [u32; 7] = [0, 1, 2, 3, 4, 6, 8];
+const QR_QUIET_NAMES: [&str; 7] = ["0", "1", "2", "3", "4", "6", "8"];
+
+#[derive(Clone)]
+pub struct QrTool {
+    pub input: String,
+    /// shujing_core::qr_tool::ALL_ECC 的下标
+    pub ecc: usize,
+    /// QR_SCALES 的下标(导出每模块像素)
+    pub scale_idx: usize,
+    /// 边距模块数(QR_QUIETS 的下标)
+    pub quiet_idx: usize,
+    /// 当前编码结果(输入或纠错等级变化时重算)
+    pub matrix: Option<shujing_core::qr_tool::QrMatrix>,
+    /// 版本/尺寸/掩码一行说明
+    pub info: String,
+    pub error: String,
+    /// 已编码缓存的输入与纠错等级
+    shown_input: String,
+    shown_ecc: usize,
+}
+
+impl Default for QrTool {
+    fn default() -> Self {
+        QrTool {
+            input: String::new(),
+            ecc: 1, // M
+            scale_idx: 2, // 8 px
+            quiet_idx: 4, // 4 模块
+            matrix: None,
+            info: String::new(),
+            error: String::new(),
+            shown_input: String::new(),
+            shown_ecc: usize::MAX,
+        }
+    }
+}
+
+impl QrTool {
+    pub(crate) fn refresh(&mut self) {
+        if self.shown_input == self.input && self.shown_ecc == self.ecc {
+            return;
+        }
+        self.shown_input = self.input.clone();
+        self.shown_ecc = self.ecc;
+        self.matrix = None;
+        self.info.clear();
+        self.error.clear();
+        let input = self.input.trim();
+        if input.is_empty() {
+            return;
+        }
+        let ecc = shujing_core::qr_tool::ALL_ECC[self.ecc].1;
+        match shujing_core::qr_tool::encode(input, ecc) {
+            Ok(m) => {
+                self.info = format!(
+                    "版本 {}({}×{} 模块) · 纠错 {} · 掩码 {}",
+                    m.version,
+                    m.size,
+                    m.size,
+                    ecc.name(),
+                    m.mask
+                );
+                self.matrix = Some(m);
+            }
+            Err(e) => self.error = e,
+        }
+    }
+
+    /// 当前导出参数(每模块像素、边距模块数)
+    pub(crate) fn export_scale(&self) -> u32 {
+        QR_SCALES[self.scale_idx]
+    }
+
+    pub(crate) fn export_quiet(&self) -> u32 {
+        QR_QUIETS[self.quiet_idx]
+    }
+}
+
+/// 二维码:内容自动生成,预览所见即导出所得
+fn draw_qr(ui: &mut egui::Ui, tab_id: &str, t: &mut QrTool, wide: f32, actions: &mut Vec<TabAction>) {
+    let p = theme::c();
+    ui.heading(RichText::new("二维码").size(theme::fs_px(15.0)));
+    ui.add_space(8.0);
+
+    theme::form_row(ui, "纠错", |ui| {
+        ui.horizontal(|ui| {
+            let labels: Vec<&str> = shujing_core::qr_tool::ALL_ECC.iter().map(|(l, _)| *l).collect();
+            fmt_select(ui, "qr-ecc", &labels, &mut t.ecc);
+            ui.label(
+                RichText::new("等级越高抗污损能力越强,同内容码点越密")
+                    .size(theme::fs_px(11.0))
+                    .color(p.muted),
+            );
+        })
+    });
+    theme::form_field_multiline(ui, "内容", "qr-input", &mut t.input, wide, 4);
+    t.refresh();
+
+    if !t.error.is_empty() {
+        ui.add_space(6.0);
+        ui.label(RichText::new(&t.error).size(theme::fs_px(12.0)).color(p.red));
+    }
+    if !t.info.is_empty() {
+        ui.add_space(6.0);
+        ui.label(RichText::new(&t.info).size(theme::fs_px(11.5)).color(p.muted));
+    }
+
+    // 预览:白底黑模块,尺寸随内容收缩(所见即导出所得,按当前导出边距)
+    ui.add_space(8.0);
+    if let Some(m) = &t.matrix {
+        let quiet = t.export_quiet();
+        let total_mod = m.size as f32 + 2.0 * quiet as f32;
+        let side_w = ui.available_width().min(340.0).max(80.0);
+        let px = ((side_w / total_mod).floor() as usize).max(2) as f32;
+        let side = px * total_mod;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(theme::radius_ctrl() as u8),
+            Color32::WHITE,
+        );
+        // 暗模块按行合并 run,一次一个矩形
+        for y in 0..m.size {
+            let mut x = 0usize;
+            while x < m.size {
+                if m.module(x, y) {
+                    let start = x;
+                    while x < m.size && m.module(x, y) {
+                        x += 1;
+                    }
+                    let ox = (start as f32 + quiet as f32) * px;
+                    let oy = (y as f32 + quiet as f32) * px;
+                    painter.rect_filled(
+                        Rect::from_min_size(
+                            rect.min + egui::vec2(ox, oy),
+                            egui::vec2((x - start) as f32 * px, px),
+                        ),
+                        0,
+                        Color32::BLACK,
+                    );
+                } else {
+                    x += 1;
+                }
+            }
+        }
+        ui.add_space(4.0);
+        let out_px = (m.size as f32 + 2.0 * quiet as f32) * t.export_scale() as f32;
+        ui.label(
+            RichText::new(format!(
+                "预览 {}×{} px(窗口内自动缩放;导出 {}×{} px,每模块 {} px,边距 {} 模块)",
+                side as i32,
+                side as i32,
+                out_px as i32,
+                out_px as i32,
+                t.export_scale(),
+                quiet
+            ))
+            .size(theme::fs_px(11.0))
+            .color(p.muted),
+        );
+    } else if t.error.is_empty() {
+        ui.label(
+            RichText::new("输入内容后自动生成二维码")
+                .size(theme::fs_px(12.0))
+                .color(p.muted),
+        );
+    }
+
+    // 导出:PNG(位图)与 SVG(矢量),尺寸/边距即预览所用参数
+    ui.add_space(8.0);
+    let can_save = t.matrix.is_some();
+    theme::form_row(ui, "导出", |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("每模块").size(theme::fs_px(11.5)).color(p.muted));
+            fmt_select(ui, "qr-scale", &QR_SCALE_NAMES, &mut t.scale_idx);
+            ui.label(RichText::new("边距").size(theme::fs_px(11.5)).color(p.muted));
+            fmt_select(ui, "qr-quiet", &QR_QUIET_NAMES, &mut t.quiet_idx);
+            if theme::button(ui, "保存 PNG…", theme::BtnKind::Primary).clicked() {
+                actions.push(TabAction::QrSave { tab_id: tab_id.to_string(), fmt: 0 });
+            }
+            if theme::button(ui, "保存 SVG…", theme::BtnKind::Secondary).clicked() {
+                actions.push(TabAction::QrSave { tab_id: tab_id.to_string(), fmt: 1 });
+            }
+        })
+    });
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("二维码按内容自动选择最小版本与最优掩码;PNG 是像素图、SVG 是矢量可无损缩放。纠错等级或内容一改,码点即重算")
+            .size(theme::fs_px(11.0))
+            .color(p.muted),
+    );
+}
+
 
 pub fn toolbox_jwt_sample_for_shot() -> String {
     use base64::Engine as _;

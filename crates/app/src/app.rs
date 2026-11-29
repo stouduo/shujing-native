@@ -769,6 +769,37 @@ impl ShujingApp {
                     }
                 }
             }
+            Ok("toolbox-qr") => {
+                app.open_toolbox();
+                let idx = app
+                    .tabs
+                    .iter()
+                    .position(|t| matches!(&t.kind, TabKind::Toolbox(_)));
+                if let Some(i) = idx {
+                    app.active_tab = i;
+                    if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
+                        tb.tool = crate::toolbox::Tool::Qr;
+                        tb.qr.input =
+                            "https://example.com/query?order=20261129&store=明日科技".into();
+                        // 装机包真机全链路:给了 SHUJING_QR_SAVE 就按页面默认参数
+                        // 真编码、真写 PNG(绕过对话框),供与测试产出逐字节对拍
+                        if let Ok(save) = std::env::var("SHUJING_QR_SAVE") {
+                            let ecc = shujing_core::qr_tool::ALL_ECC[tb.qr.ecc].1;
+                            if let Ok(m) =
+                                shujing_core::qr_tool::encode(tb.qr.input.trim(), ecc)
+                            {
+                                let (scale, quiet) = (tb.qr.export_scale(), tb.qr.export_quiet());
+                                if let Ok(bytes) = ShujingApp::toolbox_qr_bytes(0, &m, scale, quiet)
+                                {
+                                    if let Err(e) = std::fs::write(&save, bytes) {
+                                        eprintln!("QR_SAVE_FAIL {e}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Ok("toolbox-ws") => {
                 app.open_toolbox();
                 let idx = app
@@ -1697,6 +1728,52 @@ impl ShujingApp {
     pub fn toolbox_ws_disconnect(&mut self, tab_id: &str) {
         if let Some(tb) = self.toolbox_tab_mut(tab_id) {
             tb.ws.close();
+        }
+    }
+
+    /// 工具箱·二维码:按格式渲染待保存的字节(0=PNG 位图,1=SVG 矢量)
+    pub(crate) fn toolbox_qr_bytes(
+        fmt: usize,
+        m: &shujing_core::qr_tool::QrMatrix,
+        scale: u32,
+        quiet: u32,
+    ) -> Result<Vec<u8>, String> {
+        if fmt == 0 {
+            shujing_core::qr_tool::render_png(m, scale, quiet)
+        } else {
+            Ok(shujing_core::qr_tool::render_svg(m, scale, quiet).into_bytes())
+        }
+    }
+
+    /// 工具箱·二维码:保存 PNG(位图)或 SVG(矢量),文件名带版本号
+    pub fn toolbox_qr_save(&mut self, tab_id: &str, fmt: usize) {
+        let Some(m) = self
+            .toolbox_tab_mut(tab_id)
+            .and_then(|tb| tb.qr.matrix.clone())
+        else {
+            return;
+        };
+        let (scale, quiet) = {
+            let Some(tb) = self.toolbox_tab_mut(tab_id) else { return };
+            (tb.qr.export_scale(), tb.qr.export_quiet())
+        };
+        let ext = if fmt == 0 { "png" } else { "svg" };
+        let default_name = format!("二维码-v{}-ecc{}.{}", m.version, m.ecc.name(), ext);
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter(
+                if fmt == 0 { "PNG 图片" } else { "SVG 矢量图" },
+                &[ext],
+            )
+            .save_file()
+        else {
+            return;
+        };
+        match Self::toolbox_qr_bytes(fmt, &m, scale, quiet)
+            .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()))
+        {
+            Ok(_) => self.toast_error(format!("{} {}", ui_kit::t!("Exported", "已导出到"), path.display())),
+            Err(e) => self.toast_error(format!("{}: {}", ui_kit::t!("Export failed", "导出失败"), e)),
         }
     }
 

@@ -644,6 +644,7 @@ pub struct ToolboxTab {
     pub http: crate::toolbox::HttpTool,
     pub rsa: crate::toolbox::RsaTool,
     pub ws: crate::toolbox::WsTool,
+    pub qr: crate::toolbox::QrTool,
     pub jwt: crate::toolbox::JwtTool,
 }
 
@@ -678,6 +679,7 @@ impl Default for ToolboxTab {
             http: Default::default(),
             rsa: Default::default(),
             ws: Default::default(),
+            qr: Default::default(),
         }
     }
 }

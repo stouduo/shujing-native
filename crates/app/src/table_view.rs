@@ -369,6 +369,11 @@ pub enum TabAction {
     WsPing {
         tab_id: String,
     },
+    /// 二维码保存(PNG/SVG)
+    QrSave {
+        tab_id: String,
+        fmt: usize,
+    },
     /// 打开配置中心控制台
     OpenKvConsole {
         conn_id: String,
@@ -5090,6 +5095,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
         TabAction::WsDisconnect { tab_id } => app.toolbox_ws_disconnect(&tab_id),
         TabAction::WsSend { tab_id } => app.toolbox_ws_send(&tab_id),
         TabAction::WsPing { tab_id } => app.toolbox_ws_ping(&tab_id),
+        TabAction::QrSave { tab_id, fmt } => app.toolbox_qr_save(&tab_id, fmt),
         TabAction::OpenTransfer { conn_id, db, table } => {
             app.open_transfer(&conn_id, db.as_deref(), &table)
         }

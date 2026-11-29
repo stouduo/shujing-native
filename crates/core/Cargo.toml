@@ -47,8 +47,13 @@ redis = { workspace = true }
 rust_xlsxwriter = { workspace = true }
 calamine = { workspace = true }
 wasmi = { workspace = true }
+qrcodegen = "1.8"
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [features]
 default = ["heavy-mw"]
 # MCP/CLI 精简构建:不含 Kafka(rdkafka)/MongoDB(mongodb)/MQTT(rumqttc)重型驱动
 heavy-mw = ["dep:rdkafka", "dep:rumqttc", "dep:mongodb"]
+
+[dev-dependencies]
+quircs = "0.10"

@@ -10958,3 +10958,224 @@ fn render_sidebar_menus() {
 }
 
 
+
+/// 工具箱快照:二维码页四态(空内容 / 常规 URL / 中文长文 H 级 / 超长错误)
+#[test]
+fn render_toolbox_qr() {
+    let shot = |name: &str, w: f32, setup: fn(&mut crate::toolbox::QrTool)| {
+        let (mut app, idx) = ws_app(crate::toolbox::Tool::Qr);
+        if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+            setup(&mut tb.qr);
+        }
+        let app = std::cell::RefCell::new(app);
+        render(name, w, 720.0, true, move |ctx| {
+            let mut b = app.borrow_mut();
+            draw_app(&mut b, ctx);
+        });
+    };
+    shot("toolbox_qr_empty", 1200.0, |_| {});
+    shot("toolbox_qr_default", 1200.0, |t| {
+        t.input = "https://example.com/query?order=20261129&store=明日科技".into();
+    });
+    shot("toolbox_qr_h_chinese", 1200.0, |t| {
+        t.ecc = 3; // H
+        t.input = "数镜工作室 · 验票码 4F8A-22E1-9C0D · 门店「明日科技」2 号店 · 2026-11-29 15:30 · 含中文与数字与符号".into();
+    });
+    shot("toolbox_qr_too_long", 1200.0, |t| {
+        t.input = "a".repeat(2954);
+        t.refresh();
+    });
+    shot("toolbox_qr_narrow", 1024.0, |t| {
+        t.input = "https://example.com".into();
+    });
+}
+
+/// 二维码页行为:输入即生成、清空回空态、超长报错、纠错等级与掩码联动、
+/// 导出参数可改、关键控件可达
+#[test]
+fn toolbox_qr_states() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut app, idx) = ws_app(crate::toolbox::Tool::Qr);
+    let app = std::cell::RefCell::new(app);
+    let setup = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1200.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup.get() {
+                    setup.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                let mut b = app.borrow_mut();
+                draw_app(&mut b, ctx);
+            },
+            app,
+        );
+    h.run_steps(6);
+    type H = egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>;
+    let set = |h: &mut H, f: &dyn Fn(&mut crate::toolbox::QrTool)| {
+        let mut b = h.state().borrow_mut();
+        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+            f(&mut tb.qr);
+        }
+    };
+    let qr = |h: &H| -> crate::toolbox::QrTool {
+        match &h.state().borrow().tabs[idx].kind {
+            TabKind::Toolbox(tb) => tb.qr.clone(),
+            _ => unreachable!(),
+        }
+    };
+    let labels = |h: &H, needle: &str| -> usize {
+        h.query_all_by(|n: &egui_kittest::kittest::Node| {
+            n.role() == egui::accesskit::Role::Label && n.value().map_or(false, |v| v.contains(needle))
+        })
+        .count()
+    };
+
+    // 空态:无矩阵、无错误、有引导文案
+    let t = qr(&h);
+    assert!(t.matrix.is_none() && t.error.is_empty());
+
+    // 输入内容 → 自动生成,信息行带版本/纠错/掩码
+    set(&mut h, &|t| {
+        t.input = "https://example.com/path?q=数镜".into();
+    });
+    h.run_steps(4);
+    let t = qr(&h);
+    let m = t.matrix.clone().expect("输入后应有矩阵");
+    assert!(t.info.contains("版本") && t.info.contains("纠错 M"), "info={}", t.info);
+    // 信息行里的掩码号要与矩阵的真实掩码一致(而不是随手写 0)
+    assert!(t.info.contains(&format!("掩码 {}", m.mask)), "info={} mask={}", t.info, m.mask);
+    assert!(m.version >= 1 && m.mask <= 7);
+
+    // 内容清空 → 回空态(错误不残留)
+    set(&mut h, &|t| {
+        t.input.clear();
+    });
+    h.run_steps(4);
+    let t = qr(&h);
+    assert!(t.matrix.is_none() && t.error.is_empty() && t.info.is_empty());
+
+    // 超长内容 → 人话报错(带上位数)
+    set(&mut h, &|t| {
+        t.input = "a".repeat(2954);
+    });
+    h.run_steps(4);
+    let t = qr(&h);
+    assert!(t.error.contains("内容太长") && t.error.contains("位"), "error={}", t.error);
+    assert!(t.matrix.is_none());
+    // 错误要呈现在页面上(Label 节点)
+    assert!(labels(&h, "内容太长") >= 1, "错误没有画到页面上");
+    h.run_steps(2);
+
+    // 纠错等级联动:同内容 L→H,等级名与版本变化
+    set(&mut h, &|t| {
+        t.input = "https://example.com/path?q=1".into();
+        t.ecc = 0; // L
+    });
+    h.run_steps(4);
+    let t_low = qr(&h);
+    assert!(t_low.info.contains("纠错 L"), "info={}", t_low.info);
+    // 该内容 L 级的真实掩码是 6:信息行要如实显示
+    assert!(t_low.info.contains("掩码 6"), "info={}", t_low.info);
+    set(&mut h, &|t| {
+        t.ecc = 3; // H
+    });
+    h.run_steps(4);
+    let t_high = qr(&h);
+    assert!(t_high.info.contains("纠错 H"), "info={}", t_high.info);
+    assert_ne!(
+        t_low.matrix.as_ref().unwrap().cells,
+        t_high.matrix.as_ref().unwrap().cells,
+        "纠错等级变化应改变码点"
+    );
+
+    // 预览像素:白卡存在、边距区无模块、卡内有码点(黑占比合理)。
+    // 此时纠错 H + URL,quiet=4、scale=8,版本 5(37+8=45 模块 × 8px = 360 逻辑 px)
+    let img = h.render().expect("render 失败");
+    let (w, hgt) = (img.width(), img.height());
+    let is_white = |x: u32, y: u32| {
+        let [r, g, b, _] = img.get_pixel(x, y).0;
+        r > 240 && g > 240 && b > 240
+    };
+    let is_dark = |x: u32, y: u32| {
+        let [r, g, b, _] = img.get_pixel(x, y).0;
+        r < 60 && g < 60 && b < 60
+    };
+    let card_top = (0..hgt).find(|&y| (0..w).filter(|&x| is_white(x, y)).count() > 400);
+    let y0 = card_top.expect("页面上找不到预览白卡");
+    let x0 = (0..w).find(|&x| is_white(x, y0 + 40)).expect("白卡行内找不到左缘") as u32;
+    let card_w = (x0..w).take_while(|&x| is_white(x, y0 + 40)).count() as u32;
+    assert!(card_w > 300, "白卡宽度 {} 太小", card_w);
+    // 边距区(卡左上角内侧)必须是纯白:整卡黑白反、或模块画进边距区都算坏
+    for dy in 20u32..48 {
+        for dx in 20u32..48 {
+            assert!(is_white(x0 + dx, y0 + dy), "白卡左上角边距区不是纯白 ({dx},{dy})");
+        }
+    }
+    // 对角线逐格对拍:每个对角模块的中心像素必须与矩阵一致——
+    // 偏移丢、run 合并丢、黑白反、白卡缺,全都会在这里现形
+    let t = qr(&h);
+    let m = t.matrix.as_ref().unwrap();
+    for i in 0..m.size {
+        let pc = x0 + (4 + i as u32) * 16 + 8;
+        assert_eq!(
+            is_dark(pc, y0 + (4 + i as u32) * 16 + 8),
+            m.module(i, i),
+            "对角模块 ({i},{i}) 预览与矩阵不一致"
+        );
+    }
+    // 卡内中部:黑像素占比 15%~75%(H 级 URL 版本码点密度)
+    let mut dark = 0u32;
+    let mut total = 0u32;
+    for dy in (60..card_w - 60).step_by(4) {
+        for dx in (60..card_w - 60).step_by(4) {
+            total += 1;
+            if is_dark(x0 + dx, y0 + dy) {
+                dark += 1;
+            }
+        }
+    }
+    let ratio = dark as f32 / total.max(1) as f32;
+    assert!(
+        (0.15..=0.75).contains(&ratio),
+        "卡内黑像素占比 {ratio:.2} 不合理(dark {dark}/{total})"
+    );
+
+    // 导出参数可改(下拉下标)
+    set(&mut h, &|t| {
+        t.scale_idx = 5;
+        t.quiet_idx = 0;
+    });
+    h.run_steps(2);
+    let t = qr(&h);
+    assert_eq!(t.export_scale(), 16);
+    assert_eq!(t.export_quiet(), 0);
+
+    // 待保存字节:fmt=0 是 PNG(魔数 89 50),fmt=1 是 SVG(标签头)
+    let m = t.matrix.as_ref().unwrap();
+    let png = ShujingApp::toolbox_qr_bytes(0, m, 8, 4).unwrap();
+    assert!(png.starts_with(&[0x89, b'P', b'N', b'G']), "fmt=0 应产出 PNG");
+    let svg = ShujingApp::toolbox_qr_bytes(1, m, 8, 4).unwrap();
+    assert!(svg.starts_with(b"<svg"), "fmt=1 应产出 SVG");
+    assert!(ShujingApp::toolbox_qr_bytes(0, m, 0, 4).is_err(), "scale=0 应报错");
+
+    // 关键控件可达(节点树;Label 节点过滤,避免文本子节点翻倍)
+    // form_row 左侧标签是 painter 画的纯图形,不产生 accesskit 节点;
+    // 可达性检查:按钮按完整标签查(Button 节点),信息行/预览说明是 Label 节点
+    for label in ["保存 PNG…", "保存 SVG…"] {
+        let n = h.query_all_by_label(label).count();
+        assert!(n >= 1, "节点树里找不到按钮「{label}」");
+    }
+    // 此时导出参数已被改成 16px/0 边距:说明行的导出尺寸=(33+0)×16=528
+    for needle in ["纠错 H", "预览 ", "导出 528×528 px"] {
+        let n = labels(&h, needle);
+        assert!(n >= 1, "节点树里找不到「{needle}」");
+    }
+    let t = qr(&h);
+    assert!(t.info.contains("纠错 H"), "节点检查后状态未变: {}", t.info);
+}
