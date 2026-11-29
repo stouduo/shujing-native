@@ -50,6 +50,8 @@ wasmi = { workspace = true }
 qrcodegen = "1.8"
 # 图片工具:读 png/jpeg/bmp/gif/webp/tga,写 png/jpeg/bmp/gif/webp(webp 仅无损)
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp", "tga"] }
+# bundled=静态编入 C 库(装机包不依赖系统 libduckdb;全量测试与装机包同一口径)
+duckdb = { version = "1.20001.0", features = ["bundled"] }
 
 [features]
 default = ["heavy-mw"]

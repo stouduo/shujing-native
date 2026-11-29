@@ -5378,18 +5378,28 @@ impl ShujingApp {
         if self.autoopen_done {
             return;
         }
-        let Ok(db) = std::env::var("SHUJING_AUTOOPEN") else {
-            eprintln!("[autoopen] no env, skip");
-            return;
+        // `duckdb:<路径>` 打开 DuckDB 文件库,否则按 SQLite
+        let (db, db_type) = match std::env::var("SHUJING_AUTOOPEN") {
+            Ok(v) => {
+                if let Some(path) = v.strip_prefix("duckdb:") {
+                    (path.to_string(), shujing_core::DbType::DuckDB)
+                } else {
+                    (v, shujing_core::DbType::Sqlite)
+                }
+            }
+            Err(_) => {
+                eprintln!("[autoopen] no env, skip");
+                return;
+            }
         };
-        eprintln!("[autoopen] env={db}");
+        eprintln!("[autoopen] env={db} type={:?}", db_type);
         self.autoopen_done = true;
         let tx = self.event_tx.clone();
         let service = self.service.clone();
         let info = ConnInfo {
             id: "auto".into(),
             name: ui_kit::t!("Local", "本地").into(),
-            db_type: shujing_core::DbType::Sqlite,
+            db_type,
             host: None,
             port: None,
             user: None,

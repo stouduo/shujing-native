@@ -206,6 +206,10 @@ pub fn plan_check(db_type: DbType, r: &ExecResult) -> Vec<Finding> {
     match db_type {
         DbType::MySql => check_mysql(r, &mut out),
         DbType::Sqlite => check_sqlite(r, &mut out),
+        // DuckDB 的 EXPLAIN 输出是自绘文本图,不适合逐字段分析,先如实提示
+        DbType::DuckDB => {
+            out.push(finding(Level::Info, "暂不支持", "DuckDB 执行计划暂不提供逐字段建议"));
+        }
         DbType::Postgres => check_pg(r, &mut out),
         DbType::Redis
         | DbType::Plugin

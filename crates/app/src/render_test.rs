@@ -1287,6 +1287,24 @@ fn render_conn_modal() {
     }
 }
 
+/// 快照:DuckDB 连接表单(文件路径行;本地文件库没有隧道位)
+#[test]
+fn render_conn_modal_duckdb() {
+    let mut m = crate::app::ConnModal::new();
+    m.name = "本地分析".into();
+    m.db_type = shujing_core::DbType::DuckDB;
+    m.file_path = "/data/analytics/warehouse.duckdb".into();
+    m.tab = 0;
+    let cell = std::cell::RefCell::new(Some(m));
+    let app = std::cell::RefCell::new(full_app("role"));
+    render("conn_modal_duckdb", 1000.0, 720.0, true, move |ctx| {
+        let mut b = app.borrow_mut();
+        draw_app(&mut b, ctx);
+        let mut mb = cell.borrow_mut();
+        let _ = table_view::draw_conn_modal(ctx, mb.as_mut().unwrap());
+    });
+}
+
 #[test]
 fn render_app_forms() {
     // 依赖应用状态的表单弹窗各出一张:数据传输 / 数据对比 / 结构对比 / 加密备份

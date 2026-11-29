@@ -45,6 +45,7 @@ fn conn_context_menu(
             shujing_core::DbType::MySql
                 | shujing_core::DbType::Postgres
                 | shujing_core::DbType::Sqlite
+                | shujing_core::DbType::DuckDB
                 | shujing_core::DbType::Mssql
                 | shujing_core::DbType::ClickHouse
         );
@@ -399,9 +400,16 @@ impl ShujingApp {
             );
             badge_x = chip.right() + 6.0;
         }
-        if c.db_type == shujing_core::DbType::Sqlite {
+        if matches!(
+            c.db_type,
+            shujing_core::DbType::Sqlite | shujing_core::DbType::DuckDB
+        ) {
+            let label = match c.db_type {
+                shujing_core::DbType::DuckDB => "DuckDB",
+                _ => "SQLite",
+            };
             let sg = painter.layout_no_wrap(
-                "SQLite".to_owned(),
+                label.to_owned(),
                 egui::FontId::proportional(theme::fs_px(11.5)),
                 Color32::PLACEHOLDER,
             );

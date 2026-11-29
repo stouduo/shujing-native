@@ -173,6 +173,17 @@ pub async fn connect(
                 .map_err(|e| format!("该文件不是有效的 SQLite 数据库: {e}"))?;
             Ok(Backend::Sqlite(conn))
         }
+        DbType::DuckDB => {
+            let path = req(&info.file_path, "缺少 DuckDB 数据库文件路径")?;
+            if !std::path::Path::new(path).exists() {
+                return Err(format!("文件不存在: {path}(不会自动新建数据库文件)"));
+            }
+            let conn = duckdb::Connection::open(path)
+                .map_err(|e| format!("打开 DuckDB 文件失败: {e}"))?;
+            conn.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))
+                .map_err(|e| format!("该文件不是有效的 DuckDB 数据库: {e}"))?;
+            Ok(Backend::DuckDB(conn))
+        }
         DbType::MySql => {
             let host = req(&info.host, "缺少主机地址")?;
             let port = info.port.unwrap_or(3306);
@@ -776,6 +787,12 @@ impl Backend {
     pub async fn server_info(&mut self) -> Result<String, String> {
         match self {
             Backend::Sqlite(_) => Ok(format!("SQLite {}", rusqlite::version())),
+            Backend::DuckDB(conn) => {
+                let v: String = conn
+                    .query_row("SELECT version()", [], |r| r.get(0))
+                    .unwrap_or_default();
+                Ok(format!("DuckDB {v}"))
+            }
             Backend::MySql(mp) => {
                 use mysql_async::prelude::*;
                 let mut conn = mp.pool.get_conn().await.map_err(es)?;

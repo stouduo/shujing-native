@@ -5894,7 +5894,10 @@ pub fn draw_conn_modal(ctx: &egui::Context, m: &mut ConnModal) -> Option<ConnAct
             ui.set_width(600.0);
             theme::modal_title(ui, ui_kit::t!("Connection Settings", "连接配置"));
             // 分区 tab(DBX 式):连接信息 / SSH 隧道 / 高级;本地文件库没有隧道
-            let sqlite = m.db_type == shujing_core::DbType::Sqlite;
+            let sqlite = matches!(
+                m.db_type,
+                shujing_core::DbType::Sqlite | shujing_core::DbType::DuckDB
+            );
             let mut tabs: Vec<&str> = vec![ui_kit::t!("Connection", "连接信息")];
             if !sqlite {
                 tabs.push(ui_kit::t!("SSH Tunnel", "SSH 隧道"));
@@ -5989,6 +5992,7 @@ pub fn draw_conn_modal(ctx: &egui::Context, m: &mut ConnModal) -> Option<ConnAct
 const DB_TYPE_OPTS: &[(shujing_core::DbType, &str)] = &[
     (shujing_core::DbType::MySql, "MySQL"),
     (shujing_core::DbType::Sqlite, "SQLite"),
+    (shujing_core::DbType::DuckDB, "DuckDB"),
     (shujing_core::DbType::Postgres, "PostgreSQL"),
     (shujing_core::DbType::Redis, "Redis"),
     (shujing_core::DbType::Mongo, "MongoDB"),
@@ -6071,16 +6075,26 @@ fn conn_form_basic(ui: &mut egui::Ui, m: &mut ConnModal) {
         }
     });
 
-    if m.db_type == shujing_core::DbType::Sqlite {
+    if matches!(
+        m.db_type,
+        shujing_core::DbType::Sqlite | shujing_core::DbType::DuckDB
+    ) {
+        let is_duck = m.db_type == shujing_core::DbType::DuckDB;
         theme::form_row(ui, ui_kit::t!("File Path", "文件路径"), |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if theme::button(ui, ui_kit::t!("Browse…", "浏览…"), theme::BtnKind::Secondary)
                     .clicked()
                 {
-                    let picked = rfd::FileDialog::new()
-                        .add_filter("SQLite", &["db", "sqlite", "sqlite3"])
-                        .pick_file();
+                    let picked = if is_duck {
+                        rfd::FileDialog::new()
+                            .add_filter("DuckDB", &["duckdb", "db"])
+                            .pick_file()
+                    } else {
+                        rfd::FileDialog::new()
+                            .add_filter("SQLite", &["db", "sqlite", "sqlite3"])
+                            .pick_file()
+                    };
                     if let Some(path) = picked {
                         m.file_path = path.display().to_string();
                     }
@@ -6301,6 +6315,7 @@ fn default_port(t: shujing_core::DbType) -> &'static str {
         shujing_core::DbType::Mqtt => "1883",
         shujing_core::DbType::Plugin => "",
         shujing_core::DbType::Sqlite => "",
+        shujing_core::DbType::DuckDB => "",
     }
 }
 
@@ -6340,7 +6355,10 @@ fn app_conn_from_modal(m: &ConnModal) -> shujing_core::ConnInfo {
             } else {
                 // 留空自动生成:SQLite 取文件名,其余取"类型·主机"
                 let label = db_type_label(m.db_type);
-                let tail = if m.db_type == shujing_core::DbType::Sqlite {
+                let tail = if matches!(
+                    m.db_type,
+                    shujing_core::DbType::Sqlite | shujing_core::DbType::DuckDB
+                ) {
                     std::path::Path::new(m.file_path.trim())
                         .file_stem()
                         .map(|s| s.to_string_lossy().to_string())

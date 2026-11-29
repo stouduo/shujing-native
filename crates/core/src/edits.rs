@@ -281,6 +281,15 @@ pub async fn apply_changes(
             tx.commit().map_err(|e| e.to_string())?;
             affected
         }
+        Backend::DuckDB(conn) => {
+            // duckdb-rs 未暴露显式事务句柄,逐条执行(编辑回写是小批量,可接受)
+            let mut affected = 0u64;
+            for sql in &stmts {
+                let n = conn.execute(sql, []).map_err(|e| e.to_string())?;
+                affected += n as u64;
+            }
+            affected
+        }
         Backend::MySql(mp) => {
             use mysql_async::prelude::*;
             let mut conn = Backend::mysql_conn(mp).await.map_err(|e| e.to_string())?;

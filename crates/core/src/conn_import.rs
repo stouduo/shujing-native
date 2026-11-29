@@ -10,6 +10,7 @@ fn conn_id(name: &str, db_type: &DbType) -> String {
         DbType::MySql => "mysql",
         DbType::Postgres => "pg",
         DbType::Sqlite => "sqlite",
+        DbType::DuckDB => "duckdb",
         DbType::Redis => "redis",
         DbType::Mongo => "mongo",
         DbType::Mssql => "mssql",

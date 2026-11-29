@@ -27,6 +27,210 @@ pub mod redis_ops;
 pub mod regex_tool;
 pub mod rsa_tool;
 pub mod img_tool;
+
+
+
+#[cfg(test)]
+mod duckdb_tests {
+    use crate::edits::{build_change_stmts, CellUpdate};
+    use crate::model::ExecResult;
+    use crate::model::{Backend, ConnInfo, DbType};
+    use crate::model::TableStructure;
+    use futures_util::FutureExt as _;
+
+    fn duck_conn(file: Option<String>) -> ConnInfo {
+        ConnInfo {
+            id: "t".into(),
+            name: "t".into(),
+            db_type: DbType::DuckDB,
+            host: None,
+            port: None,
+            user: None,
+            password: None,
+            database: None,
+            file_path: file,
+            color: None,
+            read_only: false,
+            perm: None,
+            group: None,
+            plugin: None,
+            ssh: None,
+        }
+    }
+
+    /// 每个测试独占一个临时文件库(Drop 清理)
+    struct TestDb(Backend, std::path::PathBuf);
+    impl TestDb {
+        fn new(tag: &str, init: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("shujing_duck_{tag}_{}.duckdb", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let conn = duckdb::Connection::open(&path).unwrap();
+            conn.execute_batch(init).unwrap();
+            drop(conn);
+            let backend = crate::backend::connect(
+                &duck_conn(Some(path.to_string_lossy().into_owned())),
+                None,
+                None,
+            )
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+            TestDb(backend, path)
+        }
+        fn conn_info(&self) -> ConnInfo {
+            duck_conn(Some(self.1.to_string_lossy().into_owned()))
+        }
+    }
+    impl Drop for TestDb {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.1);
+        }
+    }
+
+    fn run_sql(b: &mut Backend, sql: &str) -> Vec<ExecResult> {
+        b.run_sql(sql, 500, None, None).now_or_never().unwrap().unwrap()
+    }
+
+    #[test]
+    fn full_lifecycle_on_real_file() {
+        let mut t = TestDb::new(
+            "life",
+            "CREATE TABLE orders(id INTEGER PRIMARY KEY, item VARCHAR NOT NULL UNIQUE, amt DOUBLE CHECK(amt >= 0), paid BOOLEAN, due DATE, at_time TIMESTAMP);
+             CREATE INDEX idx_item ON orders(item);
+             INSERT INTO orders VALUES (1,'数镜订单',12.5,true,'2026-01-02','2026-01-02 03:04:05'),(2,'db',7.0,false,'2026-02-03',NULL);",
+        );
+        let conn_info = t.conn_info();
+        let b = &mut t.0;
+
+        // 1) 连接版本
+        let v = b.server_info().now_or_never().unwrap().unwrap();
+        assert!(v.starts_with("DuckDB"), "{v}");
+
+        // 2) 表清单
+        let tables = b.list_tables(&conn_info).now_or_never().unwrap().unwrap();
+        assert!(tables.iter().any(|x| x.name == "orders" && x.kind == "table"), "{tables:?}");
+
+        // 3) 查询:多类型列的取值与类型展示
+        let rs = run_sql(b, "SELECT id, item, amt, paid, due, at_time FROM orders ORDER BY id");
+        assert_eq!(rs.len(), 1);
+        let r = &rs[0];
+        assert_eq!(r.columns, ["id", "item", "amt", "paid", "due", "at_time"]);
+        assert_eq!(r.rows.len(), 2);
+        assert_eq!(r.rows[0][1].as_deref(), Some("数镜订单"));
+        assert_eq!(r.rows[0][2].as_deref(), Some("12.5"));
+        assert_eq!(r.rows[0][3].as_deref(), Some("true"));
+        assert_eq!(r.rows[0][4].as_deref(), Some("2026-01-02"));
+        assert_eq!(r.rows[0][5].as_deref(), Some("2026-01-02 03:04:05"));
+        assert_eq!(r.rows[1][5].as_deref(), None, "NULL 时间戳");
+        assert_eq!(r.column_types[0], "INTEGER", "{}", r.column_types[0]);
+        assert_eq!(r.column_types[3], "BOOLEAN", "{}", r.column_types[3]);
+        assert_eq!(r.column_types[4], "DATE", "{}", r.column_types[4]);
+        // HUGEINT(128 位)不是常见变体,单独验
+        let rs = run_sql(b, "SELECT 170141183460469231731687303715884105727::HUGEINT AS h");
+        assert_eq!(
+            rs[0].rows[0][0].as_deref(),
+            Some("170141183460469231731687303715884105727")
+        );
+        assert_eq!(rs[0].column_types[0], "HUGEINT", "{}", rs[0].column_types[0]);
+
+        // 4) 编辑回写(真实文件):UPDATE/DELETE/INSERT
+        let stmts = build_change_stmts(
+            &conn_info,
+            "orders",
+            None,
+            &[CellUpdate {
+                pk: vec![("id".into(), "1".into())],
+                sets: vec![("item".into(), Some("改过的订单".into())), ("amt".into(), None)],
+            }],
+            &[vec![("id".into(), "2".into())]],
+            &[vec![
+                ("id".into(), "3".into()),
+                ("item".into(), "新行".into()),
+                ("amt".into(), "9.9".into()),
+                ("paid".into(), "true".into()),
+            ]],
+        )
+        .unwrap();
+        for s in &stmts {
+            run_sql(b, s);
+        }
+        let rs = run_sql(b, "SELECT id, item, amt FROM orders ORDER BY id");
+        assert_eq!(rs[0].rows.len(), 2, "删 2 加 3 后应剩 1、3");
+        assert_eq!(rs[0].rows[0][1].as_deref(), Some("改过的订单"));
+        assert_eq!(rs[0].rows[0][2].as_deref(), None, "amt 应为 NULL");
+        assert_eq!(rs[0].rows[1][1].as_deref(), Some("新行"));
+
+        // 5) 结构:字段/主键/索引/DDL
+        let st: TableStructure = b
+            .get_table_structure(&conn_info, "orders", None)
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+        assert_eq!(st.columns.len(), 6);
+        assert_eq!(st.columns[0].name, "id");
+        assert_eq!(st.columns[0].key, "PRI", "{:?}", st.columns[0]);
+        // CHECK/UNIQUE 的括号不该被主键解析误命中(item 不是 PRI)
+        assert_eq!(st.columns[1].key, "", "UNIQUE 列不应标为主键:{:?}", st.columns[1]);
+        assert_eq!(st.columns[2].key, "", "CHECK 列不应标为主键:{:?}", st.columns[2]);
+        assert!(!st.columns[1].nullable, "item NOT NULL");
+        assert!(!st.ddl.is_empty() && st.ddl.to_uppercase().contains("CREATE TABLE"), "{}", st.ddl);
+        assert!(st.indexes.iter().any(|i| i.name.contains("idx_item")), "{:?}", st.indexes);
+
+        // 6) 行数与分页
+        assert_eq!(b.count_rows("orders").now_or_never().unwrap().unwrap(), 2);
+        let rs = run_sql(b, "SELECT id FROM orders ORDER BY id LIMIT 1 OFFSET 1");
+        assert_eq!(rs[0].rows[0][0].as_deref(), Some("3"));
+
+        // 7) 外键
+        run_sql(b, "CREATE TABLE citems(oid INTEGER REFERENCES orders(id), note VARCHAR)");
+        let fks = b.list_foreign_keys(&conn_info, None).now_or_never().unwrap().unwrap();
+        assert!(
+            fks.iter().any(|f| f.table == "citems" && f.ref_table.contains("orders")),
+            "{fks:?}"
+        );
+
+        // 8) CSV 直读(DuckDB 招牌能力)
+        let csv = std::env::temp_dir().join(format!("shujing_duck_csv_{}.csv", std::process::id()));
+        std::fs::write(&csv, "code,qty\nA,1\nB,2\n").unwrap();
+        let rs = run_sql(
+            b,
+            &format!("SELECT code, qty FROM read_csv('{}') ORDER BY code", csv.display()),
+        );
+        assert_eq!(rs[0].rows.len(), 2, "{:?}", rs[0].rows);
+        assert_eq!(rs[0].rows[1][0].as_deref(), Some("B"));
+        let _ = std::fs::remove_file(&csv);
+    }
+
+    #[test]
+    fn errors_are_human_readable() {
+        let mut t = TestDb::new("err", "CREATE TABLE t1(x INTEGER)");
+        let b = &mut t.0;
+        let err = b.run_sql("SELECT * FROM no_such_table", 10, None, None)
+            .now_or_never().unwrap().unwrap_err();
+        assert!(err.contains("no_such_table") || err.to_lowercase().contains("table"), "{err}");
+        let err = b.run_sql("SELCT 1", 10, None, None).now_or_never().unwrap().unwrap_err();
+        assert!(!err.is_empty());
+        // connect 拒绝不存在的文件(不会静默新建空库)
+        // 先清掉此前(比如变异运行时)可能留下的残留文件
+        let _ = std::fs::remove_file("/tmp/definitely_missing_duck.duckdb");
+        let result = crate::backend::connect(
+            &duck_conn(Some("/tmp/definitely_missing_duck.duckdb".into())),
+            None,
+            None,
+        )
+        .now_or_never()
+        .unwrap();
+        let err = match result {
+            Ok(_) => panic!("不存在文件不应连上"),
+            Err(e) => e,
+        };
+        assert!(err.contains("文件不存在"), "{err}");
+    }
+}
+
+
+
 pub mod qr_tool;
 pub mod ws_tool;
 pub mod config_crypto;
@@ -439,7 +643,7 @@ impl Service {
                 crate::model::DbType::Nacos => 8848,
                 crate::model::DbType::Consul => 8500,
                 crate::model::DbType::Etcd => 2379,
-                crate::model::DbType::Sqlite => 0,
+                crate::model::DbType::Sqlite | crate::model::DbType::DuckDB => 0,
                 // 驱动插件:端口语义由 agent 决定,留空
                 crate::model::DbType::Plugin => 0,
             });
@@ -556,7 +760,7 @@ impl Service {
             crate::model::DbType::Nacos => 8848,
             crate::model::DbType::Consul => 8500,
             crate::model::DbType::Etcd => 2379,
-            crate::model::DbType::Sqlite => 0,
+            crate::model::DbType::Sqlite | crate::model::DbType::DuckDB => 0,
             // 驱动插件:端口语义由 agent 决定,留空
             crate::model::DbType::Plugin => 0,
         });

@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 #[serde(rename_all = "lowercase")]
 pub enum DbType {
     Sqlite,
+    #[serde(rename = "duckdb")]
+    DuckDB,
     MySql,
     Postgres,
     Redis,
@@ -98,6 +100,10 @@ impl DbType {
                 cancel: true,
                 sessions: true,
                 backup: true,
+                ..SQL_DB
+            },
+            DbType::DuckDB => Capabilities {
+                save_result: true,
                 ..SQL_DB
             },
             DbType::Sqlite => Capabilities {
@@ -599,6 +605,7 @@ pub struct ConnectResult {
 
 pub enum Backend {
     Sqlite(rusqlite::Connection),
+    DuckDB(duckdb::Connection),
     MySql(MySqlPool),
     Pg(PgPool),
     Redis(RedisState),
@@ -1035,8 +1042,9 @@ mod use_db_tests {
 mod caps_tests {
     use super::*;
 
-    const ALL: [DbType; 14] = [
+    const ALL: [DbType; 15] = [
         DbType::Sqlite,
+        DbType::DuckDB,
         DbType::MySql,
         DbType::Postgres,
         DbType::Redis,
@@ -1060,6 +1068,7 @@ mod caps_tests {
             let want = matches!(
                 t,
                 DbType::Sqlite
+                    | DbType::DuckDB
                     | DbType::MySql
                     | DbType::Postgres
                     | DbType::Mssql

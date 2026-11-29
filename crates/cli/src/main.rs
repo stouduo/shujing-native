@@ -96,6 +96,7 @@ fn cmd_connections(conns: &[ConnInfo]) -> i32 {
                 shujing_core::DbType::MySql => "mysql",
                 shujing_core::DbType::Postgres => "postgres",
                 shujing_core::DbType::Sqlite => "sqlite",
+                shujing_core::DbType::DuckDB => "duckdb",
                 shujing_core::DbType::Redis => "redis",
                 shujing_core::DbType::Mongo => "mongodb",
                 shujing_core::DbType::Mssql => "sqlserver",

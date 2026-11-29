@@ -207,6 +207,265 @@ pub fn split_statements(sql: &str) -> Vec<String> {
     out
 }
 
+/// DuckDB 逻辑类型 → 惯用名(与 information_schema.data_type 同口径;
+/// HUGEINT 等在 arrow 侧会被压成 Decimal128,先走这里)
+fn logical_type_name(t: &duckdb::core::LogicalTypeHandle) -> Option<&'static str> {
+    use duckdb::core::LogicalTypeId as L;
+    Some(match t.id() {
+        L::Boolean => "BOOLEAN",
+        L::Tinyint => "TINYINT",
+        L::Smallint => "SMALLINT",
+        L::Integer => "INTEGER",
+        L::Bigint => "BIGINT",
+        L::Hugeint => "HUGEINT",
+        L::UTinyint => "UTINYINT",
+        L::USmallint => "USMALLINT",
+        L::UInteger => "UINTEGER",
+        L::UBigint => "UBIGINT",
+        L::UHugeint => "UHUGEINT",
+        L::Float => "FLOAT",
+        L::Double => "DOUBLE",
+        L::Decimal => "DECIMAL",
+        L::Date => "DATE",
+        L::Time => "TIME",
+        L::TimeTZ => "TIMESTAMP WITH TIME ZONE",
+        L::Timestamp | L::TimestampS | L::TimestampMs | L::TimestampNs | L::TimestampTZ => {
+            "TIMESTAMP"
+        }
+        L::Interval => "INTERVAL",
+        L::Varchar | L::StringLiteral => "VARCHAR",
+        L::Blob => "BLOB",
+        L::Uuid => "UUID",
+        L::Enum => "ENUM",
+        L::Bit => "BIT",
+        L::Bignum => "BIGNUM",
+        L::List => "LIST",
+        L::Struct => "STRUCT",
+        L::Map => "MAP",
+        L::Array => "ARRAY",
+        L::Union => "UNION",
+        _ => return None,
+    })
+}
+
+/// arrow DataType → DuckDB 惯用类型名(结果网格的类型列显示用)
+fn arrow_type_name(dt: &duckdb::arrow::datatypes::DataType) -> &'static str {
+    use duckdb::arrow::datatypes::DataType as D;
+    match dt {
+        D::Null => "NULL",
+        D::Boolean => "BOOLEAN",
+        D::Int8 => "TINYINT",
+        D::Int16 => "SMALLINT",
+        D::Int32 => "INTEGER",
+        D::Int64 => "BIGINT",
+        D::UInt8 => "UTINYINT",
+        D::UInt16 => "USMALLINT",
+        D::UInt32 => "UINTEGER",
+        D::UInt64 => "UBIGINT",
+        D::Float32 => "FLOAT",
+        D::Float64 => "DOUBLE",
+        D::Timestamp(_, _) => "TIMESTAMP",
+        D::Date32 | D::Date64 => "DATE",
+        D::Time32(_) | D::Time64(_) => "TIME",
+        D::Duration(_) => "INTERVAL",
+        D::Binary | D::FixedSizeBinary(_) | D::LargeBinary => "BLOB",
+        D::Utf8 | D::LargeUtf8 => "VARCHAR",
+        D::Decimal128(_, _) | D::Decimal256(_, _) => "DECIMAL",
+        _ => "",
+    }
+}
+
+/// DuckDB 的宽化:值推断出的类型若比声明更"具体",取更宽语义(与 SQLite 同思路)
+fn widen_duckdb(ty: &mut Option<&'static str>, v: duckdb::types::ValueRef<'_>) {
+    use duckdb::types::ValueRef;
+    let rank_of = |t: &str| -> u8 {
+        match t {
+            "BOOLEAN" => 1,
+            "TINYINT" | "SMALLINT" | "INTEGER" | "BIGINT" | "HUGEINT" | "UTINYINT"
+            | "USMALLINT" | "UINTEGER" | "UBIGINT" => 2,
+            "FLOAT" | "DOUBLE" | "DECIMAL" => 3,
+            "DATE" | "TIME" | "TIMESTAMP" | "TIMESTAMP WITH TIME ZONE" => 4,
+            "VARCHAR" | "BLOB" | "UUID" | "JSON" => 5,
+            _ => 6,
+        }
+    };
+    let r = match v {
+        ValueRef::Null => return,
+        ValueRef::Boolean(_) => 1,
+        ValueRef::Int(_) | ValueRef::BigInt(_) | ValueRef::TinyInt(_) | ValueRef::HugeInt(_)
+        | ValueRef::UTinyInt(_) | ValueRef::USmallInt(_) | ValueRef::UInt(_)
+        | ValueRef::UBigInt(_) => 2,
+        ValueRef::Float(_) | ValueRef::Double(_) | ValueRef::Decimal(_) => 3,
+        ValueRef::Text(_) | ValueRef::Blob(_) => 5,
+        ValueRef::Timestamp(..) => 4,
+        ValueRef::Date32(_) | ValueRef::Time64(..) => 4,
+        _ => 6,
+    };
+    if ty.map_or(0, |t| rank_of(t)) < r {
+        *ty = match r {
+            1 => Some("BOOLEAN"),
+            2 => Some("BIGINT"),
+            3 => Some("DOUBLE"),
+            4 => Some("TIMESTAMP"),
+            5 => Some("VARCHAR"),
+            _ => None,
+        };
+    }
+}
+
+fn run_duckdb(conn: &duckdb::Connection, sql: &str, max: usize) -> Result<Vec<ExecResult>, String> {
+    // 多语句:逐条执行并聚合结果集(与 SQLite 同策略)
+    let stmts = split_statements(sql);
+    if stmts.len() > 1 {
+        let started = Instant::now();
+        let mut results = Vec::new();
+        let mut budget = max;
+        for s in &stmts {
+            let mut r = run_duckdb(conn, s, budget)?.remove(0);
+            if !r.columns.is_empty() {
+                budget = budget.saturating_sub(r.rows.len());
+            }
+            results.push(r);
+        }
+        let elapsed = started.elapsed().as_millis() as u64;
+        for r in &mut results {
+            r.elapsed_ms = elapsed;
+        }
+        return Ok(results);
+    }
+    let sql = stmts.into_iter().next().unwrap_or_default();
+    let sql = sql.as_str();
+    let started = Instant::now();
+    match conn.prepare(sql) {
+        Ok(mut stmt) => {
+            if stmt.column_count() > 0 {
+                let n = stmt.column_count();
+                let mut inferred = vec![None::<&'static str>; n];
+                let mut out: Vec<Vec<Option<String>>> = Vec::new();
+                let mut truncated = false;
+                let mut rows = stmt.query([]).map_err(es)?;
+                while let Some(row) = rows.next().map_err(es)? {
+                    if out.len() >= max { truncated = true; break; }
+                    let mut vals = Vec::with_capacity(n);
+                    for i in 0..n {
+                        let vr = row.get_ref(i).map_err(es)?;
+                        widen_duckdb(&mut inferred[i], vr);
+                        vals.push(match vr {
+                            duckdb::types::ValueRef::Null => None,
+                            duckdb::types::ValueRef::Boolean(v) => Some(if v { "true".into() } else { "false".into() }),
+                            duckdb::types::ValueRef::TinyInt(v) => Some(v.to_string()),
+                            duckdb::types::ValueRef::SmallInt(v) => Some(v.to_string()),
+                            duckdb::types::ValueRef::Int(v) => Some(v.to_string()),
+                            duckdb::types::ValueRef::BigInt(v) => Some(v.to_string()),
+                            duckdb::types::ValueRef::HugeInt(v) => Some(v.to_string()),
+                            duckdb::types::ValueRef::UTinyInt(v) => Some(v.to_string()),
+                            duckdb::types::ValueRef::USmallInt(v) => Some(v.to_string()),
+                            duckdb::types::ValueRef::UInt(v) => Some(v.to_string()),
+                            duckdb::types::ValueRef::UBigInt(v) => Some(v.to_string()),
+                            duckdb::types::ValueRef::Float(v) => Some(fmt_f64(v as f64)),
+                            duckdb::types::ValueRef::Double(v) => Some(fmt_f64(v)),
+                            duckdb::types::ValueRef::Decimal(_) => {
+                                let s: String = row.get::<_, String>(i).map_err(es)?;
+                                Some(s)
+                            }
+                            duckdb::types::ValueRef::Timestamp(_, v) => {
+                                // 微秒 → 标准时间串(DuckDB TIMESTAMP_WITH_TIME_ZONE 带时区语义,统一按 UTC 标注)
+                                Some(duck_timestamp_str(v))
+                            }
+                            duckdb::types::ValueRef::Text(t) => {
+                                Some(String::from_utf8_lossy(t).into_owned())
+                            }
+                            duckdb::types::ValueRef::Blob(b) => Some(format!("<BLOB {} B>", b.len())),
+                            duckdb::types::ValueRef::Date32(d) => {
+                                let s = duck_date_str(d);
+                                Some(s)
+                            }
+                            duckdb::types::ValueRef::Time64(_, v) => {
+                                let ns = v as i64;
+                                let h = ns / 3_600_000_000_000;
+                                let m = ns % 3_600_000_000_000 / 60_000_000_000;
+                                let sec = ns % 60_000_000_000 / 1_000_000_000;
+                                let us = ns % 1_000_000_000 / 1000;
+                                Some(format!("{h:02}:{m:02}:{sec:02}.{us:06}"))
+                            }
+                            _ => {
+                                // INTERVAL/ LIST / STRUCT 等复杂类型:转文本展示
+                                let s: String = row.get::<_, String>(i).map_err(es)?;
+                                Some(s)
+                            }
+                        });
+                    }
+                    out.push(vals);
+                }
+                // duckdb 的列元数据在语句执行后才就绪(column_names/column_type
+                // 在未执行时 panic),所以放循环后取
+                let columns: Vec<String> = stmt
+                    .column_names()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, c)| if c.is_empty() { format!("col{i}") } else { c })
+                    .collect();
+                let decl: Vec<Option<String>> = (0..n)
+                    .map(|i| {
+                        let name = logical_type_name(&stmt.column_logical_type(i))
+                            .unwrap_or_else(|| arrow_type_name(&stmt.column_type(i)));
+                        (!name.is_empty()).then(|| name.to_string())
+                    })
+                    .collect();
+                let affected = out.len() as u64;
+                let types = (0..n)
+                    .map(|i| {
+                        decl[i]
+                            .clone()
+                            .or_else(|| inferred[i].map(str::to_owned))
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                Ok(one(columns, types, out, truncated, affected, started))
+            } else {
+                let affected = stmt.execute([]).map_err(es)? as u64;
+                Ok(one(vec![], vec![], vec![], false, affected, started))
+            }
+        }
+        Err(e) => {
+            // 只查不回结果的语句(DDL/PRAGMA 等)错误一律上报
+            Err(e.to_string())
+        }
+    }
+}
+
+/// DuckDB 日期(自 1970-01-01 的天数)→ YYYY-MM-DD
+fn duck_date_str(days: i32) -> String {
+    // chrono 不在 exec.rs 用:直接用历法换算(简单可靠)
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// DuckDB 时间戳(微秒,UTC)→ "YYYY-MM-DD HH:MM:SS(.ffffff)"
+fn duck_timestamp_str(us: i64) -> String {
+    let days = us.div_euclid(86_400_000_000);
+    let rem = us.rem_euclid(86_400_000_000);
+    let date = duck_date_str(days as i32);
+    let h = rem / 3_600_000_000;
+    let m = rem % 3_600_000_000 / 60_000_000;
+    let sec = rem % 60_000_000 / 1_000_000;
+    let frac = rem % 1_000_000;
+    if frac == 0 {
+        format!("{date} {h:02}:{m:02}:{sec:02}")
+    } else {
+        format!("{date} {h:02}:{m:02}:{sec:02}.{frac:06}")
+    }
+}
+
 fn run_sqlite(conn: &rusqlite::Connection, sql: &str, max: usize) -> Result<Vec<ExecResult>, String> {
     // 多语句:逐条执行并聚合结果集
     let stmts = split_statements(sql);
@@ -657,6 +916,8 @@ impl Backend {
         match self {
             // sqlite 驱动是同步的;本地文件查询通常很快,占用一个 runtime worker 可接受
             Backend::Sqlite(conn) => run_sqlite(conn, sql, max),
+            // duckdb 同为同步驱动;本地分析库,同 SQLite 的取舍
+            Backend::DuckDB(conn) => run_duckdb(conn, sql, max),
             Backend::Plugin(s) => {
                 let started2 = Instant::now();
                 let params = serde_json::json!({

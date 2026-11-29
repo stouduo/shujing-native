@@ -304,8 +304,8 @@ pub fn designer_sql(
                     ));
                 }
             }
-            DbType::Sqlite => {
-                warnings.push(format!("SQLite 无法修改已有列「{}」,已跳过", c.name));
+            DbType::Sqlite | DbType::DuckDB => {
+                warnings.push(format!("SQLite/DuckDB 无法修改已有列「{}」,已跳过", c.name));
             }
             DbType::Redis
             | DbType::Mongo
