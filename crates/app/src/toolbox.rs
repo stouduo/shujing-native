@@ -29,7 +29,7 @@ const TOOLS: [(&str, &str, Tool); 15] = [
     ("图像", "图片转换", Tool::Img),
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
     Codec,
     Timestamp,
@@ -86,7 +86,14 @@ pub fn draw_toolbox_view(ctx: &egui::Context, tab_id: &str, tb: &mut ToolboxTab)
                                 last_cat = cat;
                             }
                             let selected = tb.tool == tool;
-                            if theme::menu_item_ex(ui, name, selected, false, true).clicked() {
+                            let resp = theme::menu_item_ex(ui, name, selected, false, true);
+                            // 视口底缘的项只露半行(clip 外的部分点击被 egui 静默吞掉,
+                            // 真人的手感是"点了没反应"):只有悬停在"没完整进入视野"的
+                            // 项上才滚入;完整可见的项不滚(指针穿过导航列不会乱跳)
+                            if resp.hovered() && !ui.clip_rect().contains_rect(resp.rect) {
+                                resp.scroll_to_me(Some(egui::Align::Center));
+                            }
+                            if resp.clicked() {
                                 tb.tool = tool;
                             }
                         }

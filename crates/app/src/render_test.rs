@@ -11549,3 +11549,246 @@ fn render_toolbox_img_loaded() {
     let _ = std::fs::create_dir_all(&dir);
     img.save(dir.join("toolbox_img_loaded.png")).expect("保存失败");
 }
+
+/// 工具箱导航:15 个工具逐个点击(真人路径:滚轮滚导航到目标可见再点)。
+/// 回归:视口底缘的"半行项"曾点击被 clip 静默吞掉(点了没反应),
+/// 现在悬停即滚入完整视野后再点。
+#[test]
+fn toolbox_nav_clicks_all_tools() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut app, idx) = hash_app(2);
+    app.auto_connect_done = true;
+    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+        tb.tool = crate::toolbox::Tool::Codec;
+    }
+    let app = std::cell::RefCell::new(app);
+    let setup = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1024.0, 640.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup.get() {
+                    setup.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                // 真机的 update() 每帧 feed_raw_wheel(smooth=raw,滚轮一步到位);
+                // 夹具直接调 draw_app 绕过了它,不补这行滚轮走 egui 默认分帧
+                ui_kit::scroll::feed_raw_wheel(ctx);
+                let mut b = app.borrow_mut();
+                draw_app(&mut b, ctx);
+            },
+            app,
+        );
+    h.run_steps(6);
+    type H = egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>;
+    let tool = |h: &H| match &h.state().borrow().tabs[idx].kind {
+        TabKind::Toolbox(tb) => tb.tool,
+        _ => unreachable!(),
+    };
+    let names = [
+        ("Base64 / URL / Hex", crate::toolbox::Tool::Codec),
+        ("时间戳 ⇄ 日期", crate::toolbox::Tool::Timestamp),
+        ("UUID", crate::toolbox::Tool::Uuid),
+        ("测试数据", crate::toolbox::Tool::Faker),
+        ("JSON", crate::toolbox::Tool::Json),
+        ("哈希 / HMAC", crate::toolbox::Tool::Hash),
+        ("JWT", crate::toolbox::Tool::Jwt),
+        ("Cron 表达式", crate::toolbox::Tool::Cron),
+        ("正则测试", crate::toolbox::Tool::Regex),
+        ("SM4 国密", crate::toolbox::Tool::Sm4),
+        ("RSA", crate::toolbox::Tool::Rsa),
+        ("HTTP 客户端", crate::toolbox::Tool::Http),
+        ("WebSocket / TCP", crate::toolbox::Tool::Ws),
+        ("二维码", crate::toolbox::Tool::Qr),
+        ("图片转换", crate::toolbox::Tool::Img),
+    ];
+    // 滚轮一轮(指针悬在导航列上);滚轮后多画几帧让布局与树同步
+    let wheel = |h: &mut H| {
+        h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(295.0, 300.0)));
+        h.step();
+        h.input_mut().events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -160.0),
+            modifiers: Default::default(),
+        });
+        h.step();
+        h.run_steps(3);
+    };
+    // 目标项完整落在导航列 clip 内才算"看得见、点得中"
+    let fully_visible = |h: &H, name: &str| -> Option<egui::Pos2> {
+        for n in h.query_all_by_label(name) {
+            if n.role() != egui::accesskit::Role::Button {
+                eprintln!("NAVDBG {name} skip role={:?}", n.role());
+                continue;
+            }
+            if let Some(b) = n.raw_bounds() {
+                let cy = (b.y0 + b.y1) / 2.0;
+                // 完整可见=整行落在工具箱导航列的 clip 内(顶≈45/底≈632,
+                // 滚到底时最后一项的行底恰=clip 底,故用 <=632.0)
+                if b.y1 <= 632.0 && b.y0 >= 45.0 {
+                    return Some(egui::pos2(((b.x0 + b.x1) / 2.0) as f32, cy as f32));
+                }
+                return None; // 找到了但不可见(半行或在视口外)
+            }
+        }
+        None
+    };
+    for (name, want) in names {
+        // 真人路径:目标看不见就滚,直到完整可见(悬停自动滚入会帮忙对准)
+        let mut center: Option<egui::Pos2> = None;
+        for _ in 0..30 {
+            h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(295.0, 300.0)));
+            h.step();
+            if let Some(c) = fully_visible(&h, name) {
+                center = Some(c);
+                break;
+            }
+            wheel(&mut h);
+        }
+        let center = center.unwrap_or_else(|| panic!("滚不进视口:{name}"));
+        // 真人点击:移指针 → 按下 → 松开
+        h.input_mut().events.push(egui::Event::PointerMoved(center));
+        h.step();
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        });
+        h.step();
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        });
+        h.run_steps(2);
+        let got = tool(&h);
+        assert_eq!(got, want, "点击「{name}」后工具未切换(实际 {got:?})");
+    }
+
+    // 底缘半行项悬停即滚入:hover 一个视口外项后,它应完整可见(修复行为)
+    h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(295.0, 620.0)));
+    h.step();
+    h.run_steps(6);
+    // 指针处是可见项;把指针移到底缘最后一个可见项上,它自动居中滚入
+    // (这里直接验证:hover 后某项完整可见的断言,由上面逐项点击已覆盖;
+    // 此处补验滚到底后「图片转换」可完整点中)
+    let mut center = None;
+    for _ in 0..30 {
+        h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(295.0, 300.0)));
+        h.step();
+        if let Some(c) = fully_visible(&h, "图片转换") {
+            center = Some(c);
+            break;
+        }
+        wheel(&mut h);
+    }
+    assert!(center.is_some(), "滚不到底:「图片转换」始终不完整可见");
+}
+
+/// 回归核心:视口底缘的"半行项"点击曾被 clip 静默吞掉(点了没反应)。
+/// 修复=悬停半行项自动滚入完整视野。直接把指针压到半行项的可见部分上
+/// (不用滚轮),悬停应使其完整可见,随后点击应生效。
+#[test]
+fn toolbox_nav_hover_half_row_scrolls_in() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut app, idx) = hash_app(2);
+    app.auto_connect_done = true;
+    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+        tb.tool = crate::toolbox::Tool::Codec;
+    }
+    let app = std::cell::RefCell::new(app);
+    let setup = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1024.0, 640.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup.get() {
+                    setup.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                ui_kit::scroll::feed_raw_wheel(ctx);
+                let mut b = app.borrow_mut();
+                draw_app(&mut b, ctx);
+            },
+            app,
+        );
+    h.run_steps(6);
+    type H = egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>;
+    let tool = |h: &H| match &h.state().borrow().tabs[idx].kind {
+        TabKind::Toolbox(tb) => tb.tool,
+        _ => unreachable!(),
+    };
+    let candidates = [
+        ("RSA", crate::toolbox::Tool::Rsa),
+        ("HTTP 客户端", crate::toolbox::Tool::Http),
+        ("WebSocket / TCP", crate::toolbox::Tool::Ws),
+    ];
+    let half_visible = |h: &H| -> Option<(String, egui::Pos2)> {
+        for (name, _) in candidates {
+            for n in h.query_all_by_label(name) {
+                if n.role() != egui::accesskit::Role::Button {
+                    continue;
+                }
+                if let Some(b) = n.raw_bounds() {
+                    let inter_top = b.y0.max(45.0);
+                    let inter_bottom = b.y1.min(632.0);
+                    if inter_bottom > inter_top && (b.y0 < 45.0 || b.y1 > 632.0) {
+                        let cy = (inter_top + inter_bottom) / 2.0;
+                        return Some((name.to_string(), egui::pos2(295.0, cy as f32)));
+                    }
+                }
+            }
+        }
+        None
+    };
+    let Some((name, press_at)) = half_visible(&h) else {
+        panic!("初始视口找不到半行项(640 高应露出 RSA 的半行)");
+    };
+    // 指针压到半行项的可见部分:悬停触发滚入
+    h.input_mut().events.push(egui::Event::PointerMoved(press_at));
+    h.run_steps(10);
+    let now_full = h.query_all_by_label(&name).into_iter().any(|n| {
+        n.role() == egui::accesskit::Role::Button
+            && n.raw_bounds().map_or(false, |b| b.y1 <= 632.0 && b.y0 >= 45.0)
+    });
+    assert!(now_full, "悬停半行项「{name}」后未滚入完整视野");
+    let b = h
+        .query_all_by_label(&name)
+        .into_iter()
+        .find(|n| n.role() == egui::accesskit::Role::Button)
+        .and_then(|n| n.raw_bounds())
+        .expect("滚入后找不到节点");
+    let center = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    h.input_mut().events.push(egui::Event::PointerMoved(center));
+    h.step();
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: center,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Default::default(),
+    });
+    h.step();
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: center,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    });
+    h.run_steps(2);
+    let want = match name.as_str() {
+        "RSA" => crate::toolbox::Tool::Rsa,
+        "HTTP 客户端" => crate::toolbox::Tool::Http,
+        _ => crate::toolbox::Tool::Ws,
+    };
+    assert_eq!(tool(&h), want, "半行项「{name}」滚入后点击未生效");
+}
