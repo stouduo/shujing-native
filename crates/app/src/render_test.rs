@@ -11301,6 +11301,13 @@ fn toolbox_img_states() {
     let info = t.info.clone().unwrap();
     assert_eq!((info.format, info.width, info.height), ("PNG", 640, 480));
     assert!(t.preview.is_some(), "预览纹理应就位");
+    // 信息行要如实显示格式与尺寸(这是 Label 节点,可查)
+    let n = h.query_all_by(|n: &egui_kittest::kittest::Node| {
+        n.role() == egui::accesskit::Role::Label
+            && n.value().map_or(false, |v| v.contains("PNG · 640×480"))
+    })
+    .count();
+    assert!(n >= 1, "信息行应显示「PNG · 640×480」");
 
     // 参数解析:空=默认 JPEG85 原尺寸;非法值报人话
     let (fmt, q, resize) = t.parse_params().unwrap();
@@ -11325,7 +11332,7 @@ fn toolbox_img_states() {
     assert!(err.contains("缩放宽"), "{err}");
     set(&mut h, &|t| {
         t.resize_w = "320".into();
-        t.quality = "300".into();
+        t.quality = "250".into();
     });
     h.run_steps(2);
     let err = img_state(&h).parse_params().unwrap_err();
@@ -11358,7 +11365,7 @@ fn toolbox_img_states() {
     assert_eq!((out.width, out.height), (320, 240), "等比缩放 640×480 → 320×240");
     assert!(!out.bytes.is_empty());
 
-    // 输出尺寸说明行可达
+    // 结果行与保存按钮可达
     let n = h.query_all_by(|n: &egui_kittest::kittest::Node| {
         n.role() == egui::accesskit::Role::Label
             && n.value().map_or(false, |v| v.contains("已转换:PNG · 320×240"))
@@ -11366,6 +11373,60 @@ fn toolbox_img_states() {
     .count();
     assert!(n >= 1, "结果行应出现在页面上");
     assert!(h.query_all_by_label("保存…").count() >= 1, "保存按钮可达");
+
+    // 质量参数要真传到后台编码:同一张图 q95 与 q30 的 JPEG 大小必须有别
+    set(&mut h, &|t| {
+        t.out_fmt = 1; // JPEG
+        t.quality = "95".into();
+        t.resize_w = "320".into();
+        t.resize_h = String::new();
+    });
+    h.run_steps(2);
+    h.get_by_label("转换").click();
+    let t = wait_converted(&mut h);
+    let big = t.result.as_ref().unwrap().bytes.len();
+    set(&mut h, &|t| {
+        t.quality = "30".into();
+    });
+    h.run_steps(2);
+    h.get_by_label("转换").click();
+    let t = wait_converted(&mut h);
+    let small = t.result.as_ref().unwrap().bytes.len();
+    assert!(
+        small < big,
+        "q30({small}B) 应小于 q95({big}B)——质量参数没传到后台"
+    );
+
+    // 新选文件(set_bytes)立即清掉上一轮的转换结果与错误
+    {
+        let mut b = h.state().borrow_mut();
+        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+            tb.img.set_bytes("/tmp/img_fresh.png".into(), src.clone());
+        }
+    }
+    h.run_steps(2);
+    let t = img_state(&h);
+    assert!(t.result.is_none(), "新文件应清掉旧转换结果");
+    assert!(t.result_error.is_empty(), "新文件应清掉旧转换错误");
+    // 恢复到已加载态,给后面的测试用
+    h.state().borrow_mut().toolbox_img_load_bytes(
+        &tab_id,
+        "/tmp/img_states.png".into(),
+        src.clone(),
+    );
+    {
+        let mut ready = false;
+        for _ in 0..200 {
+            h.run_steps(2);
+            let t = img_state(&h);
+            if t.info.is_some() {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        assert!(ready, "重新加载等不到解码完成");
+    }
 
     // 转换参数错误:按钮点击后人话报错、不残留旧结果
     set(&mut h, &|t| {
@@ -11389,6 +11450,13 @@ fn toolbox_img_states() {
     let t = wait_err(&mut h);
     assert!(t.result_error.contains("过大") && t.result_error.contains("上限"), "{}", t.result_error);
     assert!(t.result.is_none(), "出错后旧结果应清掉");
+    // 错误要真的画到页面上(不是只在状态里)
+    let n = h.query_all_by(|n: &egui_kittest::kittest::Node| {
+        n.role() == egui::accesskit::Role::Label
+            && n.value().map_or(false, |v| v.contains("超过"))
+    })
+    .count();
+    assert!(n >= 1, "转换错误应画到页面上");
 
     // 新加载会清掉转换结果(与真实选文件同一代码路径)
     h.state()
@@ -11397,6 +11465,18 @@ fn toolbox_img_states() {
     h.run_steps(2);
     let t = img_state(&h);
     assert!(t.result.is_none() && t.info.is_none());
+
+    // 迟到的旧代次回报不得覆盖新状态:当前 gen 已是新文件的,旧 gen 的失败被丢
+    match &mut h.state().borrow_mut().tabs[idx].kind {
+        TabKind::Toolbox(tb) => {
+            tb.img.load_done(&egui::Context::default(), 1, Err("迟到的失败".into()))
+        }
+        _ => unreachable!(),
+    }
+    h.run_steps(2);
+    let t = img_state(&h);
+    assert!(t.error.is_empty(), "迟到消息不得覆盖新状态:error={}", t.error);
+    assert!(t.info.is_none(), "新文件还在解码中,不应有旧 info");
 }
 
 /// 快照:已加载态走真实路径(后台解码→事件回填→纹理),预览区必须是真纹理
