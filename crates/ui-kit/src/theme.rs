@@ -1916,6 +1916,28 @@ pub fn menu_item_rich_ex(ui: &mut egui::Ui, label: RichText, selected: bool, ena
 }
 
 /// menu_item 全参版:selected 高亮(下拉当前项)/danger 红字(破坏性)/disabled 置灰
+/// menu_item_ex 的行宽留白(文字两侧)
+const MENU_ITEM_PAD_X: f32 = 26.0;
+
+/// menu_item_ex 的自然行宽:单行文字宽 + 留白,与可用宽度无关。
+/// 给需要事先知道一列菜单有多宽的容器用(例如把菜单放进滚动区前框住宽度)
+pub fn menu_item_row_width(ui: &egui::Ui, label: &str) -> f32 {
+    let g = ui.painter().layout_no_wrap(
+        label.to_string(),
+        egui::FontId::proportional(fs_px(12.5)),
+        Color32::PLACEHOLDER,
+    );
+    g.size().x + MENU_ITEM_PAD_X
+}
+
+/// 一组菜单项里最宽的自然行宽
+pub fn menu_items_width<'a>(ui: &egui::Ui, labels: impl IntoIterator<Item = &'a str>) -> f32 {
+    labels
+        .into_iter()
+        .map(|l| menu_item_row_width(ui, l))
+        .fold(0.0, f32::max)
+}
+
 pub fn menu_item_ex(
     ui: &mut egui::Ui,
     label: &str,
@@ -1925,15 +1947,11 @@ pub fn menu_item_ex(
 ) -> egui::Response {
     let p = c();
     let popup_id = ui.id().with("menu-item-w");
-    let g = ui.painter().layout_no_wrap(
-        label.to_string(),
-        egui::FontId::proportional(fs_px(12.5)),
-        Color32::PLACEHOLDER,
-    );
+    let text_w = menu_item_row_width(ui, label) - MENU_ITEM_PAD_X;
     // 行宽 = 弹层内已知最宽项(上一帧记忆 ∪ 本帧已画行);首帧贴文字,下一帧起全行宽
     let known = ui.memory(|m| m.data.get_temp::<f32>(popup_id).unwrap_or(0.0));
-    let row_w = known.max(g.size().x) + 26.0;
-    ui.memory_mut(|m| m.data.insert_temp(popup_id, known.max(g.size().x)));
+    let row_w = known.max(text_w) + MENU_ITEM_PAD_X;
+    ui.memory_mut(|m| m.data.insert_temp(popup_id, known.max(text_w)));
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(row_w, 24.0), sense);
     let hot = enabled && resp.hovered();

@@ -4,7 +4,7 @@
 //! 语法子集与 PCRE 不同——不支持环视与回引,错误消息如实告知;
 //! 替换语法是 `$0`/`$1`/`${name}`(与 JS 一致,不是 python 的 `\1`)。
 
-use regex::{Regex, RegexBuilder};
+use regex::RegexBuilder;
 
 pub const FLAG_I: u8 = 1; // 大小写不敏感
 pub const FLAG_M: u8 = 2; // ^ $ 匹配每行

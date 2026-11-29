@@ -217,6 +217,11 @@ pub enum BgEvent {
         gen: u64,
         result: Result<shujing_core::http_tool::HttpResponse, String>,
     },
+    ToolboxRsaGenDone {
+        tab_id: String,
+        gen: u64,
+        result: Result<(String, String), String>,
+    },
     ConnectDone {
         conn_id: String,
         result: Result<String, String>,
@@ -756,6 +761,25 @@ impl ShujingApp {
                     if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
                         tb.tool = crate::toolbox::Tool::Faker;
                         tb.faker.rows = "8".into();
+                    }
+                }
+            }
+            Ok("toolbox-rsa") => {
+                app.open_toolbox();
+                let idx = app
+                    .tabs
+                    .iter()
+                    .position(|t| matches!(&t.kind, TabKind::Toolbox(_)));
+                if let Some(i) = idx {
+                    app.active_tab = i;
+                    if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
+                        tb.tool = crate::toolbox::Tool::Rsa;
+                        // 装机包自截图:现生成一对 2048 位密钥(发布版约百毫秒)
+                        if let Ok(g) = shujing_core::rsa_tool::generate(2048) {
+                            tb.rsa.private_key = g.private_pem;
+                            tb.rsa.public_key = g.public_pem;
+                        }
+                        tb.rsa.input = "数镜 RSA 加解密测试".into();
                     }
                 }
             }
@@ -1556,6 +1580,28 @@ impl ShujingApp {
         net::spawn(async move {
             let result = shujing_core::http_tool::send(&req, timeout, follow).await;
             let _ = tx.send(BgEvent::ToolboxHttpDone {
+                tab_id: tid,
+                gen,
+                result,
+            });
+        });
+    }
+
+    /// 工具箱·RSA:后台生成密钥对,结果按代次回填(4096 位要几秒,不能卡界面)
+    pub fn toolbox_rsa_generate(&mut self, tab_id: &str, bits: usize) {
+        let Some(tb) = self.toolbox_tab_mut(tab_id) else {
+            return;
+        };
+        let Some(gen) = tb.rsa.start_generate(bits) else {
+            return;
+        };
+        let tx = self.event_tx.clone();
+        let tid = tab_id.to_string();
+        net::spawn_blocking(move || {
+            // 只把 PEM 文本传回界面线程;私钥对象在后台线程里就地释放
+            let result = shujing_core::rsa_tool::generate(bits)
+                .map(|g| (g.private_pem, g.public_pem));
+            let _ = tx.send(BgEvent::ToolboxRsaGenDone {
                 tab_id: tid,
                 gen,
                 result,
@@ -6491,6 +6537,14 @@ impl ShujingApp {
                     if let Some(tb) = self.toolbox_tab_mut(&tab_id) {
                         tb.http.finish(gen, result);
                         dirty = true;
+                    }
+                }
+                BgEvent::ToolboxRsaGenDone { tab_id, gen, result } => {
+                    // 代次不匹配(关标签后重开/重复点击)=迟到消息,丢弃
+                    if let Some(tb) = self.toolbox_tab_mut(&tab_id) {
+                        if tb.rsa.finish_generate(gen, result) {
+                            dirty = true;
+                        }
                     }
                 }
                 BgEvent::SearchDone {

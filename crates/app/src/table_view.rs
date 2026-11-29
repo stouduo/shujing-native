@@ -348,6 +348,11 @@ pub enum TabAction {
     HttpSend {
         tab_id: String,
     },
+    /// 工具箱·RSA:后台生成密钥对(4096 位要几秒)
+    RsaGenerate {
+        tab_id: String,
+        bits: usize,
+    },
     /// 打开配置中心控制台
     OpenKvConsole {
         conn_id: String,
@@ -5064,6 +5069,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
         TabAction::HashPickFile { tab_id } => app.toolbox_hash_pick(&tab_id),
         TabAction::HashFile { tab_id, path } => app.toolbox_hash_start(&tab_id, path),
         TabAction::HttpSend { tab_id } => app.toolbox_http_send(&tab_id),
+        TabAction::RsaGenerate { tab_id, bits } => app.toolbox_rsa_generate(&tab_id, bits),
         TabAction::OpenTransfer { conn_id, db, table } => {
             app.open_transfer(&conn_id, db.as_deref(), &table)
         }

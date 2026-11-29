@@ -6,7 +6,7 @@
 //! 翻倍。行政区划代码取长期稳定的常见市辖区代码做示例值,只求格式逼真,
 //! 不做真实区划校验;手机号前缀取三大运营商在用的号段。
 
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::collections::HashSet;
@@ -217,8 +217,8 @@ fn gen_cell(rng: &mut StdRng, f: &Field) -> Result<Cell, String> {
             // 起止日整天:from 的 00:00 到 to 的 23:59:59,输出 unix 秒
             // (naive 按 UTC 计秒,无时区依赖;num_days_from_ce 基准是公元 1 年,不是 unix 纪元)
             let (a, b) = date_range(f)?;
-            let s = a.and_hms_opt(0, 0, 0).expect("00:00 必合法").timestamp();
-            let e = b.and_hms_opt(23, 59, 59).expect("23:59:59 必合法").timestamp();
+            let s = a.and_hms_opt(0, 0, 0).expect("00:00 必合法").and_utc().timestamp();
+            let e = b.and_hms_opt(23, 59, 59).expect("23:59:59 必合法").and_utc().timestamp();
             Cell::Num(rng.gen_range(s..=e).to_string())
         }
         Kind::Enum => {

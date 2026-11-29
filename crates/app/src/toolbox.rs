@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 工具条目:(分类, 名称)。分类只用于导航分组
-const TOOLS: [(&str, &str, Tool); 11] = [
+const TOOLS: [(&str, &str, Tool); 12] = [
     ("编解码", "Base64 / URL / Hex", Tool::Codec),
     ("时间", "时间戳 ⇄ 日期", Tool::Timestamp),
     ("生成器", "UUID", Tool::Uuid),
@@ -22,6 +22,7 @@ const TOOLS: [(&str, &str, Tool); 11] = [
     ("定时", "Cron 表达式", Tool::Cron),
     ("文本", "正则测试", Tool::Regex),
     ("加密", "SM4 国密", Tool::Sm4),
+    ("加密", "RSA", Tool::Rsa),
     ("网络", "HTTP 客户端", Tool::Http),
 ];
 
@@ -38,59 +39,83 @@ pub enum Tool {
     Regex,
     Sm4,
     Http,
+    Rsa,
 }
 
 pub fn draw_toolbox_view(ctx: &egui::Context, tab_id: &str, tb: &mut ToolboxTab) -> Vec<TabAction> {
     let mut actions = Vec::new();
     theme::console_body_panel(ctx, |ui| {
-        // 左侧工具导航
+        // 左侧工具导航:工具到 12 个后最小窗高(640)放不下,整列要能滚
         egui::SidePanel::left(format!("toolbox-nav-{tab_id}"))
             .resizable(false)
             .default_width(190.0)
             .frame(egui::Frame::new().inner_margin(egui::Margin::ZERO))
             .show_inside(ui, |ui| {
-                ui.add_space(2.0);
-                let mut last_cat = "";
-                for (cat, name, tool) in TOOLS {
-                    if cat != last_cat {
-                        if !last_cat.is_empty() {
-                            ui.add_space(8.0);
-                            theme::hairline_top(ui);
-                            ui.add_space(4.0);
-                        }
-                        ui.label(
-                            RichText::new(cat)
-                                .size(theme::fs_px(10.5))
-                                .color(theme::c().muted),
-                        );
+                // 面板宽度取自上一帧的内容矩形(egui 的 PanelState 反馈)。滚动区会把父 ui
+                // 撑到整个可用宽度,面板就锁死在 default_width——所以先按菜单项的自然宽度
+                // 把滚动区框死,保住"面板贴合内容"的旧行为(浮动滚动条不占宽度)
+                let nav_w = theme::menu_items_width(ui, TOOLS.iter().map(|(_, name, _)| *name));
+                ui.set_max_width(nav_w);
+                egui::ScrollArea::vertical()
+                    .id_salt(format!("toolbox-nav-scroll-{tab_id}"))
+                    .auto_shrink([false, true])
+                    .max_width(nav_w)
+                    .show(ui, |ui| {
                         ui.add_space(2.0);
-                        last_cat = cat;
-                    }
-                    let selected = tb.tool == tool;
-                    if theme::menu_item_ex(ui, name, selected, false, true).clicked() {
-                        tb.tool = tool;
-                    }
-                }
+                        let mut last_cat = "";
+                        for (cat, name, tool) in TOOLS {
+                            if cat != last_cat {
+                                if !last_cat.is_empty() {
+                                    ui.add_space(8.0);
+                                    theme::hairline_top(ui);
+                                    ui.add_space(4.0);
+                                }
+                                ui.label(
+                                    RichText::new(cat)
+                                        .size(theme::fs_px(10.5))
+                                        .color(theme::c().muted),
+                                );
+                                ui.add_space(2.0);
+                                last_cat = cat;
+                            }
+                            let selected = tb.tool == tool;
+                            if theme::menu_item_ex(ui, name, selected, false, true).clicked() {
+                                tb.tool = tool;
+                            }
+                        }
+                    });
             });
 
-        // 右侧工具页
+        // 右侧工具页:页面可能比窗口高(如 RSA 验签),整页要能滚——
+        // console_body_panel 只是 CentralPanel,本身不滚
         ui.add_space(6.0);
         let wide = (ui.available_width() - 16.0).clamp(420.0, 760.0);
-        match tb.tool {
-            Tool::Codec => draw_codec(ui, &mut tb.codec, wide),
-            Tool::Timestamp => draw_timestamp(ui, &mut tb.ts),
-            Tool::Uuid => draw_uuid(ui, &mut tb.uuid, wide),
-            Tool::Faker => draw_faker(ui, &mut tb.faker, wide, &mut actions),
-            Tool::Json => draw_json(ui, &mut tb.json, wide),
-            Tool::Hash => draw_hash(ui, tab_id, &mut tb.hash, wide, &mut actions),
-            Tool::Jwt => draw_jwt(ui, &mut tb.jwt, wide, &mut actions),
-            Tool::Cron => draw_cron(ui, &mut tb.cron, wide, &mut actions),
-            Tool::Regex => draw_regex(ui, &mut tb.regex, wide, &mut actions),
-            Tool::Sm4 => draw_sm4(ui, &mut tb.sm4, wide, &mut actions),
-            Tool::Http => draw_http(ui, tab_id, &mut tb.http, wide, &mut actions),
-        }
+        egui::ScrollArea::vertical()
+            .id_salt(format!("toolbox-page-scroll-{tab_id}"))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                draw_tool_page(ui, tab_id, tb, wide, &mut actions);
+            });
     });
     actions
+}
+
+/// 当前工具页(在整页滚动区里画)
+fn draw_tool_page(ui: &mut egui::Ui, tab_id: &str, tb: &mut ToolboxTab, wide: f32, actions: &mut Vec<TabAction>) {
+    match tb.tool {
+        Tool::Codec => draw_codec(ui, &mut tb.codec, wide),
+        Tool::Timestamp => draw_timestamp(ui, &mut tb.ts),
+        Tool::Uuid => draw_uuid(ui, &mut tb.uuid, wide),
+        Tool::Faker => draw_faker(ui, &mut tb.faker, wide, actions),
+        Tool::Json => draw_json(ui, &mut tb.json, wide),
+        Tool::Hash => draw_hash(ui, tab_id, &mut tb.hash, wide, actions),
+        Tool::Jwt => draw_jwt(ui, &mut tb.jwt, wide, actions),
+        Tool::Cron => draw_cron(ui, &mut tb.cron, wide, actions),
+        Tool::Regex => draw_regex(ui, &mut tb.regex, wide, actions),
+        Tool::Sm4 => draw_sm4(ui, &mut tb.sm4, wide, actions),
+        Tool::Http => draw_http(ui, tab_id, &mut tb.http, wide, actions),
+        Tool::Rsa => draw_rsa(ui, tab_id, &mut tb.rsa, wide, actions),
+    }
 }
 
 // ---------------------------------------------------------------- 编解码
@@ -2503,6 +2528,612 @@ fn draw_http(
     );
 }
 
+// ---------------------------------------------------------------- RSA
+
+const RSA_OPS: [&str; 4] = ["加密", "解密", "签名", "验签"];
+const RSA_ENC_SCHEMES: [&str; 2] = ["PKCS#1 v1.5", "OAEP"];
+const RSA_SIG_SCHEMES: [&str; 2] = ["PKCS#1 v1.5", "PSS"];
+const RSA_HASH_NAMES: [&str; 4] = ["SHA-1", "SHA-256", "SHA-384", "SHA-512"];
+const RSA_MGF1S: [&str; 2] = ["跟随摘要", "SHA-1"];
+const RSA_TEXT_FMTS: [&str; 3] = ["UTF-8", "Hex", "Base64"];
+const RSA_DATA_FMTS: [&str; 2] = ["Base64", "Hex"];
+/// 与 core 的 GEN_BITS 一一对应(测试锁住)
+const RSA_GEN_BIT_NAMES: [&str; 4] = ["1024", "2048", "3072", "4096"];
+
+/// RSA 页一次计算的结论:输出框文本(验签没有)、验签判定、错误
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub struct RsaOutcome {
+    pub output: String,
+    /// 仅验签:Some(true) 有效 / Some(false) 无效
+    pub verdict: Option<bool>,
+    pub error: Option<String>,
+}
+
+/// RSA 页状态:私钥/公钥文本 + 操作/方案/摘要/MGF1 + 格式;结果按全部输入缓存。
+/// 密钥对生成走后台(4096 位要几秒),按代次回填。
+/// 默认值用 OAEP / PSS + SHA-256(PKCS#1 v1.5 仅为兼容保留)
+#[derive(Clone)]
+pub struct RsaTool {
+    /// 生成位数(位数字面值,默认 2048)
+    pub bits: usize,
+    pub private_key: String,
+    pub public_key: String,
+    /// 0 加密 / 1 解密 / 2 签名 / 3 验签
+    pub op: usize,
+    /// 加解密方案:0 PKCS#1 v1.5 / 1 OAEP
+    pub enc_scheme: usize,
+    /// 签名方案:0 PKCS#1 v1.5 / 1 PSS
+    pub sig_scheme: usize,
+    /// 摘要(RSA_HASH_NAMES 的下标),默认 SHA-256
+    pub hash: usize,
+    /// MGF1:0 跟随主摘要 / 1 固定 SHA-1
+    pub mgf: usize,
+    /// 明文/消息的格式(RSA_TEXT_FMTS 下标)
+    pub text_fmt: usize,
+    /// 密文/签名的格式(RSA_DATA_FMTS 下标)
+    pub data_fmt: usize,
+    /// 主输入:明文 / 密文 / 消息
+    pub input: String,
+    /// 验签用的签名
+    pub sig_input: String,
+    /// 生成代次:每次生成 +1
+    gen: u64,
+    pub generating: bool,
+    pub gen_error: Option<String>,
+    /// 解析后的密钥:随文本变化才重新解析(PEM 解析不便宜,别每帧做)
+    priv_src: String,
+    pub_src: String,
+    priv_parsed: Result<shujing_core::rsa_tool::PrivateKey, String>,
+    pub_parsed: Result<shujing_core::rsa_tool::PublicKey, String>,
+    last: Option<RsaCache>,
+    outcome: Option<RsaOutcome>,
+}
+
+/// 结果缓存的键:全部输入
+type RsaCache =
+    (String, String, usize, usize, usize, usize, usize, usize, usize, String, String);
+
+impl Default for RsaTool {
+    fn default() -> Self {
+        RsaTool {
+            bits: 2048,
+            private_key: String::new(),
+            public_key: String::new(),
+            op: 0,
+            enc_scheme: 1,
+            sig_scheme: 1,
+            hash: 1,
+            mgf: 0,
+            text_fmt: 0,
+            data_fmt: 0,
+            input: String::new(),
+            sig_input: String::new(),
+            gen: 0,
+            generating: false,
+            gen_error: None,
+            priv_src: String::new(),
+            pub_src: String::new(),
+            priv_parsed: Err(String::new()),
+            pub_parsed: Err(String::new()),
+            last: None,
+            outcome: None,
+        }
+    }
+}
+
+impl RsaTool {
+    fn hash(&self) -> shujing_core::rsa_tool::Hash {
+        shujing_core::rsa_tool::Hash::ALL[self.hash.min(3)]
+    }
+
+    fn mgf(&self) -> shujing_core::rsa_tool::Mgf1 {
+        if self.mgf == 1 {
+            shujing_core::rsa_tool::Mgf1::Sha1
+        } else {
+            shujing_core::rsa_tool::Mgf1::Same
+        }
+    }
+
+    fn enc_scheme(&self) -> shujing_core::rsa_tool::EncScheme {
+        if self.enc_scheme == 1 {
+            shujing_core::rsa_tool::EncScheme::Oaep
+        } else {
+            shujing_core::rsa_tool::EncScheme::Pkcs1
+        }
+    }
+
+    fn sig_scheme(&self) -> shujing_core::rsa_tool::SigScheme {
+        if self.sig_scheme == 1 {
+            shujing_core::rsa_tool::SigScheme::Pss
+        } else {
+            shujing_core::rsa_tool::SigScheme::Pkcs1
+        }
+    }
+
+    /// 明文/消息的格式:0 UTF-8 / 1 Hex / 2 Base64(与 sm4 的 TextFmt 同序)
+    fn text_fmt(i: usize) -> shujing_core::sm4_tool::TextFmt {
+        match i {
+            0 => shujing_core::sm4_tool::TextFmt::Utf8,
+            1 => shujing_core::sm4_tool::TextFmt::Hex,
+            _ => shujing_core::sm4_tool::TextFmt::Base64,
+        }
+    }
+
+    /// 密文/签名的格式:0 Base64 / 1 Hex
+    fn data_fmt(i: usize) -> shujing_core::sm4_tool::TextFmt {
+        if i == 1 {
+            shujing_core::sm4_tool::TextFmt::Hex
+        } else {
+            shujing_core::sm4_tool::TextFmt::Base64
+        }
+    }
+
+    /// 已解析的私钥(文本变了才重新解析)。Err 里是空串 = 还没填
+    fn private(&mut self) -> &Result<shujing_core::rsa_tool::PrivateKey, String> {
+        if self.priv_src != self.private_key {
+            self.priv_src = self.private_key.clone();
+            self.priv_parsed = shujing_core::rsa_tool::parse_private(&self.private_key);
+        }
+        &self.priv_parsed
+    }
+
+    fn public(&mut self) -> &Result<shujing_core::rsa_tool::PublicKey, String> {
+        if self.pub_src != self.public_key {
+            self.pub_src = self.public_key.clone();
+            self.pub_parsed = shujing_core::rsa_tool::parse_public(&self.public_key);
+        }
+        &self.pub_parsed
+    }
+
+    /// 密钥框下方的状态:没填(灰)/ 有效(绿;位数过低转橙并注明)/ 无效(红,点明原因)
+    fn key_status(
+        parsed: Result<shujing_core::rsa_tool::KeyInfo, &str>,
+        missing: &str,
+    ) -> (String, egui::Color32) {
+        let p = theme::c();
+        match parsed {
+            Ok(i) if i.bits < 2048 => (
+                format!("RSA-{} · e={} · 低于 2048 位,已不安全", i.bits, i.exponent),
+                p.orange,
+            ),
+            Ok(i) => (format!("RSA-{} · e={}", i.bits, i.exponent), p.green),
+            Err(e) if !e.is_empty() => (e.to_string(), p.red),
+            Err(_) => (missing.to_string(), p.muted),
+        }
+    }
+
+    /// 任一输入变了才重算(RSA 运算不便宜,不逐帧做)
+    fn refresh(&mut self) {
+        // 先把两把密钥解析到最新,compute 只读
+        let _ = self.private();
+        let _ = self.public();
+        let key: RsaCache = (
+            self.private_key.clone(),
+            self.public_key.clone(),
+            self.op,
+            self.enc_scheme,
+            self.sig_scheme,
+            self.hash,
+            self.mgf,
+            self.text_fmt,
+            self.data_fmt,
+            self.input.clone(),
+            self.sig_input.clone(),
+        );
+        if self.last.as_ref() == Some(&key) {
+            return;
+        }
+        self.last = Some(key);
+        self.outcome = Some(self.compute());
+    }
+
+    fn compute(&self) -> RsaOutcome {
+        use shujing_core::rsa_tool as rsa;
+        use shujing_core::sm4_tool as sm4;
+        let fail = |e: String| RsaOutcome {
+            error: Some(e),
+            ..Default::default()
+        };
+        // 没东西可算时不报错(刚打开页面不该满屏红字)
+        if self.input.trim().is_empty() && (self.op != 3 || self.sig_input.trim().is_empty()) {
+            return RsaOutcome::default();
+        }
+        let (hash, mgf) = (self.hash(), self.mgf());
+        // 加密/验签只要公钥,解密/签名要私钥:缺哪把点哪把
+        let needs_private = self.op == 1 || self.op == 2;
+        let key_err = if needs_private {
+            self.priv_parsed.as_ref().err()
+        } else {
+            self.pub_parsed.as_ref().err()
+        };
+        if let Some(e) = key_err {
+            return fail(if e.is_empty() {
+                if needs_private {
+                    "这一步需要私钥:请先填写私钥".to_string()
+                } else {
+                    "这一步需要公钥:请先填写公钥".to_string()
+                }
+            } else {
+                e.clone()
+            });
+        }
+        let decode = |s: &str, fmt: shujing_core::sm4_tool::TextFmt, what: &str| {
+            sm4::decode_text(fmt, s).map_err(|e| format!("{what}:{e}"))
+        };
+        // 密文/签名/明文的输出编码(Base64/Hex 不会失败;走 Result 是为了类型统一)
+        let encode = |bytes: &[u8], fmt: shujing_core::sm4_tool::TextFmt| {
+            sm4::encode_text(fmt, bytes).map_err(|e| format!("输出编码:{e}"))
+        };
+        let text_fmt = Self::text_fmt(self.text_fmt);
+        let data_fmt = Self::data_fmt(self.data_fmt);
+        let ok = |output: String| RsaOutcome {
+            output,
+            ..Default::default()
+        };
+        match self.op {
+            0 => {
+                let plain = match decode(&self.input, text_fmt, "明文") {
+                    Ok(b) => b,
+                    Err(e) => return fail(e),
+                };
+                let pub_key = self.pub_parsed.as_ref().expect("上面已排除密钥错误");
+                match rsa::encrypt(pub_key, self.enc_scheme(), hash, mgf, &plain)
+                    .and_then(|ct| encode(&ct, data_fmt))
+                {
+                    Ok(output) => ok(output),
+                    Err(e) => fail(e),
+                }
+            }
+            1 => {
+                let ct = match decode(&self.input, data_fmt, "密文") {
+                    Ok(b) => b,
+                    Err(e) => return fail(e),
+                };
+                let priv_key = self.priv_parsed.as_ref().expect("上面已排除密钥错误");
+                // UTF-8 模式下解出来的不是文本:如实说,不丢字节
+                let to_text = |plain: Vec<u8>| {
+                    if self.text_fmt == 0 {
+                        String::from_utf8(plain).map_err(|_| {
+                            "解密结果不是合法 UTF-8:把文本格式切到 Hex 或 Base64 查看".to_string()
+                        })
+                    } else {
+                        encode(&plain, text_fmt)
+                    }
+                };
+                match rsa::decrypt(priv_key, self.enc_scheme(), hash, mgf, &ct).and_then(to_text) {
+                    Ok(output) => ok(output),
+                    Err(e) => fail(e),
+                }
+            }
+            2 => {
+                let msg = match decode(&self.input, text_fmt, "消息") {
+                    Ok(b) => b,
+                    Err(e) => return fail(e),
+                };
+                let priv_key = self.priv_parsed.as_ref().expect("上面已排除密钥错误");
+                match rsa::sign(priv_key, self.sig_scheme(), hash, &msg)
+                    .and_then(|sig| encode(&sig, data_fmt))
+                {
+                    Ok(output) => ok(output),
+                    Err(e) => fail(e),
+                }
+            }
+            _ => {
+                let msg = match decode(&self.input, text_fmt, "消息") {
+                    Ok(b) => b,
+                    Err(e) => return fail(e),
+                };
+                let sig = match decode(&self.sig_input, data_fmt, "签名") {
+                    Ok(b) => b,
+                    Err(e) => return fail(e),
+                };
+                let pub_key = self.pub_parsed.as_ref().expect("上面已排除密钥错误");
+                match rsa::verify(pub_key, self.sig_scheme(), hash, &msg, &sig) {
+                    Ok(v) => RsaOutcome {
+                        verdict: Some(v),
+                        ..Default::default()
+                    },
+                    Err(e) => fail(e),
+                }
+            }
+        }
+    }
+
+    /// 开始一次后台生成:标记进行中并返回代次(进行中/位数非法不发)
+    pub fn start_generate(&mut self, bits: usize) -> Option<u64> {
+        if self.generating || !shujing_core::rsa_tool::GEN_BITS.contains(&bits) {
+            return None;
+        }
+        self.gen += 1;
+        self.generating = true;
+        self.gen_error = None;
+        Some(self.gen)
+    }
+
+    /// 生成结果回填:代次不匹配 = 迟到消息,丢弃
+    pub fn finish_generate(
+        &mut self,
+        gen: u64,
+        result: Result<(String, String), String>,
+    ) -> bool {
+        if gen != self.gen {
+            return false;
+        }
+        self.generating = false;
+        match result {
+            Ok((private_key, public_key)) => {
+                self.private_key = private_key;
+                self.public_key = public_key;
+            }
+            Err(e) => self.gen_error = Some(e),
+        }
+        true
+    }
+}
+
+/// RSA 加解密与签名:密钥对生成(后台)、私钥/公钥、加密/解密/签名/验签。
+/// 验签之外的三个操作都能一键把输出拿去做反向操作(加→解 / 解→加 / 签→验)
+fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions: &mut Vec<TabAction>) {
+    use shujing_core::rsa_tool as rsa;
+    let p = theme::c();
+    ui.heading(RichText::new("RSA").size(theme::fs_px(15.0)));
+    ui.add_space(8.0);
+
+    // 生成:位数下拉 + 按钮(后台跑,期间按钮变"生成中…")
+    theme::form_row(ui, "生成", |ui| {
+        ui.horizontal(|ui| {
+            let mut idx = rsa::GEN_BITS.iter().position(|b| *b == t.bits).unwrap_or(1);
+            fmt_select(ui, "rsa-bits", &RSA_GEN_BIT_NAMES, &mut idx);
+            t.bits = rsa::GEN_BITS[idx.min(rsa::GEN_BITS.len() - 1)];
+            let label = if t.generating { "生成中…" } else { "生成密钥对" };
+            let kind = if t.generating {
+                theme::BtnKind::Secondary
+            } else {
+                theme::BtnKind::Primary
+            };
+            if theme::button(ui, label, kind).clicked() && !t.generating {
+                actions.push(TabAction::RsaGenerate {
+                    tab_id: tab_id.to_string(),
+                    bits: t.bits,
+                });
+            }
+        })
+    });
+    if let Some(e) = &t.gen_error {
+        ui.label(RichText::new(e.clone()).size(theme::fs_px(12.0)).color(p.red));
+    }
+
+    // 私钥
+    let mut priv_shown = t.private_key.clone();
+    theme::form_row(ui, "私钥", |ui| {
+        theme::code_box(
+            ui,
+            "rsa-priv",
+            &mut priv_shown,
+            theme::fit_width(wide, ui.available_width()),
+            // 密钥框各留 4 行(PEM 可滚):再高会把验签结论挤出首屏
+            4,
+            "-----BEGIN PRIVATE KEY-----",
+        )
+    });
+    if priv_shown != t.private_key {
+        t.private_key = priv_shown;
+    }
+    let (priv_status, priv_ok) = {
+        let parsed = t.private();
+        (
+            RsaTool::key_status(
+                parsed.as_ref().map(rsa::info_private).map_err(String::as_str),
+                "未填写私钥(解密/签名要用)",
+            ),
+            parsed.is_ok(),
+        )
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        ui.label(RichText::new(priv_status.0).size(theme::fs_px(11.5)).color(priv_status.1));
+        if priv_ok && theme::button(ui, "复制私钥", theme::BtnKind::Secondary).clicked() {
+            actions.push(TabAction::CopyToClipboard {
+                text: t.private_key.clone(),
+                toast: COPIED.into(),
+            });
+        }
+    });
+
+    // 公钥
+    let mut pub_shown = t.public_key.clone();
+    theme::form_row(ui, "公钥", |ui| {
+        theme::code_box(
+            ui,
+            "rsa-pub",
+            &mut pub_shown,
+            theme::fit_width(wide, ui.available_width()),
+            4,
+            "-----BEGIN PUBLIC KEY-----",
+        )
+    });
+    if pub_shown != t.public_key {
+        t.public_key = pub_shown;
+    }
+    let (pub_status, pub_ok) = {
+        let parsed = t.public();
+        (
+            RsaTool::key_status(
+                parsed.as_ref().map(rsa::info_public).map_err(String::as_str),
+                "未填写公钥(加密/验签要用)",
+            ),
+            parsed.is_ok(),
+        )
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        ui.label(RichText::new(pub_status.0).size(theme::fs_px(11.5)).color(pub_status.1));
+        if pub_ok && theme::button(ui, "复制公钥", theme::BtnKind::Secondary).clicked() {
+            actions.push(TabAction::CopyToClipboard {
+                text: t.public_key.clone(),
+                toast: COPIED.into(),
+            });
+        }
+        // 从私钥导出:公钥框被填成与私钥配套的 SPKI PEM
+        let exported = t
+            .private()
+            .as_ref()
+            .ok()
+            .map(rsa::public_pem_from_private)
+            .unwrap_or(Err(String::new()));
+        if theme::button(ui, "从私钥导出公钥", theme::BtnKind::Secondary).clicked()
+            && exported.is_ok()
+        {
+            t.public_key = exported.unwrap_or_default();
+        }
+    });
+
+    // 操作与参数
+    ui.add_space(6.0);
+    theme::form_tabs(ui, &RSA_OPS, &mut t.op);
+    let enc_op = t.op <= 1;
+    // PKCS#1 v1.5 加密不用摘要
+    let uses_hash = !(enc_op && t.enc_scheme == 0);
+    theme::form_row(ui, "方案", |ui| {
+        ui.horizontal(|ui| {
+            if enc_op {
+                fmt_select(ui, "rsa-enc-scheme", &RSA_ENC_SCHEMES, &mut t.enc_scheme);
+            } else {
+                fmt_select(ui, "rsa-sig-scheme", &RSA_SIG_SCHEMES, &mut t.sig_scheme);
+            }
+            if uses_hash {
+                ui.label(RichText::new("摘要").size(theme::fs_px(11.5)).color(p.muted));
+                fmt_select(ui, "rsa-hash", &RSA_HASH_NAMES, &mut t.hash);
+            }
+            // 只有 OAEP 用 MGF1
+            if enc_op && t.enc_scheme == 1 {
+                ui.label(RichText::new("MGF1").size(theme::fs_px(11.5)).color(p.muted));
+                fmt_select(ui, "rsa-mgf", &RSA_MGF1S, &mut t.mgf);
+            }
+        })
+    });
+    theme::form_row(ui, "格式", |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("文本").size(theme::fs_px(11.5)).color(p.muted));
+            fmt_select(ui, "rsa-text-fmt", &RSA_TEXT_FMTS, &mut t.text_fmt);
+            ui.label(RichText::new("密文/签名").size(theme::fs_px(11.5)).color(p.muted));
+            fmt_select(ui, "rsa-data-fmt", &RSA_DATA_FMTS, &mut t.data_fmt);
+        })
+    });
+
+    // 输入
+    let in_label = ["明文", "密文", "消息", "消息"][t.op.min(3)];
+    theme::form_field_multiline(ui, in_label, "rsa-in", &mut t.input, wide, 3);
+    if t.op == 3 {
+        theme::form_field_multiline(ui, "签名", "rsa-sig", &mut t.sig_input, wide, 2);
+    }
+    t.refresh();
+    let outcome = t.outcome.clone().unwrap_or_default();
+
+    // 结果
+    if let Some(e) = &outcome.error {
+        ui.add_space(6.0);
+        ui.label(RichText::new(e.clone()).size(theme::fs_px(12.0)).color(p.red));
+    }
+    match outcome.verdict {
+        Some(valid) => {
+            ui.add_space(6.0);
+            let scheme = if t.sig_scheme == 1 { "PSS" } else { "PKCS#1 v1.5" };
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(if valid { "签名有效" } else { "签名无效" })
+                        .size(theme::fs_px(13.5))
+                        .strong()
+                        .color(if valid { p.green } else { p.red }),
+                );
+                ui.label(
+                    RichText::new(format!("{scheme} · {}", RSA_HASH_NAMES[t.hash.min(3)]))
+                        .size(theme::fs_px(12.0))
+                        .color(p.muted),
+                );
+            });
+        }
+        None if !outcome.output.is_empty() => {
+            let out_label = ["密文", "明文", "签名"][t.op.min(2)];
+            let mut out_shown = outcome.output.clone();
+            ui.add_space(6.0);
+            theme::form_row(ui, out_label, |ui| {
+                theme::code_box(
+                    ui,
+                    "rsa-out",
+                    &mut out_shown,
+                    theme::fit_width(wide, ui.available_width()),
+                    5,
+                    "",
+                )
+            });
+            button_row(ui, |ui| {
+                let text = outcome.output.clone();
+                if theme::button(ui, "复制输出", theme::BtnKind::Secondary).clicked() {
+                    actions.push(TabAction::CopyToClipboard { text, toast: COPIED.into() });
+                }
+                // 一键反向:加→解 / 解→加 / 签→验(输出编码与下一步的输入编码一致)
+                let next = match t.op {
+                    0 => Some((1, "拿去解密", false)),
+                    1 => Some((0, "拿去加密", false)),
+                    2 => Some((3, "拿去验签", true)),
+                    _ => None,
+                };
+                if let Some((op, label, to_sig)) = next {
+                    if theme::button(ui, label, theme::BtnKind::Secondary).clicked() {
+                        if to_sig {
+                            t.sig_input = outcome.output.clone();
+                        } else {
+                            t.input = outcome.output.clone();
+                        }
+                        t.op = op;
+                    }
+                }
+            });
+        }
+        _ => {}
+    }
+
+    // 如实告知的注意事项(只列与当前选项相关的)
+    let pkcs1_enc = enc_op && t.enc_scheme == 0;
+    let pkcs1_sig = !enc_op && t.sig_scheme == 0;
+    if pkcs1_enc || pkcs1_sig {
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("PKCS#1 v1.5 仅为兼容保留:rsa 库自述仍有 Marvin 时序攻击面(rustcrypto/RSA#626),新系统请用 OAEP / PSS")
+                .size(theme::fs_px(11.0))
+                .color(p.orange),
+        );
+    }
+    if pkcs1_enc && t.op == 1 {
+        ui.label(
+            RichText::new("PKCS#1 v1.5 解密不校验填充:密文或密钥不对时也会输出一串结果,请核对是否为原文")
+                .size(theme::fs_px(11.0))
+                .color(p.orange),
+        );
+    }
+    if uses_hash && t.hash == 0 {
+        ui.label(
+            RichText::new("SHA-1 已不安全,仅为兼容保留")
+                .size(theme::fs_px(11.0))
+                .color(p.orange),
+        );
+    }
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("RSA 只能处理很短的数据:明文上限 = 模长字节数 − 方案开销(2048 位 + OAEP-SHA-256 为 190 字节);大段数据请用对称加密后再用 RSA 封装密钥。密钥只在本地内存中使用,不写盘、不联网")
+            .size(theme::fs_px(11.0))
+            .color(p.muted),
+    );
+}
+
+/// 行为测试入口:驱动一次刷新并返回结论(渲染层按输入缓存,这里给断言用)
+#[cfg(test)]
+pub fn toolbox_rsa_outcome_for_test(t: &mut RsaTool) -> RsaOutcome {
+    t.refresh();
+    t.outcome.clone().unwrap_or_default()
+}
+
 pub fn toolbox_jwt_sample_for_shot() -> String {
     use base64::Engine as _;
     let b64 = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
@@ -2543,4 +3174,50 @@ pub fn toolbox_digest_block_for_test(
 ) -> String {
     // 测试要的是可复制的原始文本(不带显示用的续行缩进)
     digest_block(digests, upper, false)
+}
+
+#[cfg(test)]
+mod rsa_tests {
+    /// 页面的下拉表与 core 的枚举一一对应(改了一边,另一边要跟着改)
+    #[test]
+    fn tables_match_core() {
+        use shujing_core::rsa_tool as rsa;
+        assert_eq!(super::RSA_HASH_NAMES.len(), rsa::Hash::ALL.len());
+        for (i, name) in super::RSA_HASH_NAMES.iter().enumerate() {
+            assert_eq!(rsa::Hash::ALL[i].name(), *name);
+        }
+        assert_eq!(super::RSA_GEN_BIT_NAMES.len(), rsa::GEN_BITS.len());
+        for (i, name) in super::RSA_GEN_BIT_NAMES.iter().enumerate() {
+            assert_eq!(rsa::GEN_BITS[i].to_string(), *name);
+        }
+        // 文本/密文格式的下标语义(与 sm4 的 TextFmt 同序)
+        assert_eq!(super::RSA_TEXT_FMTS, ["UTF-8", "Hex", "Base64"]);
+        assert_eq!(super::RSA_DATA_FMTS, ["Base64", "Hex"]);
+    }
+
+    /// 生成的代次纪律:进行中不重复发起;迟到的结果(代次不对)丢弃;
+    /// 对得上代次的结果才回填
+    #[test]
+    fn generate_generation_discards_stale_results() {
+        let mut t = super::RsaTool::default();
+        let g1 = t.start_generate(2048).unwrap();
+        assert!(t.generating);
+        assert!(t.start_generate(4096).is_none(), "进行中不应再发起");
+        assert!(t.start_generate(1234).is_none(), "非法位数不应发起");
+        // 迟到消息:不是当前代次,状态原样不动
+        assert!(!t.finish_generate(g1 + 1, Ok(("stale-priv".into(), "stale-pub".into()))));
+        assert!(t.generating, "迟到消息不该清掉进行中标记");
+        assert!(t.private_key.is_empty() && t.public_key.is_empty(), "迟到消息不该回填");
+        // 当前代次:回填
+        assert!(t.finish_generate(g1, Ok(("priv".into(), "pub".into()))));
+        assert!(!t.generating);
+        assert_eq!((t.private_key.as_str(), t.public_key.as_str()), ("priv", "pub"));
+        // 再来一代:上一代迟到的失败不该显示
+        let g2 = t.start_generate(1024).unwrap();
+        assert!(!t.finish_generate(g1, Err("上一代的失败".into())));
+        assert!(t.gen_error.is_none() && t.generating);
+        assert!(t.finish_generate(g2, Err("这一代的失败".into())));
+        assert_eq!(t.gen_error.as_deref(), Some("这一代的失败"));
+        assert!(!t.generating);
+    }
 }

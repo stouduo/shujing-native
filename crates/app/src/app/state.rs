@@ -642,6 +642,7 @@ pub struct ToolboxTab {
     pub sm4: crate::toolbox::Sm4Tool,
     pub faker: crate::toolbox::FakerTool,
     pub http: crate::toolbox::HttpTool,
+    pub rsa: crate::toolbox::RsaTool,
     pub jwt: crate::toolbox::JwtTool,
 }
 
@@ -674,6 +675,7 @@ impl Default for ToolboxTab {
             sm4: Default::default(),
             faker: Default::default(),
             http: Default::default(),
+            rsa: Default::default(),
         }
     }
 }

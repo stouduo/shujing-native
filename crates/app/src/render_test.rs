@@ -9486,6 +9486,481 @@ fn toolbox_http_states() {
     h.get_by_label("复制响应体");
 }
 
+/// RSA 基准向量(与 core 测试同一份:OpenSSL 签出 + Node.js 交叉)
+fn rsa_vectors() -> serde_json::Value {
+    serde_json::from_str(include_str!("../../core/tests/data/rsa_vectors.json")).unwrap()
+}
+
+/// 十六进制 → 标准 Base64(向量用十六进制存,页面默认 Base64)
+fn hex_to_b64(hex: &str) -> String {
+    use base64::Engine as _;
+    let bytes: Vec<u8> = (0..hex.len() / 2)
+        .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap())
+        .collect();
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// 把 rsa2048 这把向量密钥填进页面
+fn rsa_with_keys(t: &mut crate::toolbox::RsaTool, v: &serde_json::Value) {
+    let k = &v["keys"]["rsa2048"];
+    t.private_key = k["private_pkcs8_pem"].as_str().unwrap().into();
+    t.public_key = k["public_spki_pem"].as_str().unwrap().into();
+}
+
+/// 从 RSA 向量里取一条 OpenSSL 签出的签名(Base64)。salt=None 只匹配 PKCS#1 v1.5
+fn rsa_vector_sig_b64(v: &serde_json::Value, scheme: &str, hash: &str, msg: &str, salt: Option<i64>) -> String {
+    hex_to_b64(&rsa_vector_sig_hex(v, scheme, hash, msg, salt))
+}
+
+/// 从 RSA 向量里取一条 OpenSSL 签出的签名(十六进制原值)
+fn rsa_vector_sig_hex(v: &serde_json::Value, scheme: &str, hash: &str, msg: &str, salt: Option<i64>) -> String {
+    let s = v["sign"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| {
+            s["scheme"] == scheme
+                && s["hash"] == hash
+                && s["msg"] == msg
+                && match salt {
+                    Some(n) => s["salt"] == n,
+                    None => s["salt"].is_null(),
+                }
+        })
+        .unwrap_or_else(|| panic!("向量里找不到 {scheme}/{hash}/{msg}/{salt:?}"));
+    s["sig_hex"].as_str().unwrap().to_string()
+}
+
+/// 等到页面状态满足条件(后台任务按真实时间完成,帧数不定):轮询 + 短睡眠
+fn wait_until(
+    h: &mut egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>,
+    pred: &dyn Fn(&ShujingApp) -> bool,
+) -> bool {
+    for _ in 0..200 {
+        h.run_steps(2);
+        if pred(&h.state().borrow()) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
+}
+
+/// 工具箱快照:RSA 页四态(默认加密 / 验签有效 / 密钥贴错 / 最小窗宽)
+#[test]
+fn render_toolbox_rsa() {
+    let v = rsa_vectors();
+    let shot = |name: &str, w: f32, setup: fn(&mut crate::toolbox::RsaTool, &serde_json::Value)| {
+        let (mut app, idx) = hash_app(2);
+        if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+            tb.tool = crate::toolbox::Tool::Rsa;
+            setup(&mut tb.rsa, &v);
+        }
+        let app = std::cell::RefCell::new(app);
+        render(name, w, 720.0, true, move |ctx| {
+            let mut b = app.borrow_mut();
+            draw_app(&mut b, ctx);
+        });
+    };
+    shot("toolbox_rsa_encrypt", 1200.0, |t, v| {
+        rsa_with_keys(t, v);
+        t.input = "数镜 RSA 加解密测试".into();
+    });
+    shot("toolbox_rsa_verify", 1200.0, |t, v| {
+        rsa_with_keys(t, v);
+        t.op = 3;
+        t.input = "hello 数镜 RSA".into();
+        t.sig_input = rsa_vector_sig_b64(v, "pss", "sha256", "hello", Some(32));
+    });
+    shot("toolbox_rsa_key_error", 1200.0, |t, v| {
+        // 公钥贴进了私钥框
+        t.private_key = v["keys"]["rsa2048"]["public_spki_pem"].as_str().unwrap().into();
+        t.input = "数镜 RSA 加解密测试".into();
+    });
+    shot("toolbox_rsa_narrow", 1024.0, |t, v| {
+        rsa_with_keys(t, v);
+        t.input = "数镜 RSA 加解密测试".into();
+    });
+}
+
+/// RSA 页:默认态、缺密钥提示、密钥状态行、贴错提示、从私钥导出、加解密闭环、一键反向、
+/// MGF1 开关生效、PKCS#1 v1.5 签名与 OpenSSL 逐字节一致、验签两态、非默认盐长、
+/// 签名长度不对、非 UTF-8 明文、明文过长、后台生成
+#[test]
+fn toolbox_rsa_states() {
+    use crate::toolbox::RsaOutcome;
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let v = rsa_vectors();
+    let k = v["keys"]["rsa2048"].clone();
+    let (priv_pem, pub_pem) = (
+        k["private_pkcs8_pem"].as_str().unwrap().to_string(),
+        k["public_spki_pem"].as_str().unwrap().to_string(),
+    );
+    let (mut app, idx) = hash_app(2);
+    app.auto_connect_done = true;
+    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+        tb.tool = crate::toolbox::Tool::Rsa;
+    }
+    let app = std::cell::RefCell::new(app);
+    let setup = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1200.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup.get() {
+                    setup.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                let mut b = app.borrow_mut();
+                draw_app(&mut b, ctx);
+                // 生成密钥对走后台:事件消费链在 draw_shell 里,夹具不含,补上
+                b.drain_events(ctx);
+            },
+            app,
+        );
+    h.run_steps(6);
+    type H = egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>;
+    let set = |h: &mut H, f: &dyn Fn(&mut crate::toolbox::RsaTool)| {
+        let mut b = h.state().borrow_mut();
+        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+            f(&mut tb.rsa);
+        }
+    };
+    // 页面此刻的结论:克隆一份状态跑 refresh(与渲染层同一套缓存逻辑)
+    let outcome = |h: &H| -> RsaOutcome {
+        let mut t = match &h.state().borrow().tabs[idx].kind {
+            TabKind::Toolbox(tb) => tb.rsa.clone(),
+            _ => unreachable!(),
+        };
+        crate::toolbox::toolbox_rsa_outcome_for_test(&mut t)
+    };
+    // (op, enc_scheme, sig_scheme, hash, mgf, 私钥文本, 公钥文本, 生成中)
+    let state = |h: &H| -> (usize, usize, usize, usize, usize, String, String, bool) {
+        match &h.state().borrow().tabs[idx].kind {
+            TabKind::Toolbox(tb) => {
+                let r = &tb.rsa;
+                (r.op, r.enc_scheme, r.sig_scheme, r.hash, r.mgf, r.private_key.clone(), r.public_key.clone(), r.generating)
+            }
+            _ => unreachable!(),
+        }
+    };
+
+    // 默认态:加密 + OAEP / PSS + SHA-256 + MGF1 跟随;什么都没填时不报错
+    let s0 = state(&h);
+    assert_eq!(s0.0, 0, "默认操作应为加密");
+    assert_eq!((s0.1, s0.2, s0.3, s0.4), (1, 1, 1, 0), "默认应为 OAEP / PSS + SHA-256 + MGF1 跟随");
+    assert_eq!(outcome(&h), RsaOutcome::default(), "空页面不应有红字");
+    // 只填输入不填密钥:点明缺哪一把
+    set(&mut h, &|t| t.input = "hello 数镜 RSA".into());
+    h.run_steps(3);
+    assert_eq!(outcome(&h).error.as_deref(), Some("这一步需要公钥:请先填写公钥"));
+    set(&mut h, &|t| t.op = 1);
+    h.run_steps(3);
+    assert_eq!(outcome(&h).error.as_deref(), Some("这一步需要私钥:请先填写私钥"));
+    // 填入向量密钥:两个状态行都是 RSA-2048
+    set(&mut h, &|t| {
+        t.op = 0;
+        t.private_key = priv_pem.clone();
+        t.public_key = pub_pem.clone();
+    });
+    h.run_steps(3);
+    // 按角色过滤:kittest 里每个 Label 还带一个同样文本的 TextRun 子节点,
+    // 只按文本数会数成两倍
+    assert_eq!(
+        h.query_all_by(|n: &egui_kittest::kittest::Node| {
+            n.role() == egui::accesskit::Role::Label
+                && n.value().map_or(false, |v| v.contains("RSA-2048 · e=65537"))
+        })
+        .count(),
+        2,
+        "私钥与公钥各应有一行状态"
+    );
+    // 公钥贴进私钥框:红字点明
+    set(&mut h, &|t| t.private_key = pub_pem.clone());
+    h.run_steps(3);
+    assert_label_contains(&h, "这是公钥");
+    // 从私钥导出:公钥框被填成配套的 SPKI PEM
+    set(&mut h, &|t| {
+        t.private_key = priv_pem.clone();
+        t.public_key = String::new();
+    });
+    h.run_steps(3);
+    h.get_by_label("从私钥导出公钥").click();
+    h.run_steps(3);
+    assert_eq!(state(&h).6, pub_pem, "导出的公钥应与 OpenSSL 的逐字节一致");
+    // 加密(OAEP-SHA-256):输出是 256 字节密文的 Base64
+    let ct = outcome(&h).output;
+    assert_eq!(b64.decode(&ct).unwrap().len(), 256, "RSA-2048 密文应为 256 字节: {ct:.40}");
+    // 一键反向:拿去解密 → 切到解密并还原原文
+    h.get_by_label("拿去解密").click();
+    h.run_steps(3);
+    assert_eq!(state(&h).0, 1, "应切到解密");
+    assert_eq!(outcome(&h).output, "hello 数镜 RSA", "应解回原文");
+    // MGF1 开关确实生效:sha256 + MGF1-SHA-1 加的密文,用"跟随摘要"解不开,切回去就解得开
+    // (上一步"拿去解密"把密文留在了输入框,切回加密前先把明文放回去)
+    set(&mut h, &|t| {
+        t.op = 0;
+        t.mgf = 1;
+        t.input = "hello 数镜 RSA".into();
+    });
+    h.run_steps(3);
+    let ct_java = outcome(&h).output;
+    set(&mut h, &|t| {
+        t.op = 1;
+        t.mgf = 0;
+        t.input = ct_java.clone();
+    });
+    h.run_steps(3);
+    assert!(outcome(&h).error.as_deref().is_some_and(|e| e.contains("解密失败")), "MGF1 不对应应报错");
+    set(&mut h, &|t| t.mgf = 1);
+    h.run_steps(3);
+    assert_eq!(outcome(&h).output, "hello 数镜 RSA");
+    // PKCS#1 v1.5 签名是确定性的:页面输出与 OpenSSL 的签名逐字节相同
+    let openssl_sig = rsa_vector_sig_b64(&v, "pkcs1", "sha256", "hello", None);
+    set(&mut h, &|t| {
+        t.op = 2;
+        t.sig_scheme = 0;
+        t.hash = 1;
+        t.mgf = 0;
+        t.input = "hello 数镜 RSA".into();
+    });
+    h.run_steps(3);
+    assert_eq!(outcome(&h).output, openssl_sig, "PKCS#1 v1.5 签名应与 OpenSSL 逐字节相同");
+    // 拿去验签 → 签名有效
+    h.get_by_label("拿去验签").click();
+    h.run_steps(3);
+    assert_eq!(state(&h).0, 3, "应切到验签");
+    assert_eq!(outcome(&h).verdict, Some(true));
+    assert_label_contains(&h, "签名有效");
+    // 签名被改一个字节 → 签名无效(红字)
+    let mut bad = b64.decode(&openssl_sig).unwrap();
+    bad[0] ^= 1;
+    let tampered = b64.encode(bad);
+    set(&mut h, &|t| t.sig_input = tampered.clone());
+    h.run_steps(3);
+    assert_eq!(outcome(&h).verdict, Some(false));
+    assert_label_contains(&h, "签名无效");
+    // 密文/签名格式切到 Hex:签名输出变成等值的十六进制;验签也收 Hex
+    let openssl_sig_hex = rsa_vector_sig_hex(&v, "pkcs1", "sha256", "hello", None);
+    set(&mut h, &|t| {
+        t.op = 2;
+        t.data_fmt = 1;
+    });
+    h.run_steps(3);
+    assert_eq!(outcome(&h).output.to_lowercase(), openssl_sig_hex, "Hex 格式的签名应与 OpenSSL 等值");
+    set(&mut h, &|t| {
+        t.op = 3;
+        t.sig_input = openssl_sig_hex.clone();
+    });
+    h.run_steps(3);
+    assert_eq!(outcome(&h).verdict, Some(true), "Hex 格式的签名应验得过");
+    set(&mut h, &|t| t.data_fmt = 0);
+    h.run_steps(3);
+    // PSS:OpenSSL 签的(默认盐长 32 与非默认盐长 20)都验得过
+    for salt in [32, 20] {
+        set(&mut h, &|t| {
+            t.sig_scheme = 1;
+            t.sig_input = rsa_vector_sig_b64(&v, "pss", "sha256", "hello", Some(salt));
+        });
+        h.run_steps(3);
+        assert_eq!(outcome(&h).verdict, Some(true), "PSS 盐长 {salt} 应验得过");
+    }
+    // 签名长度不对:是"没法验"的红字,不是"签名无效"
+    set(&mut h, &|t| t.sig_input = "AAAA".into());
+    h.run_steps(3);
+    let o = outcome(&h);
+    assert!(o.error.as_deref().is_some_and(|e| e.contains("签名长度应为 256 字节")), "{o:?}");
+    assert_eq!(o.verdict, None);
+    // 解密结果不是 UTF-8:提示切格式,不丢字节也不乱码
+    set(&mut h, &|t| {
+        t.op = 0;
+        t.text_fmt = 1;
+        t.input = "fffe0100".into();
+    });
+    h.run_steps(3);
+    assert!(outcome(&h).error.is_none(), "{:?}", outcome(&h));
+    h.get_by_label("拿去解密").click();
+    h.run_steps(3);
+    // 文本格式切到 UTF-8 再解:不是文本就如实说
+    set(&mut h, &|t| t.text_fmt = 0);
+    h.run_steps(3);
+    assert!(outcome(&h).error.as_deref().is_some_and(|e| e.contains("不是合法 UTF-8")), "{:?}", outcome(&h));
+    // Hex 模式原样解出字节。注意:十六进制串(如 fffe0100)恰好也是合法 Base64,
+    // "Hex 进 Hex 出"的往返区分不了两种格式——所以再用 Base64 输出核对真实字节
+    set(&mut h, &|t| t.text_fmt = 1);
+    h.run_steps(3);
+    assert_eq!(outcome(&h).output.to_lowercase(), "fffe0100", "Hex 模式应原样解出字节");
+    set(&mut h, &|t| t.text_fmt = 2);
+    h.run_steps(3);
+    assert_eq!(outcome(&h).output, "//4BAA==", "Base64 模式下应是这 4 个字节(ff fe 01 00)");
+    // 明文过长:报错点名上限
+    set(&mut h, &|t| {
+        t.op = 0;
+        t.input = "ab".repeat(246);
+    });
+    h.run_steps(3);
+    let o = outcome(&h);
+    assert!(o.error.as_deref().is_some_and(|e| e.contains("最多 190 字节")), "{o:?}");
+    // 换成 1024 位的向量密钥:两个状态行都变成橙色警示
+    {
+        let k1024 = v["keys"]["rsa1024"].clone();
+        set(&mut h, &|t| {
+            t.private_key = k1024["private_pkcs8_pem"].as_str().unwrap().into();
+            t.public_key = k1024["public_spki_pem"].as_str().unwrap().into();
+        });
+    }
+    h.run_steps(3);
+    assert_eq!(
+        h.query_all_by(|n: &egui_kittest::kittest::Node| {
+            n.role() == egui::accesskit::Role::Label
+                && n.value().map_or(false, |v| v.contains("RSA-1024 · e=65537 · 低于 2048 位,已不安全"))
+        })
+        .count(),
+        2,
+        "1024 位密钥的私钥与公钥各应有一行橙色警示"
+    );
+    // 生成:点按钮走后台,完成后两框是配套的 PEM、状态行回到 RSA-2048
+    set(&mut h, &|t| {
+        t.input.clear();
+        t.text_fmt = 0;
+        t.private_key.clear();
+        t.public_key.clear();
+        t.bits = 2048;
+    });
+    h.run_steps(3);
+    h.get_by_label("生成密钥对").click();
+    h.run_steps(2);
+    assert!(state(&h).7, "点击后应处于生成中");
+    assert!(wait_until(
+        &mut h,
+        &|a| match &a.tabs[idx].kind {
+            TabKind::Toolbox(tb) => !tb.rsa.generating && tb.rsa.private_key.starts_with("-----BEGIN PRIVATE KEY-----"),
+            _ => false,
+        }
+    ), "后台生成应在合理时间内完成");
+    let done = state(&h);
+    assert!(done.6.starts_with("-----BEGIN PUBLIC KEY-----"), "公钥框也应是 PEM");
+    // 新密钥立即可用:加解密闭环
+    set(&mut h, &|t| t.input = "fresh".into());
+    h.run_steps(3);
+    h.get_by_label("拿去解密").click();
+    h.run_steps(3);
+    assert_eq!(outcome(&h).output, "fresh");
+}
+
+/// 工具到 12 个后最小窗高(640)放不下导航;RSA 验签页也比窗口高。
+/// 导航与页面都要能滚到底、点得着(console_body_panel 本身不滚,靠工具箱自己的两个滚动区)
+#[test]
+fn toolbox_scroll_reaches_hidden_content() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let v = rsa_vectors();
+    let (mut app, idx) = hash_app(2);
+    app.auto_connect_done = true;
+    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+        tb.tool = crate::toolbox::Tool::Rsa;
+        rsa_with_keys(&mut tb.rsa, &v);
+        // PKCS#1 v1.5 验签:页面带注意事项,最长
+        tb.rsa.op = 3;
+        tb.rsa.sig_scheme = 0;
+        tb.rsa.input = "hello 数镜 RSA".into();
+        tb.rsa.sig_input = rsa_vector_sig_b64(&v, "pkcs1", "sha256", "hello", None);
+    }
+    let app = std::cell::RefCell::new(app);
+    let setup = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1024.0, 640.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup.get() {
+                    setup.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                let mut b = app.borrow_mut();
+                draw_app(&mut b, ctx);
+            },
+            app,
+        );
+    h.run_steps(6);
+    let tool = |h: &egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>| match &h.state().borrow().tabs[idx].kind {
+        TabKind::Toolbox(tb) => tb.tool,
+        _ => unreachable!(),
+    };
+    // 把指针放到 pos,滚轮向下滚 n 步
+    let scroll = |h: &mut egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>,
+                  pos: egui::Pos2,
+                  n: usize| {
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        h.step();
+        for _ in 0..n {
+            h.input_mut().events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -200.0),
+                modifiers: Default::default(),
+            });
+            h.step();
+        }
+        h.run_steps(3);
+    };
+    // 逻辑坐标(1024×640):导航在 x 232..358,页面在 x>364
+    let (nav_pos, page_pos) = (egui::pos2(295.0, 300.0), egui::pos2(700.0, 320.0));
+
+    // 节点的屏幕矩形(逻辑坐标)。kittest 不剔除滚动区视口外的节点——它们在树里,
+    // 只是在窗口外;所以判据用坐标,不用"在不在树里"
+    let bounds_of = |h: &egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>, needle: &str| -> egui::Rect {
+        h.query_all_by(|n: &egui_kittest::kittest::Node| {
+            n.value().map_or(false, |v| v.contains(needle))
+                || n.label().map_or(false, |l| l.contains(needle))
+        })
+        .next()
+        .unwrap_or_else(|| panic!("页面上找不到 {needle}"))
+        .raw_bounds()
+        .map(|r| {
+            // accesskit 的矩形是 f64 的 x0/y0/x1/y1(逻辑坐标)
+            egui::Rect::from_min_max(
+                egui::pos2(r.x0 as f32, r.y0 as f32),
+                egui::pos2(r.x1 as f32, r.y1 as f32),
+            )
+        })
+        .unwrap()
+    };
+    // 导航:最小窗高(640)放不下,最后一项起初在窗口下方。
+    // (kittest 的 click() 对屏幕外节点也会触发,所以"够不够得着"只看坐标)
+    let last = bounds_of(&h, "HTTP 客户端");
+    assert!(last.min.y > 640.0, "导航最后一项起初应在窗口外,实际 {last:?}");
+    // 滚到底:进入视口,点得中
+    scroll(&mut h, nav_pos, 12);
+    let last = bounds_of(&h, "HTTP 客户端");
+    assert!(last.max.y <= 632.0 && last.min.y > 32.0, "滚到底后最后一项应进入视口,实际 {last:?}");
+    h.get_by_label("HTTP 客户端").click();
+    h.run_steps(3);
+    assert!(matches!(tool(&h), crate::toolbox::Tool::Http), "滚到底后应能点中最后一项");
+    // 切回 RSA:页脚(不写盘、不联网)起初不在视口里;滚到底后看得到
+    {
+        let mut b = h.state().borrow_mut();
+        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+            tb.tool = crate::toolbox::Tool::Rsa;
+        }
+    }
+    h.run_steps(4);
+    let footer = bounds_of(&h, "不写盘、不联网");
+    assert!(footer.min.y > 640.0, "页脚起初应在窗口外,实际 {footer:?}");
+    scroll(&mut h, page_pos, 10);
+    let footer = bounds_of(&h, "不写盘、不联网");
+    assert!(footer.max.y <= 632.0, "页面滚到底后页脚应进入视口,实际 {footer:?}");
+    let verdict = bounds_of(&h, "签名有效");
+    assert!(verdict.max.y <= 632.0, "滚到底后验签结论应可见,实际 {verdict:?}");
+}
+
 /// 造假器字段参数解析纯函数:Int 范围/单值、Decimal 小数位、Enum 逗号、Fixed 原文
 #[test]
 fn toolbox_faker_field_parsing() {
