@@ -596,7 +596,7 @@ fn draw_detail(
                             rt.rename_draft = None; // 与重命名草稿互斥,避免一次回车两条写操作
                             rt.ttl_draft = Some(d.ttl.max(60).to_string());
                         }
-                        if d.ttl != -1 && theme::mini_text_button(ui, "永久", p.text2).0 {
+                        if d.ttl != -1 && theme::mini_text_button(ui, ui_kit::t!("Persist", "永久"), p.text2).0 {
                             actions.push(TabAction::RedisSetTtl {
                                 tab_id: tab_id.to_string(),
                                 key: key.clone(),

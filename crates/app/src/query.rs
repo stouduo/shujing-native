@@ -466,11 +466,7 @@ pub fn draw_query_view(
                                 }
                             };
                             if f.line > 0 {
-                                if ui_kit::i18n::is_english() {
-                                    format!("Line {}: {}", f.line, msg)
-                                } else {
-                                    ui_kit::tf!("Line {}: {}", "第 {} 行:{}", f.line, msg)
-                                }
+                                ui_kit::tf!("Line {}: {}", "第 {} 行:{}", f.line, msg)
                             } else {
                                 msg
                             }
@@ -759,11 +755,7 @@ pub fn draw_query_view(
                 }
                 if r.columns.is_empty() {
                     ui.label(
-                        RichText::new(if ui_kit::i18n::is_english() {
-                            format!("OK · {} rows affected", r.affected)
-                        } else {
-                            ui_kit::tf!("OK · {} rows affected", "OK · 影响 {} 行", r.affected)
-                        })
+                        RichText::new(ui_kit::tf!("OK · {} rows affected", "OK · 影响 {} 行", r.affected))
                         .size(theme::fs_px(11.5))
                         .color(p.green),
                     );
@@ -851,11 +843,7 @@ pub fn draw_query_view(
                     if !q.q_changes.is_empty() {
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new(if ui_kit::i18n::is_english() {
-                                    format!("{} changes (unsaved)", q.q_changes.len())
-                                } else {
-                                    ui_kit::tf!("{} edits (unsaved)", "{} 处修改(未保存)", q.q_changes.len())
-                                })
+                                RichText::new(ui_kit::tf!("{} changes (unsaved)", "{} 处修改(未保存)", q.q_changes.len()))
                                 .size(theme::fs_px(11.5))
                                 .color(theme::c().orange),
                             );
@@ -1031,17 +1019,7 @@ pub fn draw_optimize_modal(
                         gcol,
                     );
                     ui.label(
-                        RichText::new(if ui_kit::i18n::is_english() {
-                            format!(
-                                "{danger} risks · {warn} warnings · {} suggestions",
-                                findings.len() - danger - warn
-                            )
-                        } else {
-                            format!(
-                                "{danger} risks · {warn} warnings · {} hints",
-                                findings.len() - danger - warn
-                            )
-                        })
+                        RichText::new(ui_kit::tf!("{danger} risks · {warn} warnings · {} suggestions", "{danger} 项风险 · {warn} 项警告 · {} 条提示", findings.len() - danger - warn))
                         .size(theme::fs_px(11.5))
                         .color(p.muted),
                     );
@@ -1334,11 +1312,7 @@ fn build_candidates(
                 }
             }
             _ => out.push((
-                if ui_kit::i18n::is_english() {
-                    format!("{table}.*  loading columns…")
-                } else {
-                    format!("{table}.*  列名加载中…")
-                },
+                ui_kit::tf!("{table}.*  loading columns…", "{table}.*  列名加载中…"),
                 "…",
             )),
         }

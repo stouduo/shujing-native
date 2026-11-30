@@ -12132,3 +12132,55 @@ fn i18n_english_statusbar_texts() {
     let zh = h.query_all_by_label("设计表").count();
     assert_eq!(zh, 0, "英文模式下不应再出现「设计表」");
 }
+
+/// 回归:AI 助手历史里的「生成 SQL」块靠标题文字判断是不是 SQL 结果,而标题
+/// 随界面语言变(app.rs 用 t! 产生),modals.rs 却拿硬编码的中文比较——英文模式下
+/// AI 生成的 SQL 块不出「插入编辑器/复制」按钮,也不剥 ```sql 围栏。
+/// 修法:判断改用与语言无关的 mode(history 每条带上产生它的 mode)
+#[test]
+fn ai_assist_sql_block_buttons_in_english() {
+    use crate::app::AiAssistState;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _scope = ui_kit::i18n::english_scope(true);
+    // 弹窗不在 draw_app 夹具里(update 的弹窗段没被复刻),要自己调 draw_ai_modal;
+    // 与其他弹窗测试同一模式(harness_with 即如此)
+    let mut app = shell_app("role");
+    app.auto_connect_done = true;
+    app.ai_assist = Some(AiAssistState {
+        tab_id: String::new(),
+        mode: 0,
+        input: String::new(),
+        running: false,
+        // mode=0(生成);真实产生路径 app.rs 也只存 mode
+        history: vec![(0u8, "```sql\nSELECT 1;\n```".to_string())],
+        error: None,
+    });
+    let app = std::cell::RefCell::new(app);
+    let setup = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1200.0, 860.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup.get() {
+                    setup.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                ui_kit::scroll::feed_raw_wheel(ctx);
+                let mut b = app.borrow_mut();
+                draw_app(&mut b, ctx);
+                crate::modals::draw_ai_modal(&mut b, ctx);
+            },
+            app,
+        );
+    h.run_steps(8);
+    h.render()
+        .expect("render 失败")
+        .save("/tmp/shujing_ui/ai_assist_en.png")
+        .unwrap();
+    let insert = h.query_all_by_label("Insert to Editor").count();
+    assert_eq!(insert, 1, "英文模式下 AI 生成的 SQL 块应有「Insert to Editor」按钮");
+}

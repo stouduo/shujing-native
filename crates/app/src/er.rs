@@ -43,11 +43,7 @@ pub fn draw_er_view(ctx: &egui::Context, tab_id: &str, e: &mut ErTab) -> Vec<Tab
                     icons::chip_at_baseline(ui, db, p.text2, baseline);
                 }
                 ui.add_space(4.0);
-                let summary = if ui_kit::i18n::is_english() {
-                    format!("{} tables · {} relations", e.tables.len(), e.fks.len())
-                } else {
-                    ui_kit::tf!("{} tables · {} relations", "{} 表 · {} 关系", e.tables.len(), e.fks.len())
-                };
+                let summary = ui_kit::tf!("{} tables · {} relations", "{} 表 · {} 关系", e.tables.len(), e.fks.len());
                 icons::label_at_baseline(
                     ui,
                     summary,
@@ -490,11 +486,7 @@ fn draw_node(
         }
     }
     if cols.len() > MAX_ROWS {
-        let more = if ui_kit::i18n::is_english() {
-            format!("+{} columns", cols.len() - MAX_ROWS)
-        } else {
-            ui_kit::tf!("+{} cols", "+{} 列", cols.len() - MAX_ROWS)
-        };
+        let more = ui_kit::tf!("+{} columns", "+{} 列", cols.len() - MAX_ROWS);
         painter.text(
             egui::pos2(rect.left() + 10.0 * e.zoom, rect.bottom() - 6.0 * e.zoom),
             egui::Align2::LEFT_CENTER,

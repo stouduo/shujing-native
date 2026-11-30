@@ -229,11 +229,7 @@ pub fn draw_structure_view(
                         ddl_open,
                         p.text2,
                     );
-                    let ddl_label = if ui_kit::i18n::is_english() {
-                        format!("DDL ({} chars)", data.ddl.len())
-                    } else {
-                        format!("建表语句({} 字符)", data.ddl.len())
-                    };
+                    let ddl_label = ui_kit::tf!("DDL ({} chars)", "建表语句({} 字符)", data.ddl.len());
                     ui.painter().text(
                         egui::pos2(hrect.left() + 30.0, hrect.center().y),
                         egui::Align2::LEFT_CENTER,

@@ -520,18 +520,7 @@ impl ShujingApp {
                     &c.id.clone(),
                     None,
                     ui_kit::t!("Delete Connection", "删除连接"),
-                    &if ui_kit::i18n::is_english() {
-                        format!(
-                            "Delete connection \"{}\" and its configuration?{}\nEnter the connection name to confirm:",
-                            c.name, dirty_hint
-                        )
-                    } else {
-                        ui_kit::tf!(
-                            "Delete connection \"{}\" and its config?{}\nType the connection name to confirm:",
-                            "删除连接「{}」及其配置?{}\n输入连接名以确认:",
-                            c.name, dirty_hint
-                        )
-                    },
+                    &ui_kit::tf!("Delete connection \"{}\" and its configuration?{}\nEnter the connection name to confirm:", "删除连接「{}」及其配置?{}\n输入连接名以确认:", c.name, dirty_hint),
                     Some(c.name.clone()),
                     String::new(),
                 );
@@ -1024,11 +1013,7 @@ impl ShujingApp {
                 // PG 的 DROP TRIGGER 强制要求 ON <所属表>
                 if kind == "trigger" && is_pg {
                     let Some(owner) = owner else {
-                        let msg = if ui_kit::i18n::is_english() {
-                            format!("Cannot determine the owning table of trigger {name}, cannot generate DROP")
-                        } else {
-                            format!("无法确定触发器 {name} 的所属表,不能生成 DROP")
-                        };
+                        let msg = ui_kit::tf!("Cannot determine the owning table of trigger {name}, cannot generate DROP", "无法确定触发器 {name} 的所属表,不能生成 DROP");
                         self.toast_error(msg);
                         return;
                     };
@@ -1039,11 +1024,7 @@ impl ShujingApp {
                         conn_id,
                         Some(db),
                         ui_kit::t!("Delete Object", "删除对象"),
-                        &if ui_kit::i18n::is_english() {
-                            format!("Delete trigger {name} (owned table {owner})? This action cannot be undone!\nEnter the object name to confirm:")
-                        } else {
-                            format!("删除触发器 {name}(所属表 {owner})?此操作不可恢复!\n输入对象名以确认:")
-                        },
+                        &ui_kit::tf!("Delete trigger {name} (owned table {owner})? This action cannot be undone!\nEnter the object name to confirm:", "删除触发器 {name}(所属表 {owner})?此操作不可恢复!\n输入对象名以确认:"),
                         Some(name.to_string()),
                         format!("DROP TRIGGER IF EXISTS {ident} ON {tbl};"),
                     );
@@ -1065,11 +1046,7 @@ impl ShujingApp {
                     conn_id,
                     Some(db),
                     ui_kit::t!("Delete Object", "删除对象"),
-                    &if ui_kit::i18n::is_english() {
-                        format!("Delete {name}? This action cannot be undone!\nEnter the object name to confirm:")
-                    } else {
-                        format!("删除 {name}?此操作不可恢复!\n输入对象名以确认:")
-                    },
+                    &ui_kit::tf!("Delete {name}? This action cannot be undone!\nEnter the object name to confirm:", "删除 {name}?此操作不可恢复!\n输入对象名以确认:"),
                     Some(name.to_string()),
                     stmt,
                 );
@@ -1712,11 +1689,7 @@ impl ShujingApp {
                         conn_id,
                         Some(db),
                         ui_kit::t!("Copy Table", "复制表"),
-                        &if ui_kit::i18n::is_english() {
-                            format!("Copy table {name} to a new table (schema+data). Enter the new table name:")
-                        } else {
-                            format!("把表 {name} 复制为新表(结构+数据)。输入新表名:")
-                        },
+                        &ui_kit::tf!("Copy table {name} to a new table (schema+data). Enter the new table name:", "把表 {name} 复制为新表(结构+数据)。输入新表名:"),
                         None,
                         // SQL Server 的「建表并灌数」是 SELECT … INTO
                         if crate::app::sql_dialect(&self.conns, conn_id) == shujing_core::edits::Dialect::Mssql {
@@ -1739,11 +1712,7 @@ impl ShujingApp {
                         conn_id,
                         Some(db),
                         ui_kit::t!("Update Statistics", "更新统计信息"),
-                        &if ui_kit::i18n::is_english() {
-                            format!("Run ANALYZE on table {name} to update optimizer statistics?")
-                        } else {
-                            format!("对表 {name} 执行 ANALYZE 更新优化器统计?")
-                        },
+                        &ui_kit::tf!("Run ANALYZE on table {name} to update optimizer statistics?", "对表 {name} 执行 ANALYZE 更新优化器统计?"),
                         None,
                         sql,
                     );
@@ -1760,11 +1729,7 @@ impl ShujingApp {
                         conn_id,
                         Some(db),
                         ui_kit::t!("Rename Table", "重命名表"),
-                        &if ui_kit::i18n::is_english() {
-                            format!("Rename table {name} to (enter the new table name):")
-                        } else {
-                            format!("把表 {name} 重命名为(输入新表名):")
-                        },
+                        &ui_kit::tf!("Rename table {name} to (enter the new table name):", "把表 {name} 重命名为(输入新表名):"),
                         None,
                         sql,
                     );
@@ -1817,11 +1782,7 @@ impl ShujingApp {
                         conn_id,
                         Some(db),
                         ui_kit::t!("Delete View", "删除视图"),
-                        &if ui_kit::i18n::is_english() {
-                            format!("View {name} will be deleted. This cannot be undone!\nEnter the name to confirm:")
-                        } else {
-                            format!("即将删除视图 {name},不可恢复!\n输入名称以确认:")
-                        },
+                        &ui_kit::tf!("View {name} will be deleted. This cannot be undone!\nEnter the name to confirm:", "即将删除视图 {name},不可恢复!\n输入名称以确认:"),
                         Some(name.to_string()),
                         sql,
                     );
@@ -1833,11 +1794,7 @@ impl ShujingApp {
                         conn_id,
                         Some(db),
                         ui_kit::t!("Delete Table", "删除表"),
-                        &if ui_kit::i18n::is_english() {
-                            format!("Table {name} and all its data will be deleted. This cannot be undone!\nEnter the table name to confirm:")
-                        } else {
-                            format!("即将删除表 {name} 及其全部数据,不可恢复!\n输入表名以确认:")
-                        },
+                        &ui_kit::tf!("Table {name} and all its data will be deleted. This cannot be undone!\nEnter the table name to confirm:", "即将删除表 {name} 及其全部数据,不可恢复!\n输入表名以确认:"),
                         Some(name.to_string()),
                         format!("DROP TABLE {ident};"),
                     );
@@ -1945,13 +1902,7 @@ impl ShujingApp {
                     &c.id.clone(),
                     None,
                     ui_kit::t!("Disconnect", "断开连接"),
-                    &if ui_kit::i18n::is_english() {
-                        format!("{n} tab(s) under connection \"{}\" have unsaved changes; disconnecting will close them and discard the changes.\nContinue?", c.name)
-                    } else {
-                        format!("连接「{}」下有 {n} 个标签存在未保存修改,断开将一并关闭并丢弃。\n继续?",
-                            c.name,
-                        )
-                    },
+                    &ui_kit::tf!("{n} tab(s) under connection \"{}\" have unsaved changes; disconnecting will close them and discard the changes.\nContinue?", "连接「{}」下有 {n} 个标签存在未保存修改,断开将一并关闭并丢弃。\n继续?", c.name),
                     None,
                     String::new(),
                 );

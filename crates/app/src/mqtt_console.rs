@@ -30,8 +30,8 @@ pub fn draw_mqtt_view(
                     });
                 }
                 ui.label(
-                    RichText::new(format!(
-                        "{} {} · MQTT 无主题枚举语义:浏览=订阅 # 采样,retained 消息立刻可见",
+                    RichText::new(ui_kit::tf!(
+                        "{} {} · MQTT has no topic enumeration: browsing subscribes to # for sampling; retained messages appear immediately", "{} {} · MQTT 无主题枚举语义:浏览=订阅 # 采样,retained 消息立刻可见",
                         m.topics.len(),
                         ui_kit::t!("topics", "个主题")
                     ))

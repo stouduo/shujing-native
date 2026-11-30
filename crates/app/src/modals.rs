@@ -813,11 +813,7 @@ pub fn draw_global_search(app: &mut ShujingApp, ctx: &egui::Context) {
                                 );
                             });
                         } else {
-                            let hits_label = if ui_kit::i18n::is_english() {
-                                format!("Keys Matched: {}", gs.hits.len())
-                            } else {
-                                ui_kit::tf!("{} hits", "命中 {} 处", gs.hits.len())
-                            };
+                            let hits_label = ui_kit::tf!("Keys Matched: {}", "命中 {} 处", gs.hits.len());
                             ui.label(RichText::new(hits_label).size(theme::fs_px(11.5)).color(p.muted));
                             let hits = gs.hits.clone();
                             let kw = gs.keyword.trim().to_string();
@@ -1015,11 +1011,7 @@ pub fn draw_confirm_modal(app: &mut ShujingApp, ctx: &egui::Context) {
             if let Some(exp) = &c.expect {
                 if !c.input.trim().is_empty() && c.input.trim() != exp {
                     ui.add_space(4.0);
-                    let mismatch = if ui_kit::i18n::is_english() {
-                        format!("Input does not match the name \"{exp}\"")
-                    } else {
-                        format!("输入与名称「{exp}」不一致")
-                    };
+                    let mismatch = ui_kit::tf!("Input does not match the name \"{exp}\"", "输入与名称「{exp}」不一致");
                     ui.label(RichText::new(mismatch).size(theme::fs_px(11.0)).color(p.red));
                 }
             }
@@ -1058,11 +1050,7 @@ pub fn draw_confirm_modal(app: &mut ShujingApp, ctx: &egui::Context) {
             {
                 app.confirm = None;
                 app.delete_connection(conn_id);
-                let toast = if ui_kit::i18n::is_english() {
-                    format!("Connection {input_ok} deleted")
-                } else {
-                    ui_kit::tf!("Deleted connection {}", "已删除连接 {}", input_ok)
-                };
+                let toast = ui_kit::tf!("Connection {input_ok} deleted", "已删除连接 {input_ok}");
                 app.toast_error(toast);
             } else if let Some(rest) = action
                 .as_deref()
@@ -1906,11 +1894,7 @@ pub fn draw_redis_batch_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                     st.db
                 ),
             );
-            let pattern_line = if ui_kit::i18n::is_english() {
-                format!("Pattern: {} (full SCAN cursor, limit 10,000)", st.pattern)
-            } else {
-                format!("pattern: {}(SCAN 全量游标,上限 1 万)", st.pattern)
-            };
+            let pattern_line = ui_kit::tf!("Pattern: {} (full SCAN cursor, limit 10,000)", "pattern: {}(SCAN 全量游标,上限 1 万)", st.pattern);
             ui.label(RichText::new(pattern_line).size(theme::fs_px(11.5)).color(p.muted));
             ui.add_space(4.0);
             if st.deleting {
@@ -1923,13 +1907,7 @@ pub fn draw_redis_batch_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                     );
                 });
             } else if let Some(n) = st.counted {
-                let confirm_line = if ui_kit::i18n::is_english() {
-                    format!(
-                        "Will delete {n} keys, this cannot be undone! Type the pattern to confirm:"
-                    )
-                } else {
-                    format!("将删除 {n} 个 key,不可恢复!输入 pattern 确认:")
-                };
+                let confirm_line = ui_kit::tf!("Will delete {n} keys, this cannot be undone! Type the pattern to confirm:", "将删除 {n} 个 key,不可恢复!输入 pattern 确认:");
                 ui.label(RichText::new(confirm_line).size(theme::fs_px(12.0)).color(theme::c().orange));
                 // 确认输入持久在状态里:此前 buffer 每帧重建,打字被吞且 v==n 恒成立
                 let resp = theme::field_hint(
@@ -3134,35 +3112,10 @@ pub fn draw_data_diff_modal(app: &mut ShujingApp, ctx: &egui::Context) {
             }
             if let Some(d) = &st.result {
                 ui.add_space(6.0);
-                let summary = if ui_kit::i18n::is_english() {
-                    format!(
-                        "Source {} rows · Target {} rows · only in source {} · only in target {} · changed {}",
-                        d.src_rows,
-                        d.dst_rows,
-                        d.only_src.len(),
-                        d.only_dst.len(),
-                        d.changed.len()
-                    )
-                } else {
-                    format!(
-                        "源 {} 行 · 目标 {} 行 · 源独有 {} · 目标独有 {} · 差异 {}",
-                        d.src_rows,
-                        d.dst_rows,
-                        d.only_src.len(),
-                        d.only_dst.len(),
-                        d.changed.len()
-                    )
-                };
+                let summary = ui_kit::tf!("Source {} rows · Target {} rows · only in source {} · only in target {} · changed {}", "源 {} 行 · 目标 {} 行 · 源独有 {} · 目标独有 {} · 差异 {}", d.src_rows, d.dst_rows, d.only_src.len(), d.only_dst.len(), d.changed.len());
                 ui.label(RichText::new(summary).size(theme::fs_px(11.5)).color(p.text2));
                 if d.truncated {
-                    let limit_line = if ui_kit::i18n::is_english() {
-                        format!(
-                            "Compare limit reached ({} rows), the result may be incomplete",
-                            d.only_src.len().max(d.dst_rows)
-                        )
-                    } else {
-                        ui_kit::tf!("Diff capped at {} rows; results may be incomplete", "已达对比上限({} 行),结果可能不完整", d.only_src.len().max(d.dst_rows))
-                    };
+                    let limit_line = ui_kit::tf!("Compare limit reached ({} rows), the result may be incomplete", "已达对比上限({} 行),结果可能不完整", d.only_src.len().max(d.dst_rows));
                     ui.label(RichText::new(limit_line).size(theme::fs_px(10.5)).color(theme::c().orange));
                 }
                 if !d.changed.is_empty() {
@@ -3196,11 +3149,7 @@ pub fn draw_data_diff_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                 }
                 if !d.sync_sql.is_empty() {
                     ui.add_space(4.0);
-                    let sync_label = if ui_kit::i18n::is_english() {
-                        format!("Target-side sync SQL ({} statements)", d.sync_sql.len())
-                    } else {
-                        format!("目标侧同步 SQL({} 条)", d.sync_sql.len())
-                    };
+                    let sync_label = ui_kit::tf!("Target-side sync SQL ({} statements)", "目标侧同步 SQL({} 条)", d.sync_sql.len());
                     ui.label(RichText::new(sync_label).size(theme::fs_px(11.0)).color(p.muted));
                     let sql_text = d.sync_sql.join("\n");
                     egui::Frame::new()
@@ -3269,6 +3218,16 @@ pub fn draw_data_diff_modal(app: &mut ShujingApp, ctx: &egui::Context) {
     }
     if close || modal.should_close() {
         app.data_diff = None;
+    }
+}
+
+/// AI 助手的模式标题(随界面语言走)。历史条目存 mode 不存标题——
+/// 以前拿中文标题当判断键,英文模式下 SQL 块认不出来
+pub fn ai_title(mode: u8) -> &'static str {
+    match mode {
+        0 => ui_kit::t!("Generate SQL", "生成 SQL"),
+        1 => ui_kit::t!("Explain", "解释"),
+        _ => ui_kit::t!("Optimization suggestions", "优化建议"),
     }
 }
 
@@ -3385,10 +3344,10 @@ pub fn draw_ai_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                     ui.label(RichText::new(icons::clip(err, 80)).size(theme::fs_px(11.0)).color(p.red));
                 }
             });
-            // 历史结果(最新在前)
-            for (i, (title, content)) in st.history.iter().enumerate().rev() {
+            // 历史结果(最新在前)。每条存产生它的 mode;标题渲染时按语言转
+            for (i, (mode, content)) in st.history.iter().enumerate().rev() {
                 ui.add_space(6.0);
-                ui.label(RichText::new(title).size(theme::fs_px(11.0)).color(p.muted));
+                ui.label(RichText::new(ai_title(*mode)).size(theme::fs_px(11.0)).color(p.muted));
                 egui::Frame::new()
                     .fill(p.input_bg)
                     .corner_radius(egui::CornerRadius::same(theme::radius_card() as u8))
@@ -3399,7 +3358,7 @@ pub fn draw_ai_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                             .max_height(ui.ctx().screen_rect().height() * 0.3)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                let is_sql = title == "生成 SQL";
+                                let is_sql = *mode == 0;
                                 let text = if is_sql {
                                     // 展示剥出的纯 SQL
                                     shujing_core::ai::extract_sql(content).clone()
@@ -3427,7 +3386,7 @@ pub fn draw_ai_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                                 ui.allocate_space(sz);
                             });
                     });
-                if title == "生成 SQL" {
+                if *mode == 0 {
                     ui.horizontal(|ui| {
                         if theme::button(
                             ui,
@@ -3534,21 +3493,7 @@ pub fn draw_schema_diff_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                             .color(p.green),
                     );
                 } else {
-                    let diff_summary = if ui_kit::i18n::is_english() {
-                        format!(
-                            "{} columns added · {} extra columns in target · {} attribute differences",
-                            diff.added.len(),
-                            diff.removed.len(),
-                            diff.changed.len()
-                        )
-                    } else {
-                        format!(
-                            "新增 {} 列 · 目标多余 {} 列 · 属性差异 {} 处",
-                            diff.added.len(),
-                            diff.removed.len(),
-                            diff.changed.len()
-                        )
-                    };
+                    let diff_summary = ui_kit::tf!("{} columns added · {} extra columns in target · {} attribute differences", "新增 {} 列 · 目标多余 {} 列 · 属性差异 {} 处", diff.added.len(), diff.removed.len(), diff.changed.len());
                     ui.label(RichText::new(diff_summary).size(theme::fs_px(11.5)).color(p.text2));
                     egui::ScrollArea::vertical()
                         .id_salt("diff-findings")
@@ -3596,11 +3541,7 @@ pub fn draw_schema_diff_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                         });
                     if !diff.alter_sql.is_empty() {
                         ui.add_space(4.0);
-                        let alter_label = if ui_kit::i18n::is_english() {
-                            format!("Aligned ALTER (target dialect, {} statements)", diff.alter_sql.len())
-                        } else {
-                            format!("对齐 ALTER(目标方言,{} 条)", diff.alter_sql.len())
-                        };
+                        let alter_label = ui_kit::tf!("Aligned ALTER (target dialect, {} statements)", "对齐 ALTER(目标方言,{} 条)", diff.alter_sql.len());
                         ui.label(RichText::new(alter_label).size(theme::fs_px(11.0)).color(p.muted));
                         let sql_text = diff.alter_sql.join(";\n") + ";";
                         egui::Frame::new()
@@ -3688,25 +3629,7 @@ pub fn draw_parquet_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                     file_name
                 ),
             );
-            let stats_line = if ui_kit::i18n::is_english() {
-                format!(
-                    "{} rows × {} columns · {} row groups · {} · previewing first {} rows",
-                    icons::thousands(preview.total_rows.max(0) as u64),
-                    preview.columns.len(),
-                    preview.row_groups,
-                    icons::thousands(preview.file_size as u64),
-                    preview.rows.len()
-                )
-            } else {
-                format!(
-                    "{} 行 × {} 列 · {} 个行组 · {} · 预览前 {} 行",
-                    icons::thousands(preview.total_rows.max(0) as u64),
-                    preview.columns.len(),
-                    preview.row_groups,
-                    icons::thousands(preview.file_size as u64),
-                    preview.rows.len()
-                )
-            };
+            let stats_line = ui_kit::tf!("{} rows × {} columns · {} row groups · {} · previewing first {} rows", "{} 行 × {} 列 · {} 个行组 · {} · 预览前 {} 行", icons::thousands(preview.total_rows.max(0) as u64), preview.columns.len(), preview.row_groups, icons::thousands(preview.file_size as u64), preview.rows.len());
             ui.label(RichText::new(stats_line).size(theme::fs_px(11.5)).color(p.muted));
             ui.add_space(6.0);
             egui::ScrollArea::vertical()
@@ -3727,19 +3650,7 @@ pub fn draw_parquet_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                     );
                 });
             if preview.truncated {
-                let total_line = if ui_kit::i18n::is_english() {
-                    format!(
-                        "{} rows in total, previewing first {} rows",
-                        icons::thousands(preview.total_rows.max(0) as u64),
-                        preview.rows.len()
-                    )
-                } else {
-                    format!(
-                        "共 {} 行,仅预览前 {} 行",
-                        icons::thousands(preview.total_rows.max(0) as u64),
-                        preview.rows.len()
-                    )
-                };
+                let total_line = ui_kit::tf!("{} rows in total, previewing first {} rows", "共 {} 行,仅预览前 {} 行", icons::thousands(preview.total_rows.max(0) as u64), preview.rows.len());
                 ui.label(RichText::new(total_line).size(theme::fs_px(11.0)).color(p.muted));
             }
             theme::modal_footer(ui, |ui| {
@@ -3873,9 +3784,7 @@ ui.add_space(6.0);
             ui.add_space(4.0);
             let labels: Vec<&str> = theme::DENSITIES
                 .iter()
-                .map(|(en, zh, _)| {
-                    if ui_kit::i18n::is_english() { *en } else { *zh }
-                })
+                .map(|(en, zh, _)| ui_kit::t!(*en, *zh))
                 .collect();
             let mut sel = theme::density_idx();
             let picked = theme::form_tabs(ui, &labels, &mut sel);
@@ -4046,7 +3955,7 @@ ui.add_space(6.0);
             let en = ui_kit::i18n::is_english();
             let mut en_mut = en;
             theme::form_row(ui, ui_kit::t!("Language", "语言"), |ui| {
-                theme::checkbox(ui, &mut en_mut, "English (partial)");
+                theme::checkbox(ui, &mut en_mut, ui_kit::t!("English", "英文"));
             });
             if en_mut != en {
                 ui_kit::i18n::set_english(en_mut);
@@ -4115,25 +4024,10 @@ pub fn draw_db_filter_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                     }
                 });
             });
-            let filter_line = if ui_kit::i18n::is_english() {
-                format!(
-                    "Selected {}/{} · unchecked databases are hidden in the sidebar",
-                    app.db_filter
+            let filter_line = ui_kit::tf!("Selected {}/{} · unchecked databases are hidden in the sidebar", "已选 {}/{} · 未勾选的库不在侧栏显示", app.db_filter
                         .as_ref()
                         .map(|f| f.selected.len())
-                        .unwrap_or(0),
-                    all_count
-                )
-            } else {
-                format!(
-                    "已选 {}/{} · 未勾选的库不在侧栏显示",
-                    app.db_filter
-                        .as_ref()
-                        .map(|f| f.selected.len())
-                        .unwrap_or(0),
-                    all_count
-                )
-            };
+                        .unwrap_or(0), all_count);
             ui.label(RichText::new(filter_line).size(theme::fs_px(11.0)).color(p.muted));
             // 复选列表
             egui::Frame::new()

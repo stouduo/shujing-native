@@ -1232,11 +1232,7 @@ pub(crate) fn draw_table_view(
                 let state = if tab.pk_loaded && tab.pk_cols.is_empty() {
                     match tab.total {
                         Some(t) => {
-                            if ui_kit::i18n::is_english() {
-                                format!("{} rows", icons::thousands(t))
-                            } else {
-                                ui_kit::tf!("Total {} rows", "共 {} 行", icons::thousands(t))
-                            }
+                            ui_kit::tf!("{} rows", "共 {} 行", icons::thousands(t))
                         }
                         None => ui_kit::t!("Read-only", "只读").to_string(),
                     }
@@ -1370,11 +1366,7 @@ pub(crate) fn draw_table_view(
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if !tab.changes.is_empty() {
-                        let save_label = if ui_kit::i18n::is_english() {
-                            format!("Save {}", tab.changes.len())
-                        } else {
-                            ui_kit::tf!("Save {}", "保存 {}", tab.changes.len())
-                        };
+                        let save_label = ui_kit::tf!("Save {}", "保存 {}", tab.changes.len());
                         let save =
                             theme::button_shortcut(ui, &save_label, "⌘S", theme::BtnKind::Success);
                         save.clone().on_hover_text(ui_kit::t!(
@@ -1662,11 +1654,7 @@ pub(crate) fn draw_table_view(
                 // 点击落空。固定槽位,文本左对齐画在槽内
                 let total_text = match tab.total {
                     Some(t) => {
-                        if ui_kit::i18n::is_english() {
-                            format!("{} rows", icons::thousands(t))
-                        } else {
-                            ui_kit::tf!("Total {} rows", "共 {} 行", icons::thousands(t))
-                        }
+                        ui_kit::tf!("{} rows", "共 {} 行", icons::thousands(t))
                     }
                     None => ui_kit::t!("Unknown rows", "行数未知").to_string(),
                 };
@@ -1717,11 +1705,7 @@ pub(crate) fn draw_table_view(
                     theme::vsep(ui);
                     let clip = if compact_footer { 10 } else { 20 };
                     ui.label(
-                        RichText::new(if ui_kit::i18n::is_english() {
-                            format!("Filtered \"{}\"", icons::clip(&f, clip))
-                        } else {
-                            ui_kit::tf!("Filtered \"{}\"", "已筛选「{}」", icons::clip(&f, clip))
-                        })
+                        RichText::new(ui_kit::tf!("Filtered \"{}\"", "已筛选「{}」", icons::clip(&f, clip)))
                         .size(theme::fs_px(11.5))
                         .color(p.accent),
                     );
@@ -1745,11 +1729,7 @@ pub(crate) fn draw_table_view(
                 if !tab.changes.is_empty() {
                     theme::vsep(ui);
                     ui.label(
-                        RichText::new(if ui_kit::i18n::is_english() {
-                            format!("{} unsaved", tab.changes.len())
-                        } else {
-                            ui_kit::tf!("{} unsaved", "{} 处未保存", tab.changes.len())
-                        })
+                        RichText::new(ui_kit::tf!("{} unsaved", "{} 处未保存", tab.changes.len()))
                         .size(theme::fs_px(11.5))
                         .color(p.green),
                     );
@@ -1758,11 +1738,7 @@ pub(crate) fn draw_table_view(
                     let ((r1, c1), (r2, c2)) = norm_range(r);
                     if r2 > r1 || c2 > c1 {
                         theme::vsep(ui);
-                        let msg = if ui_kit::i18n::is_english() {
-                            format!("Selected {}×{}", r2 - r1 + 1, c2 - c1 + 1)
-                        } else {
-                            ui_kit::tf!("Selected {}×{}", "已选 {}×{}", r2 - r1 + 1, c2 - c1 + 1)
-                        };
+                        let msg = ui_kit::tf!("Selected {}×{}", "已选 {}×{}", r2 - r1 + 1, c2 - c1 + 1);
                         ui.label(RichText::new(msg).size(theme::fs_px(11.5)).color(p.accent))
                             .on_hover_text(ui_kit::t!(
                                 "Type and press Enter to fill · ⌘C copy · ⌘V paste (block from the top-left cell, or fill the selection) · Delete for NULL",
@@ -1771,11 +1747,7 @@ pub(crate) fn draw_table_view(
                     }
                 } else if tab.multi_sel.len() > 1 {
                     theme::vsep(ui);
-                    let msg = if ui_kit::i18n::is_english() {
-                        format!("Selected {} rows", tab.multi_sel.len())
-                    } else {
-                        ui_kit::tf!("{} rows selected", "已选 {} 行", tab.multi_sel.len())
-                    };
+                    let msg = ui_kit::tf!("Selected {} rows", "已选 {} 行", tab.multi_sel.len());
                     ui.label(RichText::new(msg).size(theme::fs_px(11.5)).color(p.accent))
                         .on_hover_text(ui_kit::t!(
                             "⌘C copy · right-click a row for batch delete",
@@ -1876,19 +1848,11 @@ pub(crate) fn draw_table_view(
                     // 每页行数(DBX 式"100 行/页 ▾")
                     theme::vsep(ui);
                     let size_opts = [50usize, 100, 200, 500];
-                    let size_label = if ui_kit::i18n::is_english() {
-                        format!("{} rows / page", tab.page_size)
-                    } else {
-                        ui_kit::tf!("{} / page", "{} 行/页", tab.page_size)
-                    };
+                    let size_label = ui_kit::tf!("{} rows / page", "{} 行/页", tab.page_size);
                     let _ = theme::tool_menu(ui, None, &size_label, "", |ui| {
                         ui.set_min_width(90.0);
                         for n in size_opts {
-                            let label = if ui_kit::i18n::is_english() {
-                                format!("{n} rows")
-                            } else {
-                                format!("{n} 行")
-                            };
+                            let label = ui_kit::tf!("{n} rows", "{n} 行");
                             if theme::menu_item_ex(ui, &label, tab.page_size == n, false, true)
                                 .clicked()
                             {
@@ -2975,11 +2939,7 @@ pub(crate) fn draw_table_view(
                 ui.set_width(540.0);
                 theme::modal_title(
                     ui,
-                    &if ui_kit::i18n::is_english() {
-                        format!("{col} · Full Content")
-                    } else {
-                        format!("{col} · 完整内容")
-                    },
+                    &ui_kit::tf!("{col} · Full Content", "{col} · 完整内容"),
                 );
                 egui::ScrollArea::vertical()
                     .max_height(300.0)
@@ -3028,11 +2988,7 @@ pub(crate) fn draw_table_view(
                 ui.set_width(520.0);
                 theme::modal_title(
                     ui,
-                    &if ui_kit::i18n::is_english() {
-                        format!("{} · Add Row", tab.table)
-                    } else {
-                        format!("{} · 新增行", tab.table)
-                    },
+                    &ui_kit::tf!("{} · Add Row", "{} · 新增行", tab.table),
                 );
                 ui.label(
                     RichText::new(ui_kit::t!(
@@ -4733,11 +4689,7 @@ fn draw_data_cell(
         }
         if multi_sel.len() > 1 && multi_sel.binary_search(&ri).is_ok() {
             // 多选上下文:批量删除(直接操作)
-            let del_label = if ui_kit::i18n::is_english() {
-                format!("Delete Selected {} Rows…", multi_sel.len())
-            } else {
-                format!("删除选中 {} 行…", multi_sel.len())
-            };
+            let del_label = ui_kit::tf!("Delete Selected {} Rows…", "删除选中 {} 行…", multi_sel.len());
             if ui
                 .add_enabled(has_pk, egui::Button::new(del_label))
                 .clicked()
@@ -4866,11 +4818,7 @@ pub(crate) fn run_delete_rows(app: &mut ShujingApp, tab_id: &str, gen: u64, ris:
         });
     });
     if skipped > 0 {
-        let msg = if ui_kit::i18n::is_english() {
-            format!("Skipped {skipped} rows (empty primary key)")
-        } else {
-            format!("跳过 {skipped} 行(主键值为空)")
-        };
+        let msg = ui_kit::tf!("Skipped {skipped} rows (empty primary key)", "跳过 {skipped} 行(主键值为空)");
         app.toast_error(msg);
     }
 }
@@ -4924,11 +4872,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
             if let Some(t) = app.table_tab(&tab_id) {
                 match export_csv_to_file(t) {
                     Ok(path) => {
-                        let msg = if ui_kit::i18n::is_english() {
-                            format!("Exported to {path}")
-                        } else {
-                            format!("已导出到 {path}")
-                        };
+                        let msg = ui_kit::tf!("Exported to {path}", "已导出到 {path}");
                         app.toast_error(msg);
                     }
                     Err(e) => app.toast_error(e),
@@ -4962,11 +4906,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
                         .await
                         .map(|_| path.display().to_string())
                         .map_err(|e| {
-                            if ui_kit::i18n::is_english() {
-                                format!("Write failed: {e}")
-                            } else {
-                                format!("写入失败: {e}")
-                            }
+                            ui_kit::tf!("Write failed: {e}", "写入失败: {e}")
                         }),
                     Err(e) => Err(e),
                 };
@@ -5033,11 +4973,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
             let table = t.table.clone();
             let database = t.database.clone();
             if skipped_empty_pk > 0 {
-                let msg = if ui_kit::i18n::is_english() {
-                    format!("Skipped {skipped_empty_pk} rows (empty primary key, cannot locate)")
-                } else {
-                    format!("跳过 {skipped_empty_pk} 行(主键值为空,无法定位)")
-                };
+                let msg = ui_kit::tf!("Skipped {skipped_empty_pk} rows (empty primary key, cannot locate)", "跳过 {skipped_empty_pk} 行(主键值为空,无法定位)");
                 app.toast_error(msg);
             }
             if updates.is_empty() {
@@ -5063,14 +4999,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
                     .ok()
                 });
                 if let Some(stmts) = stmts {
-                    let preview_msg = if ui_kit::i18n::is_english() {
-                        format!(
-                            "The following {} statements will be executed (single transaction, rollback on failure):",
-                            stmts.len()
-                        )
-                    } else {
-                        format!("将执行以下 {} 条语句(单事务,失败整体回滚):", stmts.len())
-                    };
+                    let preview_msg = ui_kit::tf!("The following {} statements will be executed (single transaction, rollback on failure):", "将执行以下 {} 条语句(单事务,失败整体回滚):", stmts.len());
                     app.confirm = Some(crate::app::ConfirmState {
                         title: ui_kit::t!("SQL Preview Before Save", "保存前 SQL 预览").into(),
                         message: preview_msg,
@@ -5199,11 +5128,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
                 app.toast_error(ui_kit::t!("This row's _id is empty", "该行 _id 为空").to_string());
                 return;
             };
-            let del_msg = if ui_kit::i18n::is_english() {
-                format!("Confirm deleting document _id={id}? Type the _id to confirm:")
-            } else {
-                format!("确认删除 _id={id} 的文档?输入 _id 以确认:")
-            };
+            let del_msg = ui_kit::tf!("Confirm deleting document _id={id}? Type the _id to confirm:", "确认删除 _id={id} 的文档?输入 _id 以确认:");
             app.confirm = Some(crate::app::ConfirmState {
                 title: ui_kit::t!("Delete Mongo Document", "删除 Mongo 文档").into(),
                 message: del_msg,
@@ -5461,15 +5386,9 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
             stmts.extend(out.alters.iter().cloned());
             let warnings = out.warnings.clone();
             let info = if d.is_create() {
-                if ui_kit::i18n::is_english() {
-                    format!("Table {} created", d.table_name)
-                } else {
-                    format!("表 {} 创建成功", d.table_name)
-                }
-            } else if ui_kit::i18n::is_english() {
-                format!("Executed {} ALTER statements", stmts.len())
+                ui_kit::tf!("Table {} created", "表 {} 创建成功", d.table_name)
             } else {
-                format!("已执行 {} 条 ALTER 语句", stmts.len())
+                ui_kit::tf!("Executed {} ALTER statements", "已执行 {} 条 ALTER 语句", stmts.len())
             };
             if stmts.is_empty() {
                 let tid = tab_id.clone();
@@ -5709,11 +5628,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
             let json = export_rows_json(&r.columns, &r.rows);
             match std::fs::write(&path, json) {
                 Ok(_) => {
-                    let msg = if ui_kit::i18n::is_english() {
-                        format!("Exported to {}", path.display())
-                    } else {
-                        format!("已导出到 {}", path.display())
-                    };
+                    let msg = ui_kit::tf!("Exported to {}", "已导出到 {}", path.display());
                     app.toast_error(msg);
                 }
                 Err(e) => {
@@ -5736,11 +5651,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
             }
             match export_rows_csv(&r.columns, &r.rows) {
                 Ok(path) => {
-                    let msg = if ui_kit::i18n::is_english() {
-                        format!("Exported to {path}")
-                    } else {
-                        format!("已导出到 {path}")
-                    };
+                    let msg = ui_kit::tf!("Exported to {path}", "已导出到 {path}");
                     app.toast_error(msg);
                 }
                 Err(e) => app.toast_error(e),
@@ -5753,13 +5664,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
                 return;
             };
             let n = ris.len();
-            let del_msg = if ui_kit::i18n::is_english() {
-                format!(
-                    "Confirm deleting the selected {n} rows? DELETE will be executed directly on the database, this cannot be undone."
-                )
-            } else {
-                format!("确认删除选中的 {n} 行?将直接对数据库执行 DELETE,不可撤销。")
-            };
+            let del_msg = ui_kit::tf!("Confirm deleting the selected {n} rows? DELETE will be executed directly on the database, this cannot be undone.", "确认删除选中的 {n} 行?将直接对数据库执行 DELETE,不可撤销。");
             app.confirm = Some(crate::app::ConfirmState {
                 title: ui_kit::t!("Delete Selected Rows", "删除选中行").into(),
                 message: del_msg,
@@ -5784,17 +5689,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
             let Some(t) = app.table_tab_mut(&tab_id) else {
                 return;
             };
-            let del_msg = if ui_kit::i18n::is_english() {
-                format!(
-                    "Confirm deleting row {}? DELETE will be executed directly on the database, this cannot be undone.",
-                    ri + 1
-                )
-            } else {
-                format!(
-                    "确认删除第 {} 行?将直接对数据库执行 DELETE,不可撤销。",
-                    ri + 1
-                )
-            };
+            let del_msg = ui_kit::tf!("Confirm deleting row {}? DELETE will be executed directly on the database, this cannot be undone.", "确认删除第 {} 行?将直接对数据库执行 DELETE,不可撤销。", ri + 1);
             app.confirm = Some(crate::app::ConfirmState {
                 title: ui_kit::t!("Delete Row", "删除行").into(),
                 message: del_msg,
@@ -5864,11 +5759,7 @@ pub fn export_rows_csv(columns: &[String], rows: &[Vec<Option<String>>]) -> Resu
             .unwrap_or(0)
     ));
     std::fs::write(&path, out).map_err(|e| {
-        if ui_kit::i18n::is_english() {
-            format!("Export failed: {e}")
-        } else {
-            format!("导出失败: {e}")
-        }
+        ui_kit::tf!("Export failed: {e}", "导出失败: {e}")
     })?;
     Ok(path.display().to_string())
 }
@@ -6117,7 +6008,7 @@ fn conn_form_basic(ui: &mut egui::Ui, m: &mut ConnModal) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             theme::field_hint(ui, "conn-host", &mut m.host, w - 110.0, false, "127.0.0.1");
-            theme::field_hint(ui, "conn-port", &mut m.port, 102.0, false, "端口");
+            theme::field_hint(ui, "conn-port", &mut m.port, 102.0, false, ui_kit::t!("Port", "端口"));
         });
     });
     if m.db_type == shujing_core::DbType::Redis {
@@ -6278,7 +6169,8 @@ fn conn_form_advanced(ui: &mut egui::Ui, m: &mut ConnModal) {
                 if resp.clicked() {
                     m.color_idx = Some(i as u8);
                 }
-                resp.on_hover_text(*name);
+                // 第一项"无"是文案,其余是颜色名(语言无关)
+                resp.on_hover_text(if i == 0 { ui_kit::t!("None", "无") } else { *name });
             }
         });
     });
@@ -6848,11 +6740,7 @@ impl eframe::App for ShujingApp {
                     }
                     Err(e) => {
                         self.conn_modal = Some(modal);
-                        let msg = if ui_kit::i18n::is_english() {
-                            format!("Save failed: {e}")
-                        } else {
-                            format!("保存失败: {e}")
-                        };
+                        let msg = ui_kit::tf!("Save failed: {e}", "保存失败: {e}");
                         self.toast_error(msg);
                     }
                 },
@@ -6864,11 +6752,7 @@ impl eframe::App for ShujingApp {
                     net::spawn(async move {
                         let r = Service::test_connection(info).await;
                         let payload = r.map(|ok| {
-                            if ui_kit::i18n::is_english() {
-                                format!("Connection successful: {}", ok.version)
-                            } else {
-                                format!("连接成功: {}", ok.version)
-                            }
+                            ui_kit::tf!("Connection successful: {}", "连接成功: {}", ok.version)
                         });
                         let _ = tx.send(BgEvent::TestDone { result: payload });
                     });
@@ -6901,11 +6785,10 @@ impl eframe::App for ShujingApp {
                 .show(ctx, |ui| {
                     ui.set_width(380.0);
                     theme::modal_title(ui, ui_kit::t!("Unsaved Changes", "未保存的修改"));
-                    let body = if ui_kit::i18n::is_english() {
-                        format!("There are unsaved cell changes, {desc} will discard them.")
-                    } else {
-                        format!("有未保存的单元格修改,继续{desc}将丢弃它们。")
-                    };
+                    let body = ui_kit::tf!(
+                        "There are unsaved cell changes, {desc} will discard them.",
+                        "有未保存的单元格修改,继续{desc}将丢弃它们。"
+                    );
                     ui.label(RichText::new(body).size(theme::fs_px(12.5)).color(p.text2));
                     theme::modal_footer(ui, |ui| {
                         if theme::button(

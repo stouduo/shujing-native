@@ -802,8 +802,9 @@ pub struct AiAssistState {
     pub mode: u8,
     pub input: String,
     pub running: bool,
-    /// (标题, 内容)历史,最新在后
-    pub history: Vec<(String, String)>,
+    /// (模式, 内容)历史,最新在后。存 mode 不存标题:标题随界面语言变,
+    /// 以前拿中文标题"生成 SQL"当判断键,英文模式下 SQL 块认不出来
+    pub history: Vec<(u8, String)>,
     pub error: Option<String>,
 }
 

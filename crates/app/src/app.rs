@@ -1302,8 +1302,8 @@ impl ShujingApp {
             return;
         };
         let database = c.database.clone();
-        let default_name = format!(
-            "数据字典-{}.md",
+        let default_name = ui_kit::tf!(
+            "data-dictionary-{}.md", "数据字典-{}.md",
             database.as_deref().unwrap_or(&c.name)
         );
         let Some(path) = rfd::FileDialog::new()
@@ -1416,12 +1416,7 @@ impl ShujingApp {
                 Ok((json, truncated)) => {
                     let mut note = String::new();
                     if truncated {
-                        note = if ui_kit::i18n::is_english() {
-                            " (truncated at 50000)"
-                        } else {
-                            " (已达 5 万条上限截断)"
-                        }
-                        .to_string();
+                        note = ui_kit::t!(" (truncated at 50000)", " (已达 5 万条上限截断)").to_string();
                     }
                     tokio::fs::write(&path, json)
                         .await
@@ -1433,11 +1428,7 @@ impl ShujingApp {
                             )
                         })
                         .unwrap_or_else(|e| {
-                            if ui_kit::i18n::is_english() {
-                                format!("Write failed: {e}")
-                            } else {
-                                format!("写入失败: {e}")
-                            }
+                            ui_kit::tf!("Write failed: {e}", "写入失败: {e}")
                         })
                 }
                 Err(e) => e,
@@ -1672,7 +1663,7 @@ impl ShujingApp {
             Ok(n) if (1..=300).contains(&n) => std::time::Duration::from_secs(n),
             _ => {
                 tb.http.running = false;
-                tb.http.result = Some(Err("超时应是 1..300 的整数秒".into()));
+                tb.http.result = Some(Err(ui_kit::t!("Timeout must be an integer from 1 to 300 seconds", "超时应是 1..300 的整数秒").into()));
                 return;
             }
         };
@@ -1781,7 +1772,7 @@ impl ShujingApp {
     pub fn toolbox_img_pick_file(&mut self, tab_id: &str) {
         let Some(path) = rfd::FileDialog::new()
             .add_filter(
-                "图片",
+                ui_kit::t!("Images", "图片"),
                 &["png", "jpg", "jpeg", "bmp", "gif", "webp", "tga"],
             )
             .pick_file()
@@ -1856,7 +1847,7 @@ impl ShujingApp {
             let out = tb.img.result.as_ref().unwrap();
             (out.width, out.height)
         };
-        let default_name = format!("图片-{}-{}x{}.{}", fmt.name(), w, h, fmt.ext());
+        let default_name = ui_kit::tf!("image-{}-{}x{}.{}", "图片-{}-{}x{}.{}", fmt.name(), w, h, fmt.ext());
         let Some(path) = rfd::FileDialog::new()
             .set_file_name(&default_name)
             .add_filter(fmt.name(), &[fmt.ext()])
@@ -1904,11 +1895,11 @@ impl ShujingApp {
             (tb.qr.export_scale(), tb.qr.export_quiet())
         };
         let ext = if fmt == 0 { "png" } else { "svg" };
-        let default_name = format!("二维码-v{}-ecc{}.{}", m.version, m.ecc.name(), ext);
+        let default_name = ui_kit::tf!("qr-v{}-ecc{}.{}", "二维码-v{}-ecc{}.{}", m.version, m.ecc.name(), ext);
         let Some(path) = rfd::FileDialog::new()
             .set_file_name(&default_name)
             .add_filter(
-                if fmt == 0 { "PNG 图片" } else { "SVG 矢量图" },
+                if fmt == 0 { ui_kit::t!("PNG image", "PNG 图片") } else { ui_kit::t!("SVG vector", "SVG 矢量图") },
                 &[ext],
             )
             .save_file()
@@ -3669,17 +3660,7 @@ impl ShujingApp {
                     .map_err(|e| e.to_string())?;
                 let enc = shujing_core::config_crypto::encrypt(&conns, &pass)?;
                 std::fs::write(&path, enc).map_err(|e| format!("{}: {e}", ui_kit::t!("Write failed", "写入失败")))?;
-                Ok(if ui_kit::i18n::is_english() {
-                    format!(
-                        "Exported {} connections (passwords included; the passphrase is the key)",
-                        self.service.list_saved_connections().len()
-                    )
-                } else {
-                    format!(
-                        "已导出 {} 条连接(含密码,口令即钥匙)",
-                        self.service.list_saved_connections().len()
-                    )
-                })
+                Ok(ui_kit::tf!("Exported {} connections (passwords included; the passphrase is the key)", "已导出 {} 条连接(含密码,口令即钥匙)", self.service.list_saved_connections().len()))
             };
             do_export()
         } else {
@@ -3708,11 +3689,7 @@ impl ShujingApp {
                 Ok(n)
             };
             match do_import() {
-                Ok(n) => Ok(if ui_kit::i18n::is_english() {
-                    format!("Imported {n} connections (passwords are included in the backup)")
-                } else {
-                    format!("已导入 {n} 条连接(密码含在备份里)")
-                }),
+                Ok(n) => Ok(ui_kit::tf!("Imported {n} connections (passwords are included in the backup)", "已导入 {n} 条连接(密码含在备份里)")),
                 Err(e) => Err(e),
             }
         };
@@ -4137,7 +4114,7 @@ impl ShujingApp {
                 mgr.transform(idx, &input)
             })
             .await
-            .unwrap_or_else(|e| Err(format!("插件线程失败: {e}")));
+            .unwrap_or_else(|e| Err(ui_kit::tf!("Plugin thread failed: {e}", "插件线程失败: {e}")));
             let _ = tx.send(BgEvent::PluginDone { result });
         });
     }
@@ -4695,21 +4672,9 @@ impl ShujingApp {
         // 侧栏连接列表重载
         self.conns = self.service.list_saved_connections();
         if added > 0 {
-            self.toast_error(if ui_kit::i18n::is_english() {
-                format!(
-                    "Imported {added} connections (passwords cannot be migrated, please re-enter); skipped {skipped} duplicates"
-                )
-            } else {
-                format!(
-                    "已导入 {added} 条连接(密码无法迁移,请重新输入);跳过 {skipped} 条重复"
-                )
-            });
+            self.toast_error(ui_kit::tf!("Imported {added} connections (passwords cannot be migrated, please re-enter); skipped {skipped} duplicates", "已导入 {added} 条连接(密码无法迁移,请重新输入);跳过 {skipped} 条重复"));
         } else {
-            self.toast_error(if ui_kit::i18n::is_english() {
-                format!("No new connections ({skipped} duplicates skipped)")
-            } else {
-                format!("没有新增连接(跳过 {skipped} 条重复)")
-            });
+            self.toast_error(ui_kit::tf!("No new connections ({skipped} duplicates skipped)", "没有新增连接(跳过 {skipped} 条重复)"));
         }
         let _ = skipped; // 上文已用
     }
@@ -4740,11 +4705,7 @@ impl ShujingApp {
                 .map(|rs| rs.iter().map(|r| r.affected).sum::<u64>());
             let msg = match &result {
                 Ok(n) => {
-                    if ui_kit::i18n::is_english() {
-                        format!("Imported {fname} · {n} rows affected")
-                    } else {
-                        format!("已导入 {fname} · 影响 {n} 行")
-                    }
+                    ui_kit::tf!("Imported {fname} · {n} rows affected", "已导入 {fname} · 影响 {n} 行")
                 }
                 Err(_) => format!("{} {fname}", ui_kit::t!("Imported", "已导入")),
             };
@@ -5653,20 +5614,12 @@ impl ShujingApp {
                                     q.q_editing = None;
                                 }
                             }
-                            self.toast_error(if ui_kit::i18n::is_english() {
-                                format!("Saved {n} changes")
-                            } else {
-                                format!("已保存 {n} 处修改")
-                            });
+                            self.toast_error(ui_kit::tf!("Saved {n} changes", "已保存 {n} 处修改"));
                             self.run_query(&tab_id);
                         } else if let Some(t) = self.table_tab_mut(&tab_id) {
                             t.changes.clear();
                             self.load_rows(&tab_id);
-                            self.toast_error(if ui_kit::i18n::is_english() {
-                                format!("Saved {n} changes")
-                            } else {
-                                format!("已保存 {n} 处修改")
-                            });
+                            self.toast_error(ui_kit::tf!("Saved {n} changes", "已保存 {n} 处修改"));
                         }
                     }
                     Err(e) => {
@@ -5837,11 +5790,7 @@ impl ShujingApp {
                     if is_delete {
                         let n = count.unwrap_or(0);
                         self.redis_batch_del = None;
-                        self.toast_error(if ui_kit::i18n::is_english() {
-                            format!("Batch delete completed: {n} keys total")
-                        } else {
-                            format!("批量删除完成: 共 {n} 个 key")
-                        });
+                        self.toast_error(ui_kit::tf!("Batch delete completed: {n} keys total", "批量删除完成: 共 {n} 个 key"));
                         if let Some(tid) = self.tabs.get(self.active_tab).map(|t| t.id.clone()) {
                             if self.tabs.get(self.active_tab).map(|t| matches!(&t.kind, TabKind::Redis(_))).unwrap_or(false) {
                                 self.redis_scan(&tid, true);
@@ -5855,11 +5804,7 @@ impl ShujingApp {
                 BgEvent::TransferDone { result } => {
                     match result {
                         Ok((rows, _)) => {
-                            self.toast_error(if ui_kit::i18n::is_english() {
-                                format!("Transfer completed: {rows} rows total")
-                            } else {
-                                format!("传输完成: 共 {rows} 行")
-                            });
+                            self.toast_error(ui_kit::tf!("Transfer completed: {rows} rows total", "传输完成: 共 {rows} 行"));
                         }
                         Err(e) => self.toast_error(format!("{}: {e}", ui_kit::t!("Transfer failed", "传输失败"))),
                     }
@@ -6321,12 +6266,8 @@ impl ShujingApp {
                         st.running = false;
                         match result {
                             Ok(text) => {
-                                let title = match mode {
-                                    0 => ui_kit::t!("Generate SQL", "生成 SQL").into(),
-                                    1 => ui_kit::t!("Explain", "解释").into(),
-                                    _ => ui_kit::t!("Optimization suggestions", "优化建议").into(),
-                                };
-                                st.history.push((title, text));
+                                // 只存 mode,标题渲染时按语言转(modals::ai_title)
+                                st.history.push((mode, text));
                                 st.error = None;
                                 // 生成模式:输入清空方便连续提问
                                 if mode == 0 {
@@ -6423,11 +6364,7 @@ impl ShujingApp {
                     match result {
                     Ok(n) => {
                         self.import = None;
-                        self.toast_error(if ui_kit::i18n::is_english() {
-                            format!("Imported {n} rows")
-                        } else {
-                            format!("已导入 {n} 行")
-                        });
+                        self.toast_error(ui_kit::tf!("Imported {n} rows", "已导入 {n} 行"));
                         // 刷新当前表标签(若是导入目标)——简单起见全部刷新
                         let ids: Vec<String> = self
                             .tabs
@@ -6455,11 +6392,7 @@ impl ShujingApp {
                             self.new_table = None;
                             self.toast_error(ui_kit::t!("Created successfully", "创建成功").to_string());
                         } else {
-                            self.toast_error(if ui_kit::i18n::is_english() {
-                                format!("{msg} succeeded")
-                            } else {
-                                format!("{msg}成功")
-                            });
+                            self.toast_error(ui_kit::tf!("{msg} succeeded", "{msg}成功"));
                         } // 重新载入所有在线树的表
                         let ids: Vec<String> = self.trees.keys().cloned().collect();
                         for cid in ids {
@@ -6638,13 +6571,10 @@ impl ShujingApp {
                                     rt.selected_key = None;
                                     rt.detail = None;
                                 }
-                                self.toast_error(if ui_kit::i18n::is_english() {
-                                    format!(
-                                        "{key} no longer exists (expired or deleted); removed from the list"
-                                    )
-                                } else {
-                                    format!("{key} 已不存在(已过期或被删除),已从列表移除")
-                                });
+                                self.toast_error(ui_kit::tf!(
+                                    "{key} no longer exists (expired or deleted); removed from the list",
+                                    "{key} 已不存在(已过期或被删除),已从列表移除"
+                                ));
                             } else {
                                 rt.error = Some(e);
                             }
@@ -7065,9 +6995,9 @@ fn decode_with_thumbnail(
     let info = shujing_core::img_tool::inspect(bytes)?;
     let img = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
-        .map_err(|e| format!("读取失败:{e}"))?
+        .map_err(|e| ui_kit::tf!("Read failed: {e}", "读取失败:{e}"))?
         .decode()
-        .map_err(|_| format!("不是支持的图片格式({}),或文件损坏", shujing_core::img_tool::READ_FORMATS))?
+        .map_err(|_| ui_kit::tf!("Unsupported image format ({}), or the file is corrupted", "不是支持的图片格式({}),或文件损坏", shujing_core::img_tool::READ_FORMATS))?
         .to_rgba8();
     let (w, h) = (img.width(), img.height());
     let scale = (320.0 / w.max(h) as f32).min(1.0);
