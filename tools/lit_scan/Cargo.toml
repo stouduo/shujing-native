@@ -1,0 +1,15 @@
+[package]
+name = "lit_scan"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "界面文案 i18n 迁移工具:列出含中文的字符串字面量,按人工审定的英文清单回写 t!/tf!"
+
+[dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+syn = { version = "2", default-features = false, features = ["parsing", "printing", "proc-macro"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# 独立 crate,不进主 workspace(主 workspace 的 cargo test/build 不碰它)
+[workspace]
