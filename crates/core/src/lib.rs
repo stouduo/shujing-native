@@ -271,11 +271,11 @@ mod service;
 /// 含前置逻辑(会话库/只读门/cur_db)的方法保留手写。
 macro_rules! backend_dispatch {
     ($self:expr, $id:expr, $variant:ident($st:ident) => $body:expr) => {{
-        let live = $self.state.live($id).ok_or("连接未建立或已断开")?;
+        let live = $self.state.live($id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         let mut guard = live.lock().await;
         match &mut guard.backend {
             crate::model::Backend::$variant($st) => $body,
-            _ => Err(format!("非 {} 连接", stringify!($variant)).into()),
+            _ => Err(i18n::tf!("Not a {} connection", "非 {} 连接", stringify!($variant)).into()),
         }
     }};
 }
@@ -332,13 +332,13 @@ pub fn build_save_table_stmts(
 ) -> Result<Vec<String>, String> {
     use crate::model::DbType;
     if columns.is_empty() {
-        return Err("结果集没有列".into());
+        return Err(i18n::t!("The result set has no columns", "结果集没有列").into());
     }
     if rows.is_empty() {
-        return Err("结果集没有数据行".into());
+        return Err(i18n::t!("The result set has no rows", "结果集没有数据行").into());
     }
     if !info.db_type.caps().save_result {
-        return Err("该数据库类型暂不支持结果存为新表".into());
+        return Err(i18n::t!("This database type does not support saving results as a new table yet", "该数据库类型暂不支持结果存为新表").into());
     }
     let mysql = matches!(info.db_type, DbType::MySql | DbType::ClickHouse);
     let q = |s: &str| crate::edits::quote(s, mysql);
@@ -512,7 +512,7 @@ impl Service {
 
     pub async fn list_sessions(&self, id: &str) -> Result<Vec<model::SessionInfo>, String> {
         // 控制连接路径:长查询持有 live guard 期间会话面板照样可用(面板的意义所在)
-        let entry = self.state.cancel(id).ok_or("连接未建立或已断开")?;
+        let entry = self.state.cancel(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         backend::Backend::list_sessions_standalone(&entry).await
     }
 
@@ -520,7 +520,7 @@ impl Service {
 
     pub async fn kill_session(&self, id: &str, sid: &str, query_only: bool) -> Result<(), String> {
         // 同 list_sessions:控制连接,与长查询并发可用
-        let entry = self.state.cancel(id).ok_or("连接未建立或已断开")?;
+        let entry = self.state.cancel(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         backend::Backend::kill_session_standalone(&entry, sid, query_only).await
     }
 
@@ -531,16 +531,19 @@ impl Service {
         id: &str,
         database: Option<&str>,
     ) -> Result<String, String> {
-        let live = self.state.live(id).ok_or("连接未建立或已断开")?;
+        let live = self.state.live(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         let mut guard = live.lock().await;
         let info = guard.info.clone();
         if !info.db_type.caps().schema {
-            return Err("该数据源无表结构,不支持数据字典".into());
+            return Err(i18n::t!("This data source has no schema; the data dictionary is not supported", "该数据源无表结构,不支持数据字典").into());
         }
         let tables = guard.backend.list_tables_in(&info, database).await?;
         let mut md = String::new();
-        md.push_str(&format!(
-            "# 数据字典 · {}\n\n> 生成于 {} · {} 张表\n",
+        md.push_str(&i18n::tf!(
+            "# Data dictionary · {}
+
+> Generated at {} · {} tables
+", "# 数据字典 · {}\n\n> 生成于 {} · {} 张表\n",
             database.or(info.database.as_deref()).unwrap_or("database"),
             chrono::Utc::now().format("%Y-%m-%d %H:%M"),
             tables.len()
@@ -550,8 +553,13 @@ impl Service {
                 .backend
                 .get_table_structure(&info, &t.name, database)
                 .await?;
-            md.push_str(&format!(
-                "\n## {}. {}\n\n| 字段 | 类型 | 可空 | 键 | 默认 | 注释 |\n|---|---|---|---|---|---|\n",
+            md.push_str(&i18n::tf!(
+                "
+## {}. {}
+
+| Column | Type | Nullable | Key | Default | Comment |
+|---|---|---|---|---|---|
+", "\n## {}. {}\n\n| 字段 | 类型 | 可空 | 键 | 默认 | 注释 |\n|---|---|---|---|---|---|\n",
                 i + 1,
                 t.name
             ));
@@ -567,7 +575,10 @@ impl Service {
                 ));
             }
             if !s.indexes.is_empty() {
-                md.push_str("\n**索引**:\n\n");
+                md.push_str(i18n::t!("
+**Indexes**:
+
+", "\n**索引**:\n\n"));
                 for ix in &s.indexes {
                     md.push_str(&format!("- {} ({})\n", ix.name, ix.columns));
                 }
@@ -587,11 +598,11 @@ impl Service {
         columns: &[String],
         rows: &[Vec<Option<String>>],
     ) -> Result<u64, String> {
-        let live = self.state.live(id).ok_or("连接未建立或已断开")?;
+        let live = self.state.live(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         let mut guard = live.lock().await;
         let info = guard.info.clone();
         if !guard.info.perm().can_ddl() {
-            return Err("连接权限不足:建表需要完整权限(DDL)".into());
+            return Err(i18n::t!("Insufficient permission: creating tables requires full permission (DDL)", "连接权限不足:建表需要完整权限(DDL)").into());
         }
         let stmts = build_save_table_stmts(&info, database, table, columns, rows)?;
         // 走通用执行臂(复用 run_sql 的事务/方言处理),最后一条 INSERT 影响行数累加
@@ -617,7 +628,7 @@ impl Service {
             .list_saved_connections()
             .into_iter()
             .find(|c| c.id == id)
-            .ok_or_else(|| format!("连接不存在: {id}"))?;
+            .ok_or_else(|| i18n::tf!("Connection not found: {id}", "连接不存在: {id}"))?;
         self.connect(info).await.map(|_| ())
     }
 
@@ -694,14 +705,14 @@ impl Service {
         let name = info
             .plugin
             .clone()
-            .ok_or("未指定驱动插件名")?;
+            .ok_or(i18n::t!("No driver plugin name given", "未指定驱动插件名"))?;
         let dir = self.config_dir.join("plugins");
         let drivers = crate::plugins::scan_drivers(&dir);
         let drv = drivers
             .iter()
             .find(|d| d.name.as_str() == name.as_str() || d.db_types.iter().any(|t| t.as_str() == name.as_str()))
             .ok_or_else(|| {
-                format!("驱动插件 {name} 未安装(应位于 {}/<名>/plugin.toml)", dir.display())
+                i18n::tf!("Driver plugin {name} is not installed (expected at {}/<name>/plugin.toml)", "驱动插件 {name} 未安装(应位于 {}/<名>/plugin.toml)", dir.display())
             })?;
         let params = serde_json::json!({
             "host": info.host,
@@ -811,7 +822,7 @@ impl Service {
 
     pub async fn list_databases(&self, id: &str) -> Result<Vec<String>, String> {
         self.auto_recover_ssh(id).await;
-        let live = self.state.live(id).ok_or("连接未建立或已断开")?;
+        let live = self.state.live(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         let mut guard = live.lock().await;
         let info = guard.info.clone();
         schema::list_databases(&mut guard.backend, &info).await
@@ -825,7 +836,7 @@ impl Service {
         database: Option<String>,
     ) -> Result<Vec<TableMeta>, String> {
         self.auto_recover_ssh(id).await;
-        let live = self.state.live(id).ok_or("连接未建立或已断开")?;
+        let live = self.state.live(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         let mut guard = live.lock().await;
         let info = guard.info.clone();
         guard
@@ -837,7 +848,7 @@ impl Service {
 
     pub async fn list_tables_legacy(&self, id: &str) -> Result<Vec<TableMeta>, String> {
         self.auto_recover_ssh(id).await;
-        let live = self.state.live(id).ok_or("连接未建立或已断开")?;
+        let live = self.state.live(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         let mut guard = live.lock().await;
         let info = guard.info.clone();
         guard.backend.list_tables(&info).await
@@ -851,7 +862,7 @@ impl Service {
         database: Option<String>,
     ) -> Result<TableStructure, String> {
         self.auto_recover_ssh(id).await;
-        let live = self.state.live(id).ok_or("连接未建立或已断开")?;
+        let live = self.state.live(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         let mut guard = live.lock().await;
         let info = guard.info.clone();
         guard
@@ -867,7 +878,7 @@ impl Service {
         database: Option<String>,
     ) -> Result<Vec<schema::FkMeta>, String> {
         self.auto_recover_ssh(id).await;
-        let live = self.state.live(id).ok_or("连接未建立或已断开")?;
+        let live = self.state.live(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         let mut guard = live.lock().await;
         let info = guard.info.clone();
         guard
@@ -879,7 +890,7 @@ impl Service {
 
     pub async fn count_rows(&self, id: &str, table: &str) -> Result<u64, String> {
         self.auto_recover_ssh(id).await;
-        let live = self.state.live(id).ok_or("连接未建立或已断开")?;
+        let live = self.state.live(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         let mut guard = live.lock().await;
         guard.backend.count_rows(table).await
     }
@@ -892,7 +903,7 @@ impl Service {
         kind: &str,
         name: &str,
     ) -> Result<String, String> {
-        let live = self.state.live(id).ok_or("连接未建立或已断开")?;
+        let live = self.state.live(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         let mut guard = live.lock().await;
         let info = guard.info.clone();
         schema::object_ddl(&mut guard.backend, &info, database.as_deref(), kind, name).await
@@ -906,7 +917,7 @@ impl Service {
         keyword: &str,
         max_hits: usize,
     ) -> Result<Vec<search::SearchHit>, String> {
-        let live = self.state.live(id).ok_or("连接未建立或已断开")?;
+        let live = self.state.live(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         let mut guard = live.lock().await;
         let info = guard.info.clone();
         // 无显式库时兜底连接默认库(MySQL 未展开库时裸表名会报 No database selected)
@@ -925,7 +936,7 @@ impl Service {
         keyword: &str,
         max_hits: usize,
     ) -> Result<Vec<search::SearchHit>, String> {
-        let live = self.state.live(id).ok_or("连接未建立或已断开")?;
+        let live = self.state.live(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         let mut guard = live.lock().await;
         let info = guard.info.clone();
         let dbs = match crate::schema::list_databases(&mut guard.backend, &info).await {
@@ -972,11 +983,11 @@ impl Service {
         inserts: &[Vec<(String, String)>],
     ) -> Result<ExecResult, String> {
         self.auto_recover_ssh(id).await;
-        let live = self.state.live(id).ok_or("连接未建立或已断开")?;
+        let live = self.state.live(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         let mut guard = live.lock().await;
         let info = guard.info.clone();
         if !info.perm().can_dml() {
-            return Err("连接权限不足:表格回写需要 DML 及以上权限".into());
+            return Err(i18n::t!("Insufficient permission: table write-back requires DML or above", "连接权限不足:表格回写需要 DML 及以上权限").into());
         }
         edits::apply_changes(
             &mut guard.backend,
@@ -1042,7 +1053,7 @@ impl Service {
     ) -> Result<Vec<ExecResult>, String> {
         let sql = sql.trim().to_string();
         if sql.is_empty() {
-            return Err("SQL 为空".into());
+            return Err(i18n::t!("SQL is empty", "SQL 为空").into());
         }
         {
             let live = self.state.live(id);
@@ -1050,7 +1061,7 @@ impl Service {
                 #[cfg(feature = "heavy-mw")]
                 if matches!(lc.lock().await.backend, crate::model::Backend::Mongo(_)) {
                     return Err(
-                        "MongoDB 不支持 SQL(浏览集合用数据页;过滤输入 JSON 对象)".into(),
+                        i18n::t!("MongoDB does not support SQL (browse collections in the data page; filters take a JSON object)", "MongoDB 不支持 SQL(浏览集合用数据页;过滤输入 JSON 对象)").into(),
                     );
                 }
                 #[cfg(not(feature = "heavy-mw"))]
@@ -1060,8 +1071,8 @@ impl Service {
             }
         }
         self.auto_recover_ssh(id).await;
-        let live = self.state.live(id).ok_or("连接未建立或已断开")?;
-        let cancel_state = self.state.cancel(id).ok_or("连接未建立或已断开")?;
+        let live = self.state.live(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
+        let cancel_state = self.state.cancel(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         let mut guard = live.lock().await;
         if let Some(db) = db.map(str::trim).filter(|s| !s.is_empty()) {
             guard.backend.set_session_db(Some(db));
@@ -1071,14 +1082,14 @@ impl Service {
                 // 多语句逐条校验:此前只看整体前缀,`SELECT 1; DROP TABLE t` 能绕过
                 let stmts = exec::split_statements(&sql);
                 if stmts.is_empty() || stmts.iter().any(|s| !model::is_readonly_sql(s)) {
-                    return Err("只读连接:仅允许 SELECT/SHOW/EXPLAIN/查询型 PRAGMA".into());
+                    return Err(i18n::t!("Read-only connection: only SELECT/SHOW/EXPLAIN/query-type PRAGMA are allowed", "只读连接:仅允许 SELECT/SHOW/EXPLAIN/查询型 PRAGMA").into());
                 }
             }
             model::Perm::Dml => {
                 // 仅数据操作:DDL(CREATE/DROP/ALTER/TRUNCATE…)拒绝,DML 放行
                 let stmts = exec::split_statements(&sql);
                 if stmts.is_empty() || stmts.iter().any(|s| model::sql_write_kind(s) == Some("ddl")) {
-                    return Err("仅 DML 连接:允许查询与 INSERT/UPDATE/DELETE/REPLACE,DDL 需完整权限".into());
+                    return Err(i18n::t!("DML-only connection: queries and INSERT/UPDATE/DELETE/REPLACE are allowed; DDL requires full permission", "仅 DML 连接:允许查询与 INSERT/UPDATE/DELETE/REPLACE,DDL 需完整权限").into());
                 }
             }
             model::Perm::Full => {}
@@ -1103,8 +1114,8 @@ impl Service {
                 // 仅限单语句:多语句脚本前半可能已在服务器生效,整段重放=重复写入
                 let stmts = exec::split_statements(&sql);
                 if stmts.len() > 1 {
-                    return Err(format!(
-                        "{e}(连接已断开;多语句脚本不自动重试,以免重复执行,请检查后重跑)"
+                    return Err(i18n::tf!(
+                        "{e} (the connection dropped; multi-statement scripts are not retried automatically to avoid double execution — check and rerun)", "{e}(连接已断开;多语句脚本不自动重试,以免重复执行,请检查后重跑)"
                     ));
                 }
                 let info = guard.info.clone();
@@ -1115,7 +1126,7 @@ impl Service {
                     Some(cancel_state.gen.clone()),
                 )
                     .await
-                    .map_err(|e2| format!("连接已断开,自动重连失败: {e2}(原错误: {e})"))?;
+                    .map_err(|e2| i18n::tf!("The connection dropped and automatic reconnection failed: {e2} (original error: {e})", "连接已断开,自动重连失败: {e2}(原错误: {e})"))?;
                 nb.set_session_db(session_db.as_deref());
                 let r = nb
                     .run_sql(
@@ -1125,7 +1136,7 @@ impl Service {
                 Some(cancel_state.as_ref()),
             )
                     .await
-                    .map_err(|e2| format!("{e2}(已自动重连)"))?;
+                    .map_err(|e2| i18n::tf!("{e2} (reconnected automatically)", "{e2}(已自动重连)"))?;
                 guard.backend = nb;
                 Ok(r)
             }
@@ -1135,7 +1146,7 @@ impl Service {
     /// 取消当前正在执行的查询(MySQL KILL QUERY / PG pg_cancel_backend)
 
     pub async fn cancel_query(&self, id: &str) -> Result<(), String> {
-        let entry = self.state.cancel(id).ok_or("连接未建立或已断开")?;
+        let entry = self.state.cancel(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         let db_type = entry.db_type;
         let host = entry.host.clone();
         let port = entry.port;
@@ -1146,7 +1157,7 @@ impl Service {
             model::DbType::MySql => {
                 let cid = entry.mysql_id.load(std::sync::atomic::Ordering::Relaxed);
                 if cid == 0 {
-                    return Err("没有正在运行的查询".into());
+                    return Err(i18n::t!("No query is running", "没有正在运行的查询").into());
                 }
                 // 代数戳:开控制连接的往返期间查询可能已结束、同会话新查询可能已开跑;
                 // KILL 前核对,代数变了就放弃(宁可漏杀不可误杀)
@@ -1158,22 +1169,22 @@ impl Service {
                     .pass(Some(password.as_deref().unwrap_or("")));
                 let mut conn = mysql_async::Conn::new(opts)
                     .await
-                    .map_err(|e| format!("取消失败(控制连接): {e}"))?;
+                    .map_err(|e| i18n::tf!("Failed to cancel (control connection): {e}", "取消失败(控制连接): {e}"))?;
                 if entry.gen.load(std::sync::atomic::Ordering::Relaxed) != gen_seen {
-                    return Err("查询已结束,取消已跳过(避免误伤新查询)".into());
+                    return Err(i18n::t!("The query already finished; cancel was skipped (to avoid killing a new query)", "查询已结束,取消已跳过(避免误伤新查询)").into());
                 }
                 mysql_async::prelude::Queryable::query_drop(
                     &mut conn,
                     format!("KILL QUERY {cid}"),
                 )
                 .await
-                .map_err(|e| format!("取消失败: {e}"))?;
+                .map_err(|e| i18n::tf!("Failed to cancel: {e}", "取消失败: {e}"))?;
                 Ok(())
             }
             model::DbType::Postgres => {
                 let pid = entry.pg_pid.load(std::sync::atomic::Ordering::Relaxed);
                 if pid == 0 {
-                    return Err("没有正在运行的查询".into());
+                    return Err(i18n::t!("No query is running", "没有正在运行的查询").into());
                 }
                 let gen_seen = entry.gen.load(std::sync::atomic::Ordering::Relaxed);
                 let cfg = format!(
@@ -1186,20 +1197,20 @@ impl Service {
                 );
                 let (client, connection) = tokio_postgres::connect(&cfg, tokio_postgres::NoTls)
                     .await
-                    .map_err(|e| format!("取消失败(控制连接): {e}"))?;
+                    .map_err(|e| i18n::tf!("Failed to cancel (control connection): {e}", "取消失败(控制连接): {e}"))?;
                 tokio::spawn(async move {
                     let _ = connection.await;
                 });
                 if entry.gen.load(std::sync::atomic::Ordering::Relaxed) != gen_seen {
-                    return Err("查询已结束,取消已跳过(避免误伤新查询)".into());
+                    return Err(i18n::t!("The query already finished; cancel was skipped (to avoid killing a new query)", "查询已结束,取消已跳过(避免误伤新查询)").into());
                 }
                 client
                     .simple_query(&format!("SELECT pg_cancel_backend({pid})"))
                     .await
-                    .map_err(|e| format!("取消失败: {e}"))?;
+                    .map_err(|e| i18n::tf!("Failed to cancel: {e}", "取消失败: {e}"))?;
                 Ok(())
             }
-            _ => Err("该数据库类型不支持取消".into()),
+            _ => Err(i18n::t!("This database type does not support cancellation", "该数据库类型不支持取消").into()),
         }
     }
 
@@ -1238,7 +1249,8 @@ impl Service {
         };
 
         let mut out = String::new();
-        out.push_str(&format!("-- 数镜 dump: table {qt}\n"));
+        out.push_str(&i18n::tf!("-- Shujing dump: table {qt}
+", "-- 数镜 dump: table {qt}\n"));
         // 建表语句:SQLite/MySQL 用原生 DDL,PG 简化合成
         match backend
             .get_table_structure(info, table, database)
@@ -1264,8 +1276,12 @@ impl Service {
                     })
                     .collect::<Vec<_>>()
                     .join(",\n");
-                out.push_str(&format!(
-                    "CREATE TABLE {qt} (\n{cols}\n); -- 由 数镜 按列定义简化生成\n\n"
+                out.push_str(&i18n::tf!(
+                    "CREATE TABLE {qt} (
+{cols}
+); -- simplified from column definitions by Shujing
+
+", "CREATE TABLE {qt} (\n{cols}\n); -- 由 数镜 按列定义简化生成\n\n"
                 ));
             }
             _ => {}
@@ -1298,7 +1314,8 @@ impl Service {
                 break;
             }
             if exported > 1_000_000 {
-                out.push_str("-- 超过 100 万行,导出中止\n");
+                out.push_str(i18n::t!("-- Over 1,000,000 rows; export aborted
+", "-- 超过 100 万行,导出中止\n"));
                 break;
             }
         }
@@ -1307,7 +1324,8 @@ impl Service {
             out = trimmed.to_string();
             out.push_str(";\n");
         } else if with_data {
-            out.push_str("-- (空表)\n");
+            out.push_str(i18n::t!("-- (empty table)
+", "-- (空表)\n"));
         }
         Ok((out, exported))
     }
@@ -1321,7 +1339,7 @@ impl Service {
         table: &str,
         with_data: bool,
     ) -> Result<(String, u64), String> {
-        let live = self.state.live(id).ok_or("连接未建立或已断开")?;
+        let live = self.state.live(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         let mut guard = live.lock().await;
         let info = guard.info.clone();
         self.build_table_dump(&mut guard.backend, &info, database.as_deref(), table, with_data)
@@ -1336,7 +1354,7 @@ impl Service {
         database: Option<String>,
         with_data: bool,
     ) -> Result<(String, u64), String> {
-        let live = self.state.live(id).ok_or("连接未建立或已断开")?;
+        let live = self.state.live(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         let mut guard = live.lock().await;
         let info = guard.info.clone();
         let tables = match database.as_deref().filter(|d| !d.trim().is_empty()) {
@@ -1344,8 +1362,11 @@ impl Service {
             None => guard.backend.list_tables(&info).await?,
         };
         let mut out = String::new();
-        out.push_str(&format!(
-            "-- 数镜 database dump\n-- tables: {}\n\n",
+        out.push_str(&i18n::tf!(
+            "-- Shujing database dump
+-- tables: {}
+
+", "-- 数镜 database dump\n-- tables: {}\n\n",
             tables.iter().filter(|t| t.kind == "table").count()
         ));
         let mut exported: u64 = 0;

@@ -40,7 +40,7 @@ pub fn static_check(sql_raw: &str) -> Vec<Finding> {
         out.push(finding(
             Level::Info,
             "SELECT *",
-            "查询所有列会传输多余数据、无法利用覆盖索引;建议按需列出列名",
+            i18n::t!("Selecting all columns transfers extra data and cannot use covering indexes; list only the columns you need", "查询所有列会传输多余数据、无法利用覆盖索引;建议按需列出列名"),
         ));
     }
     if lower.starts_with("select")
@@ -51,29 +51,29 @@ pub fn static_check(sql_raw: &str) -> Vec<Finding> {
     {
         out.push(finding(
             Level::Danger,
-            "JOIN 缺少 ON 条件",
-            "将产生笛卡尔积,行数可能爆炸;请补充 JOIN … ON … 条件",
+            i18n::t!("JOIN without an ON condition", "JOIN 缺少 ON 条件"),
+            i18n::t!("This produces a Cartesian product and row counts can explode; add a JOIN … ON … condition", "将产生笛卡尔积,行数可能爆炸;请补充 JOIN … ON … 条件"),
         ));
     }
     if lower.starts_with("update") && !contains_word(&lower, "where") {
         out.push(finding(
             Level::Danger,
-            "UPDATE 无 WHERE",
-            "将更新整张表的所有行,请确认是否为有意操作",
+            i18n::t!("UPDATE without WHERE", "UPDATE 无 WHERE"),
+            i18n::t!("This updates every row in the table; confirm this is intentional", "将更新整张表的所有行,请确认是否为有意操作"),
         ));
     }
     if lower.starts_with("delete") && !contains_word(&lower, "where") {
         out.push(finding(
             Level::Danger,
-            "DELETE 无 WHERE",
-            "将删除整张表数据,建议先 SELECT 确认范围或加 LIMIT 分批",
+            i18n::t!("DELETE without WHERE", "DELETE 无 WHERE"),
+            i18n::t!("This deletes the whole table; verify the range with SELECT first or batch with LIMIT", "将删除整张表数据,建议先 SELECT 确认范围或加 LIMIT 分批"),
         ));
     }
     if lower.contains("like '%") {
         out.push(finding(
             Level::Warn,
-            "LIKE 前导通配符",
-            "'%xxx' 形式无法使用 B-tree 索引,将全表扫描;若必须前缀模糊,考虑全文索引或倒排表",
+            i18n::t!("Leading wildcard in LIKE", "LIKE 前导通配符"),
+            i18n::t!("'%' patterns cannot use a B-tree index and scan the whole table; if prefix matching is required, consider full-text indexes or an inverted table", "'%xxx' 形式无法使用 B-tree 索引,将全表扫描;若必须前缀模糊,考虑全文索引或倒排表"),
         ));
     }
     let where_part = where_clause(&lower);
@@ -83,22 +83,22 @@ pub fn static_check(sql_raw: &str) -> Vec<Finding> {
     {
         out.push(finding(
             Level::Warn,
-            "WHERE 中对列使用函数",
-            "列上的函数运算会让索引失效(除非有对应表达式索引);建议把计算移到常量侧或改写条件",
+            i18n::t!("Function applied to a column in WHERE", "WHERE 中对列使用函数"),
+            i18n::t!("Functions on a column defeat the index (unless a matching expression index exists); move the computation to the constant side or rewrite the condition", "列上的函数运算会让索引失效(除非有对应表达式索引);建议把计算移到常量侧或改写条件"),
         ));
     }
     if contains_word(&lower, "union") && !contains_word(&lower, "union all") {
         out.push(finding(
             Level::Info,
-            "UNION 去重",
-            "UNION 会做去重排序,若无需去重用 UNION ALL 更快",
+            i18n::t!("UNION deduplication", "UNION 去重"),
+            i18n::t!("UNION dedupes and sorts; use UNION ALL when dedup is not needed", "UNION 会做去重排序,若无需去重用 UNION ALL 更快"),
         ));
     }
     if contains_word(&lower, "not in") {
         out.push(finding(
             Level::Info,
             "NOT IN",
-            "NOT IN 遇 NULL 语义坑且通常无法走索引;考虑改写为 NOT EXISTS 或 LEFT JOIN … IS NULL",
+            i18n::t!("NOT IN has NULL pitfalls and usually cannot use an index; consider NOT EXISTS or LEFT JOIN … IS NULL instead", "NOT IN 遇 NULL 语义坑且通常无法走索引;考虑改写为 NOT EXISTS 或 LEFT JOIN … IS NULL"),
         ));
     }
     let _ = head;
@@ -200,7 +200,7 @@ fn strip_literals(s: &str) -> String {
 pub fn plan_check(db_type: DbType, r: &ExecResult) -> Vec<Finding> {
     let mut out = Vec::new();
     if r.columns.is_empty() {
-        out.push(finding(Level::Info, "无执行计划", "该语句不返回执行计划"));
+        out.push(finding(Level::Info, i18n::t!("No execution plan", "无执行计划"), i18n::t!("This statement returns no execution plan", "该语句不返回执行计划")));
         return out;
     }
     match db_type {
@@ -208,7 +208,7 @@ pub fn plan_check(db_type: DbType, r: &ExecResult) -> Vec<Finding> {
         DbType::Sqlite => check_sqlite(r, &mut out),
         // DuckDB 的 EXPLAIN 输出是自绘文本图,不适合逐字段分析,先如实提示
         DbType::DuckDB => {
-            out.push(finding(Level::Info, "暂不支持", "DuckDB 执行计划暂不提供逐字段建议"));
+            out.push(finding(Level::Info, i18n::t!("Not supported yet", "暂不支持"), i18n::t!("DuckDB plans do not provide per-field advice yet", "DuckDB 执行计划暂不提供逐字段建议")));
         }
         DbType::Postgres => check_pg(r, &mut out),
         DbType::Redis
@@ -256,7 +256,7 @@ fn check_mysql(r: &ExecResult, out: &mut Vec<Finding>) {
     let tbl = col_idx(r, &["table"]);
     for row in &r.rows {
         let scope = if tbl >= 0 {
-            format!("(表 {})", cell(row, tbl))
+            i18n::tf!("(table {})", "(表 {})", cell(row, tbl))
         } else {
             String::new()
         };
@@ -272,44 +272,44 @@ fn check_mysql(r: &ExecResult, out: &mut Vec<Finding>) {
                 // 小表/码表:建索引无收益,降到 Info 避免狼来了
                 out.push(finding(
                     Level::Info,
-                    &format!("全表扫描 {scope}"),
-                    &format!("type=ALL,预估扫描 {rows} 行;表很小,全扫通常即最优"),
+                    &i18n::tf!("Full table scan {scope}", "全表扫描 {scope}"),
+                    &i18n::tf!("type=ALL, estimated {rows} rows; the table is small, a full scan is usually optimal", "type=ALL,预估扫描 {rows} 行;表很小,全扫通常即最优"),
                 ));
             } else if extra_l.contains("using where") {
                 out.push(finding(
                     Level::Danger,
-                    &format!("全表扫描 {scope}"),
-                    &format!("type=ALL,预估扫描 {rows} 行;WHERE/JOIN 列建议建立索引"),
+                    &i18n::tf!("Full table scan {scope}", "全表扫描 {scope}"),
+                    &i18n::tf!("type=ALL, estimated {rows} rows; index the WHERE/JOIN columns", "type=ALL,预估扫描 {rows} 行;WHERE/JOIN 列建议建立索引"),
                 ));
             } else {
                 // 无过滤谓词的全表浏览,建索引无从谈起
                 out.push(finding(
                     Level::Info,
-                    &format!("全表扫描 {scope}"),
-                    &format!("type=ALL,预估扫描 {rows} 行;无过滤条件,属于全表浏览"),
+                    &i18n::tf!("Full table scan {scope}", "全表扫描 {scope}"),
+                    &i18n::tf!("type=ALL, estimated {rows} rows; no filter, a full browse of the table", "type=ALL,预估扫描 {rows} 行;无过滤条件,属于全表浏览"),
                 ));
             }
         } else if ty == "index" && !extra_l.contains("using index") {
             // Extra=Using index 是覆盖索引扫描(优化器有意不回表),不是问题
             out.push(finding(
                 Level::Warn,
-                &format!("全索引扫描 {scope}"),
-                "type=index(扫描整个索引),通常比走索引定位慢;检查条件列是否为索引最左前缀",
+                &i18n::tf!("Full index scan {scope}", "全索引扫描 {scope}"),
+                i18n::t!("type=index (scans the whole index), usually slower than index lookups; check whether the condition columns form the leftmost prefix of the index", "type=index(扫描整个索引),通常比走索引定位慢;检查条件列是否为索引最左前缀"),
             ));
         }
         if key.is_empty() && ty != "const" && ty != "system" && ty != "ALL" {
             // ALL 已由上面报告,这里重复只会稀释注意力
             out.push(finding(
                 Level::Warn,
-                &format!("未使用索引 {scope}"),
-                "key=NULL,该访问路径没有命中索引",
+                &i18n::tf!("Index not used {scope}", "未使用索引 {scope}"),
+                i18n::t!("key=NULL, this access path missed the index", "key=NULL,该访问路径没有命中索引"),
             ));
         }
         if extra.to_lowercase().contains("using filesort") {
             out.push(finding(
                 Level::Warn,
-                &format!("额外排序 {scope}"),
-                "Using filesort:排序未走索引;ORDER BY/GROUP BY 列考虑加索引",
+                &i18n::tf!("Extra sort {scope}", "额外排序 {scope}"),
+                i18n::t!("Using filesort: the sort misses the index; consider indexing the ORDER BY/GROUP BY columns", "Using filesort:排序未走索引;ORDER BY/GROUP BY 列考虑加索引"),
             ));
         }
         if extra_l.contains("using temporary") && !extra_l.contains("using index for group-by") {
@@ -317,15 +317,15 @@ fn check_mysql(r: &ExecResult, out: &mut Vec<Finding>) {
                 // 分组+排序都没走索引:这才是值得 Warn 的组合
                 out.push(finding(
                     Level::Warn,
-                    &format!("临时表+额外排序 {scope}"),
-                    "Using temporary + filesort:GROUP BY 列建索引可同时消除临时表与排序",
+                    &i18n::tf!("Temp table + extra sort {scope}", "临时表+额外排序 {scope}"),
+                    i18n::t!("Using temporary + filesort: indexing the GROUP BY columns removes both the temp table and the sort", "Using temporary + filesort:GROUP BY 列建索引可同时消除临时表与排序"),
                 ));
             } else {
                 // 纯 GROUP BY/DISTINCT 的临时表是聚合的正常代价
                 out.push(finding(
                     Level::Info,
-                    &format!("临时表 {scope}"),
-                    "Using temporary:常见于 DISTINCT/GROUP BY/UNION;结果集小可忽略",
+                    &i18n::tf!("Temp table {scope}", "临时表 {scope}"),
+                    i18n::t!("Using temporary: common with DISTINCT/GROUP BY/UNION; negligible for small result sets", "Using temporary:常见于 DISTINCT/GROUP BY/UNION;结果集小可忽略"),
                 ));
             }
         }
@@ -333,8 +333,8 @@ fn check_mysql(r: &ExecResult, out: &mut Vec<Finding>) {
     if out.is_empty() {
         out.push(finding(
             Level::Info,
-            "计划良好",
-            "未发现全表扫描/临时表/额外排序等信号",
+            i18n::t!("Plan is good", "计划良好"),
+            i18n::t!("No full-table-scan / temp-table / extra-sort signals found", "未发现全表扫描/临时表/额外排序等信号"),
         ));
     }
 }
@@ -361,8 +361,8 @@ fn check_sqlite(r: &ExecResult, out: &mut Vec<Finding>) {
             if !table.is_empty() {
                 out.push(finding(
                     Level::Danger,
-                    &format!("全表扫描 {table}"),
-                    &format!("SCAN {table}:过滤条件列无索引可用;建议建索引或检查条件写法"),
+                    &i18n::tf!("Full table scan {table}", "全表扫描 {table}"),
+                    &i18n::tf!("SCAN {table}: no index for the filter columns; build an index or review the conditions", "SCAN {table}:过滤条件列无索引可用;建议建索引或检查条件写法"),
                 ));
             }
         }
@@ -380,8 +380,8 @@ fn check_sqlite(r: &ExecResult, out: &mut Vec<Finding>) {
                     .collect();
                 out.push(finding(
                     Level::Info,
-                    &format!("{table} 命中索引 {idx_name}"),
-                    "SEARCH … USING INDEX,访问路径良好",
+                    &i18n::tf!("{table} uses index {idx_name}", "{table} 命中索引 {idx_name}"),
+                    i18n::t!("SEARCH … USING INDEX, a good access path", "SEARCH … USING INDEX,访问路径良好"),
                 ));
             }
         }
@@ -389,8 +389,8 @@ fn check_sqlite(r: &ExecResult, out: &mut Vec<Finding>) {
     if out.is_empty() {
         out.push(finding(
             Level::Info,
-            "未发现明显问题",
-            "执行计划中没有全表扫描信号",
+            i18n::t!("No obvious problems", "未发现明显问题"),
+            i18n::t!("No full-table-scan signal in the plan", "执行计划中没有全表扫描信号"),
         ));
     }
 }
@@ -418,8 +418,8 @@ fn check_pg(r: &ExecResult, out: &mut Vec<Finding>) {
         if !table.is_empty() {
             out.push(finding(
                 Level::Danger,
-                &format!("顺序扫描 {table}"),
-                "Seq Scan:该表走了全表扫描;过滤/连接列建议建索引(大表尤其)",
+                &i18n::tf!("Sequential scan {table}", "顺序扫描 {table}"),
+                i18n::t!("Seq Scan: the table was scanned fully; index the filter/join columns (especially for large tables)", "Seq Scan:该表走了全表扫描;过滤/连接列建议建索引(大表尤其)"),
             ));
         }
         rest = after;
@@ -434,8 +434,8 @@ fn check_pg(r: &ExecResult, out: &mut Vec<Finding>) {
         if !idx.is_empty() {
             out.push(finding(
                 Level::Info,
-                &format!("命中索引 {idx}"),
-                "Index Scan,访问路径良好",
+                &i18n::tf!("Uses index {idx}", "命中索引 {idx}"),
+                i18n::t!("Index Scan, a good access path", "Index Scan,访问路径良好"),
             ));
         }
         rest = after;
@@ -450,8 +450,8 @@ fn check_pg(r: &ExecResult, out: &mut Vec<Finding>) {
                 if actual > est * 10 && actual > 100 {
                     out.push(finding(
                         Level::Warn,
-                        "统计信息偏差大",
-                        &format!("估算 {est} 行 vs 实际 {actual} 行,偏差超 10 倍;执行 ANALYZE 更新统计信息可改善计划选择"),
+                        i18n::t!("Large statistics deviation", "统计信息偏差大"),
+                        &i18n::tf!("Estimated {est} rows vs {actual} actual — off by over 10x; running ANALYZE refreshes statistics and improves plan choices", "估算 {est} 行 vs 实际 {actual} 行,偏差超 10 倍;执行 ANALYZE 更新统计信息可改善计划选择"),
                     ));
                     break;
                 }
@@ -462,8 +462,8 @@ fn check_pg(r: &ExecResult, out: &mut Vec<Finding>) {
     if out.is_empty() {
         out.push(finding(
             Level::Info,
-            "未发现明显问题",
-            "计划中无顺序扫描信号",
+            i18n::t!("No obvious problems", "未发现明显问题"),
+            i18n::t!("No sequential-scan signal in the plan", "计划中无顺序扫描信号"),
         ));
     }
 }

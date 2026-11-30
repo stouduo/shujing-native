@@ -6563,7 +6563,7 @@ impl ShujingApp {
                         }
                         Err(e) => {
                             // key 已不存在(过期/他端删除):从列表摘掉而不是永远"加载失败"
-                            if e.contains("不存在或已过期") {
+                            if e.contains(&ui_kit::t!("does not exist or has expired", "不存在或已过期")) {
                                 rt.keys.retain(|k| k != &key);
                                 rt.key_types.remove(&key);
                                 rt.key_ttls.remove(&key);

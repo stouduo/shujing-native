@@ -57,14 +57,14 @@ pub async fn open_tunnel(
         russh::client::connect(ssh_config, (cfg.host.as_str(), cfg.port), SshClient),
     )
     .await
-    .map_err(|_| "SSH: 连接跳板机超时(10s)".to_string())?
+    .map_err(|_| i18n::t!("SSH: connecting to the jump host timed out (10 s)", "SSH: 连接跳板机超时(10s)").to_string())?
     .map_err(es)?;
 
     let user = cfg.user.as_str();
     let authed = match (&cfg.key_path, &cfg.password) {
         (Some(path), passphrase) => {
             let key = russh::keys::load_secret_key(path, passphrase.as_deref())
-                .map_err(|e| format!("SSH 私钥读取失败: {e}"))?;
+                .map_err(|e| i18n::tf!("Failed to read the SSH private key: {e}", "SSH 私钥读取失败: {e}"))?;
             let key_with_hash = russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), None);
             handle
                 .authenticate_publickey(user, key_with_hash)
@@ -72,15 +72,15 @@ pub async fn open_tunnel(
                 .map_err(es)?
         }
         (None, Some(pw)) => handle.authenticate_password(user, pw).await.map_err(es)?,
-        (None, None) => return Err("SSH: 需要密码或私钥".into()),
+        (None, None) => return Err(i18n::t!("SSH: a password or a private key is required", "SSH: 需要密码或私钥").into()),
     };
     if !authed.success() {
-        return Err("SSH: 认证失败(检查用户名/密码/私钥口令)".into());
+        return Err(i18n::t!("SSH: authentication failed (check the username/password/key passphrase)", "SSH: 认证失败(检查用户名/密码/私钥口令)").into());
     }
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
-        .map_err(|e| format!("SSH: 本地端口绑定失败: {e}"))?;
+        .map_err(|e| i18n::tf!("SSH: failed to bind the local port: {e}", "SSH: 本地端口绑定失败: {e}"))?;
     let local_port = listener
         .local_addr()
         .map_err(|e| format!("SSH: {e}"))?

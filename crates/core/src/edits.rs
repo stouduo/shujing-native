@@ -158,7 +158,7 @@ pub fn literal(v: &str, dialect: Dialect) -> String {
 
 fn where_of(pk: &[(String, String)], dialect: Dialect) -> Result<String, String> {
     if pk.is_empty() {
-        return Err("该行没有主键,无法定位更新".into());
+        return Err(i18n::t!("This row has no primary key; the update cannot be located", "该行没有主键,无法定位更新").into());
     }
     Ok(pk
         .iter()
@@ -228,7 +228,7 @@ pub fn build_change_stmts(
         stmts.push(format!("INSERT INTO {} ({}) VALUES ({})", table, cols, vals));
     }
     if stmts.is_empty() {
-        return Err("没有待保存的更改".into());
+        return Err(i18n::t!("No changes to save", "没有待保存的更改").into());
     }
     // ClickHouse:UPDATE/DELETE 是 mutation,必须走 ALTER TABLE 语法
     if info.db_type == crate::model::DbType::ClickHouse {
@@ -334,7 +334,7 @@ pub async fn apply_changes(
                 .map_err(crate::backend::pg_err)?;
             affected
         }
-        Backend::Redis(_) => return Err("Redis 请使用专门的命令通道".into()),
+        Backend::Redis(_) => return Err(i18n::t!("Redis uses its dedicated command channel instead", "Redis 请使用专门的命令通道").into()),
         Backend::Plugin(s) => {
             // 契约 v1.1:execute_batch —— 语句打包一次提交,原子性由 agent 实现
             // (文档要求 agent 内部事务;MySQL 反引号不适用,语句走 ANSI 双引号)
@@ -365,7 +365,7 @@ pub async fn apply_changes(
             });
         }
         #[cfg(feature = "heavy-mw")]
-        Backend::Mongo(_) => return Err("MongoDB 不支持 SQL 回写".into()),
+        Backend::Mongo(_) => return Err(i18n::t!("MongoDB does not support SQL write-back", "MongoDB 不支持 SQL 回写").into()),
         Backend::Mssql(st) => {
             // 与 PG 同构:BEGIN/逐条/COMMIT,全程同一条连接
             let mut client = Backend::mssql_client(st).await?;
@@ -396,12 +396,12 @@ pub async fn apply_changes(
         Backend::Redis(_)
         | Backend::Rabbit(_)
         | Backend::Kv(_) => {
-            let _e: String = "该数据源无 SQL 回写".into();
+            let _e: String = i18n::t!("This data source has no SQL write-back", "该数据源无 SQL 回写").into();
             0u64
         }
         #[cfg(feature = "heavy-mw")]
         Backend::Kafka(_) | Backend::Mqtt(_) => {
-            let _e: String = "该数据源无 SQL 回写".into();
+            let _e: String = i18n::t!("This data source has no SQL write-back", "该数据源无 SQL 回写").into();
             0u64
         }
     };

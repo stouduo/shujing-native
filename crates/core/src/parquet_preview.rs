@@ -21,9 +21,9 @@ pub struct ParquetPreview {
 pub fn preview(path: &std::path::Path, max_rows: usize) -> Result<ParquetPreview, String> {
     let file_size = std::fs::metadata(path)
         .map(|m| m.len())
-        .map_err(|e| format!("读取文件信息失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Failed to read file metadata: {e}", "读取文件信息失败: {e}"))?;
     let reader = SerializedFileReader::try_from(path)
-        .map_err(|e| format!("打开 Parquet 失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Failed to open the Parquet file: {e}", "打开 Parquet 失败: {e}"))?;
     let meta = reader.metadata();
     let total_rows = meta.file_metadata().num_rows();
     let row_groups = meta.num_row_groups();
@@ -41,7 +41,7 @@ pub fn preview(path: &std::path::Path, max_rows: usize) -> Result<ParquetPreview
     let mut first_row_cols: Option<Vec<String>> = None;
     for row in reader
         .get_row_iter(None)
-        .map_err(|e| format!("读取行失败: {e}"))?
+        .map_err(|e| i18n::tf!("Failed to read rows: {e}", "读取行失败: {e}"))?
     {
         if rows.len() >= max_rows {
             break;
@@ -263,31 +263,31 @@ pub fn export_parquet(
         }
         let f = b
             .build()
-            .map_err(|e| format!("Parquet schema 构建失败: {e}"))?;
+            .map_err(|e| i18n::tf!("Failed to build the Parquet schema: {e}", "Parquet schema 构建失败: {e}"))?;
         fields.push(std::sync::Arc::new(f));
     }
     let schema = SchemaType::group_type_builder("schema")
         .with_fields(fields)
         .build()
-        .map_err(|e| format!("Parquet schema 构建失败: {e}"))?;
-    let file = std::fs::File::create(path).map_err(|e| format!("Parquet 创建失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Failed to build the Parquet schema: {e}", "Parquet schema 构建失败: {e}"))?;
+    let file = std::fs::File::create(path).map_err(|e| i18n::tf!("Failed to create the Parquet file: {e}", "Parquet 创建失败: {e}"))?;
     let props = WriterProperties::builder().build();
     let mut writer = SerializedFileWriter::new(
         file,
         std::sync::Arc::new(schema),
         std::sync::Arc::new(props),
     )
-    .map_err(|e| format!("Parquet 写入失败: {e}"))?;
+    .map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
     let mut rg = writer
         .next_row_group()
-        .map_err(|e| format!("Parquet 写入失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
 
     let n = rows.len();
     for (ci, col_name) in columns.iter().enumerate() {
         let mut col = rg
             .next_column()
-            .map_err(|e| format!("Parquet 写入失败: {e}"))?
-            .ok_or_else(|| format!("Parquet 列缺失: {col_name}"))?;
+            .map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?
+            .ok_or_else(|| i18n::tf!("Parquet column missing: {col_name}", "Parquet 列缺失: {col_name}"))?;
         let def: Vec<i16> = rows.iter().map(|r| if r.get(ci).and_then(|c| c.as_ref()).is_some() { 1i16 } else { 0i16 }).collect();
         match kinds[ci] {
             ColKind::I32 => {
@@ -300,8 +300,8 @@ pub fn export_parquet(
                     .collect();
                 col.typed::<Int32Type>()
                     .write_batch(&vals, Some(&def), None)
-                    .map_err(|e| format!("Parquet 写入失败: {e}"))?;
-                col.close().map_err(|e| format!("Parquet 写入失败: {e}"))?;
+                    .map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
+                col.close().map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
             }
             ColKind::I64 => {
                 let vals: Vec<i64> = rows
@@ -313,8 +313,8 @@ pub fn export_parquet(
                     .collect();
                 col.typed::<Int64Type>()
                     .write_batch(&vals, Some(&def), None)
-                    .map_err(|e| format!("Parquet 写入失败: {e}"))?;
-                col.close().map_err(|e| format!("Parquet 写入失败: {e}"))?;
+                    .map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
+                col.close().map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
             }
             ColKind::F64 => {
                 let vals: Vec<f64> = rows
@@ -326,8 +326,8 @@ pub fn export_parquet(
                     .collect();
                 col.typed::<DoubleType>()
                     .write_batch(&vals, Some(&def), None)
-                    .map_err(|e| format!("Parquet 写入失败: {e}"))?;
-                col.close().map_err(|e| format!("Parquet 写入失败: {e}"))?;
+                    .map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
+                col.close().map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
             }
             ColKind::Str => {
                 let vals: Vec<ByteArray> = rows
@@ -339,15 +339,15 @@ pub fn export_parquet(
                     .collect();
                 col.typed::<ByteArrayType>()
                     .write_batch(&vals, Some(&def), None)
-                    .map_err(|e| format!("Parquet 写入失败: {e}"))?;
-                col.close().map_err(|e| format!("Parquet 写入失败: {e}"))?;
+                    .map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
+                col.close().map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
             }
         }
     }
     let _ = rg.close();
     writer
         .close()
-        .map_err(|e| format!("Parquet 写入失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
     Ok(n as u64)
 }
 
@@ -474,7 +474,7 @@ mod tests {
 /// CSV/JSON 文件预览(与 Parquet 同结构;row_groups=0)
 pub fn preview_csv(path: &std::path::Path, max_rows: usize) -> Result<ParquetPreview, String> {
     let (headers, all) = crate::composite::parse_csv(
-        path.to_str().ok_or("路径含非 UTF-8 字符")?,
+        path.to_str().ok_or(i18n::t!("The path contains non-UTF-8 characters", "路径含非 UTF-8 字符"))?,
     )?;
     let total = all.len() as i64;
     let rows: Vec<Vec<Option<String>>> = all
@@ -498,10 +498,10 @@ pub fn preview_csv(path: &std::path::Path, max_rows: usize) -> Result<ParquetPre
 
 /// JSON 文件预览:对象数组展平(顶层键并集)/对象转键值两列/标量数组单列
 pub fn preview_json(path: &std::path::Path, max_rows: usize) -> Result<ParquetPreview, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("读取失败: {e}"))?;
+    let text = std::fs::read_to_string(path).map_err(|e| i18n::tf!("Read failed: {e}", "读取失败: {e}"))?;
     let file_size = text.len() as u64;
     let v: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("JSON 解析失败: {e}"))?;
+        serde_json::from_str(&text).map_err(|e| i18n::tf!("JSON parsing failed: {e}", "JSON 解析失败: {e}"))?;
     fn cell(v: &serde_json::Value) -> Option<String> {
         match v {
             serde_json::Value::Null => None,
@@ -548,7 +548,7 @@ pub fn preview_json(path: &std::path::Path, max_rows: usize) -> Result<ParquetPr
                 .map(|(k, v)| vec![Some(k), cell(&v)])
                 .collect(),
         ),
-        _ => return Err("JSON 顶层应是数组或对象".into()),
+        _ => return Err(i18n::t!("The JSON top level must be an array or an object", "JSON 顶层应是数组或对象").into()),
     };
     let total = rows.len() as i64;
     let rows: Vec<Vec<Option<String>>> = rows.into_iter().take(max_rows).collect();
@@ -575,6 +575,6 @@ pub fn preview_data_file(path: &std::path::Path, max_rows: usize) -> Result<Parq
         Some("parquet") => preview(path, max_rows),
         Some("csv") | Some("tsv") => preview_csv(path, max_rows),
         Some("json") | Some("ndjson") => preview_json(path, max_rows),
-        other => Err(format!("不支持的文件类型: {:?}(支持 parquet/csv/tsv/json)", other)),
+        other => Err(i18n::tf!("Unsupported file type: {:?} (parquet/csv/tsv/json are supported)", "不支持的文件类型: {:?}(支持 parquet/csv/tsv/json)", other)),
     }
 }

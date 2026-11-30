@@ -30,7 +30,7 @@ async fn get_json(st: &RabbitState, path: &str) -> Result<Value, String> {
     if !status.is_success() {
         return Err(format!("RabbitMQ: HTTP {} {}", status, text.trim()));
     }
-    serde_json::from_str(&text).map_err(|e| format!("RabbitMQ 响应解析失败: {e}"))
+    serde_json::from_str(&text).map_err(|e| i18n::tf!("Failed to parse the RabbitMQ response: {e}", "RabbitMQ 响应解析失败: {e}"))
 }
 
 async fn put_json(st: &RabbitState, path: &str, body: &Value) -> Result<(), String> {
@@ -90,7 +90,7 @@ pub async fn connect(
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()
-        .map_err(|e| format!("HTTP 客户端构建失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Failed to build the HTTP client: {e}", "HTTP 客户端构建失败: {e}"))?;
     let st = RabbitState { base, auth, http };
     overview(&st).await?;
     Ok(st)
@@ -252,7 +252,7 @@ async fn get_json_post(st: &RabbitState, path: &str, body: &Value) -> Result<Val
     if !status.is_success() {
         return Err(format!("RabbitMQ: HTTP {} {}", status, text.trim()));
     }
-    serde_json::from_str(&text).map_err(|e| format!("RabbitMQ 响应解析失败: {e}"))
+    serde_json::from_str(&text).map_err(|e| i18n::tf!("Failed to parse the RabbitMQ response: {e}", "RabbitMQ 响应解析失败: {e}"))
 }
 
 /// 一条浏览到的消息

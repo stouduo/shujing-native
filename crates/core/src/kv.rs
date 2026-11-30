@@ -46,7 +46,7 @@ pub async fn connect(
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()
-        .map_err(|e| format!("HTTP 客户端构建失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Failed to build the HTTP client: {e}", "HTTP 客户端构建失败: {e}"))?;
     let token = std::sync::Mutex::new(None);
     let st = KvState {
         kind,
@@ -130,12 +130,12 @@ async fn nacos_token(st: &KvState) -> Result<Option<String>, String> {
         .form(&[("username", u.as_str()), ("password", p.as_str())])
         .send()
         .await
-        .map_err(|e| format!("Nacos 登录: {e}"))?;
+        .map_err(|e| i18n::tf!("Nacos login: {e}", "Nacos 登录: {e}"))?;
     let text = resp.text().await.map_err(|e| format!("Nacos: {e}"))?;
-    let v: Value = serde_json::from_str(&text).map_err(|e| format!("Nacos 登录响应: {e}"))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| i18n::tf!("Nacos login response: {e}", "Nacos 登录响应: {e}"))?;
     let tk = v["accessToken"]
         .as_str()
-        .ok_or("Nacos 登录失败(无 accessToken)")?
+        .ok_or(i18n::t!("Nacos login failed (no accessToken)", "Nacos 登录失败(无 accessToken)"))?
         .to_string();
     if let Ok(mut g) = st.token.lock() {
         *g = Some(tk.clone());
@@ -297,7 +297,7 @@ async fn get_json_post(st: &KvState, path: &str, body: &Value) -> Result<Value, 
     if !status.is_success() {
         return Err(format!("etcd: HTTP {} {}", status, text.trim()));
     }
-    serde_json::from_str(&text).map_err(|e| format!("etcd 响应解析失败: {e}"))
+    serde_json::from_str(&text).map_err(|e| i18n::tf!("Failed to parse the etcd response: {e}", "etcd 响应解析失败: {e}"))
 }
 
 /// 读单个键(不存在返回 Err)
@@ -310,16 +310,16 @@ pub async fn get(st: &KvState, key: &str) -> Result<String, String> {
                 .as_str()
                 .and_then(b64dec)
                 .map(|b| String::from_utf8_lossy(&b).to_string())
-                .ok_or_else(|| format!("键 {key} 值为空或不存在"))
+                .ok_or_else(|| i18n::tf!("Key {key} is empty or missing", "键 {key} 值为空或不存在"))
         }
         KvKind::Etcd => {
             let body = serde_json::json!({"key": b64enc(key)});
             let v = get_json_post(st, "/v3/kv/range", &body).await?;
             let b64 = v["kvs"][0]["value"]
                 .as_str()
-                .ok_or_else(|| format!("键 {key} 不存在"))?;
+                .ok_or_else(|| i18n::tf!("Key {key} does not exist", "键 {key} 不存在"))?;
             String::from_utf8(b64dec(b64).unwrap_or_default())
-                .map_err(|e| format!("值非 UTF8: {e}"))
+                .map_err(|e| i18n::tf!("The value is not UTF-8: {e}", "值非 UTF8: {e}"))
         }
         KvKind::Nacos => {
             let (group, data_id) = nacos_split(key);
@@ -396,7 +396,7 @@ pub async fn put(st: &KvState, key: &str, value: &str) -> Result<(), String> {
             let status = resp.status();
             let text = resp.text().await.map_err(|e| format!("Nacos: {e}"))?;
             if !status.is_success() || text.trim() != "true" {
-                return Err(format!("Nacos 写入失败: HTTP {} {}", status, text.trim()));
+                return Err(i18n::tf!("Nacos write failed: HTTP {} {}", "Nacos 写入失败: HTTP {} {}", status, text.trim()));
             }
             Ok(())
         }
@@ -437,7 +437,7 @@ pub async fn delete(st: &KvState, key: &str) -> Result<(), String> {
             }
             let resp = st.http.delete(url).send().await.map_err(|e| format!("Nacos: {e}"))?;
             if !resp.status().is_success() {
-                return Err(format!("Nacos 删除失败: HTTP {}", resp.status()));
+                return Err(i18n::tf!("Nacos delete failed: HTTP {}", "Nacos 删除失败: HTTP {}", resp.status()));
             }
             Ok(())
         }

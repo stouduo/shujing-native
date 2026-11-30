@@ -33,24 +33,24 @@ pub async fn transfer_table(
     let (sc, sdb, st) = src;
     let (dc, ddb, dt) = dst;
     let infos = service.list_saved_connections();
-    let src_info = infos.iter().find(|c| c.id == sc).ok_or("源连接不存在")?.clone();
-    let dst_info = infos.iter().find(|c| c.id == dc).ok_or("目标连接不存在")?.clone();
+    let src_info = infos.iter().find(|c| c.id == sc).ok_or(i18n::t!("Source connection not found", "源连接不存在"))?.clone();
+    let dst_info = infos.iter().find(|c| c.id == dc).ok_or(i18n::t!("Target connection not found", "目标连接不存在"))?.clone();
     if src_info.db_type != dst_info.db_type {
-        return Err("仅支持相同数据库类型之间的传输(跨类型需要类型映射)".into());
+        return Err(i18n::t!("Only transfers between the same database type are supported (cross-type needs type mapping)", "仅支持相同数据库类型之间的传输(跨类型需要类型映射)").into());
     }
     // 能力矩阵统一判定(此前七个散装 if;文案差异保留 SQLite/Mongo 特例)
     if !src_info.db_type.caps().transfer {
         return match src_info.db_type {
             DbType::Sqlite => {
-                Err("SQLite 是单文件库,不支持网络传输;请用导出 SQL + 导入".into())
+                Err(i18n::t!("SQLite is a single-file database and has no network transfer; export SQL and import instead", "SQLite 是单文件库,不支持网络传输;请用导出 SQL + 导入").into())
             }
             DbType::Mongo => {
-                Err("Mongo 文档迁移暂不支持(集合结构无法用 SQL 表达)".into())
+                Err(i18n::t!("Mongo document migration is not supported yet (collections cannot be expressed in SQL)", "Mongo 文档迁移暂不支持(集合结构无法用 SQL 表达)").into())
             }
             DbType::Mssql | DbType::ClickHouse => {
-                Err("该类型传输暂不支持(建议导出 SQL + 导入)".into())
+                Err(i18n::t!("Transfer is not supported for this type yet (export SQL and import instead)", "该类型传输暂不支持(建议导出 SQL + 导入)").into())
             }
-            _ => Err("中间件数据源不支持 SQL 传输".into()),
+            _ => Err(i18n::t!("Middleware data sources do not support SQL transfer", "中间件数据源不支持 SQL 传输").into()),
         };
     }
     service.connect_by_id(sc).await?;
@@ -66,7 +66,7 @@ pub async fn transfer_table(
     let create = crate::designer::designer_sql(dst_info.db_type, true, dt, &cols, &[]);
     let create_sql = create
         .create
-        .ok_or("无法生成建表语句(结构不完整)")?
+        .ok_or(i18n::t!("Cannot generate the CREATE statement (schema incomplete)", "无法生成建表语句(结构不完整)"))?
         .trim_end_matches(';')
         .to_string();
 
@@ -77,7 +77,7 @@ pub async fn transfer_table(
             service
                 .get_table_structure(dc, dt, ddb.map(str::to_string))
                 .await
-                .map_err(|e| format!("目标表不可达({e});映射模式要求目标表已存在"))?;
+                .map_err(|e| i18n::tf!("The target table is unreachable ({e}); mapping mode requires it to exist", "目标表不可达({e});映射模式要求目标表已存在"))?;
         }
     } else {
         // 目标侧可能带库限定:CREATE 生成的表名不带库,统一补
@@ -138,7 +138,7 @@ pub async fn transfer_table(
             .collect()
     };
     if mapped && plan.is_empty() {
-        return Err("字段映射为空:没有可写入的目标列".into());
+        return Err(i18n::t!("The field mapping is empty: no target columns to write", "字段映射为空:没有可写入的目标列").into());
     }
     let quoted_cols: Vec<String> = plan
         .iter()
@@ -159,7 +159,7 @@ pub async fn transfer_table(
             .run_sql_db(sc, sql, Some(batch), sdb)
             .await?
             .pop()
-            .ok_or("源查询无结果")?;
+            .ok_or(i18n::t!("The source query returned no result", "源查询无结果"))?;
         if rs.rows.is_empty() {
             break;
         }
@@ -194,8 +194,8 @@ pub async fn transfer_table(
         offset += n;
         // 防御:PG LIMIT+OFFSET 深翻页代价高,超过 50 万行停止并提示用导出导入
         if total > 500_000 {
-            return Err(format!(
-                "已传输 {total} 行仍未见底:超大表请用「导出 SQL + SQL 文件导入」路径"
+            return Err(i18n::tf!(
+                "{total} rows transferred and still not at the end: for very large tables use the \"export SQL + import SQL file\" path", "已传输 {total} 行仍未见底:超大表请用「导出 SQL + SQL 文件导入」路径"
             ));
         }
     }

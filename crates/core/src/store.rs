@@ -28,11 +28,11 @@ pub fn load_conns(config_dir: &Path) -> Vec<ConnInfo> {
 pub fn save_conns(config_dir: &Path, conns: &[ConnInfo]) -> Result<(), String> {
     let path = conns_file(config_dir)?;
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {e}"))?;
+        fs::create_dir_all(parent).map_err(|e| i18n::tf!("Failed to create the config directory: {e}", "创建配置目录失败: {e}"))?;
     }
     let text = serde_json::to_string_pretty(conns).map_err(|e| e.to_string())?;
     // 临时文件 + rename 原子替换:直写中途崩溃会留下半截 JSON
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, &text).map_err(|e| format!("写入配置失败: {e}"))?;
-    fs::rename(&tmp, &path).map_err(|e| format!("替换配置失败: {e}"))
+    fs::write(&tmp, &text).map_err(|e| i18n::tf!("Failed to write the config: {e}", "写入配置失败: {e}"))?;
+    fs::rename(&tmp, &path).map_err(|e| i18n::tf!("Failed to replace the config: {e}", "替换配置失败: {e}"))
 }

@@ -58,7 +58,7 @@ fn default_db(
     // try_lock 借不到(并发结构加载中)时用克隆值兜底
     let cur = st.cur_db.try_lock().ok().and_then(|g| g.clone());
     cur.filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| "未指定数据库".to_string())
+        .ok_or_else(|| i18n::t!("No database specified", "未指定数据库").to_string())
 }
 
 pub async fn list_databases(st: &crate::model::MongoState) -> Result<Vec<String>, String> {
@@ -101,7 +101,7 @@ pub async fn sample(
     }
     let filter: Document = match filter_json {
         Some(j) if !j.trim().is_empty() => serde_json::from_str(j)
-            .map_err(|e| format!("过滤条件不是合法 JSON: {e}"))?,
+            .map_err(|e| i18n::tf!("The filter is not valid JSON: {e}", "过滤条件不是合法 JSON: {e}"))?,
         _ => Document::new(),
     };
     let opts = mongodb::options::FindOptions::builder()
@@ -118,7 +118,7 @@ pub async fn sample(
         .find(filter)
         .with_options(opts)
         .await
-        .map_err(|e| format!("MongoDB 查询失败: {e}"))?;
+        .map_err(|e| i18n::tf!("MongoDB query failed: {e}", "MongoDB 查询失败: {e}"))?;
 
     let mut columns: Vec<String> = Vec::new();
     let mut rows: Vec<Vec<Option<String>>> = Vec::new();
@@ -186,7 +186,7 @@ pub async fn structure(
         }
     }
     if columns.is_empty() {
-        return Err(format!("集合 {collection} 为空或无法采样(无字段可展示)"));
+        return Err(i18n::tf!("Collection {collection} is empty or cannot be sampled (no fields to show)", "集合 {collection} 为空或无法采样(无字段可展示)"));
     }
     Ok(TableStructure {
         columns,
@@ -222,7 +222,7 @@ pub async fn server_ping(st: &crate::model::MongoState) -> Result<(), String> {
 pub async fn backend_list_databases(b: &mut Backend) -> Result<Vec<String>, String> {
     match b {
         Backend::Mongo(st) => list_databases(st).await,
-        _ => Err("非 MongoDB 连接".into()),
+        _ => Err(i18n::t!("Not a MongoDB connection", "非 MongoDB 连接").into()),
     }
 }
 
@@ -251,12 +251,12 @@ fn id_filter(id: &str) -> Document {
 
 fn json_to_document(json: &str) -> Result<Document, String> {
     let v: serde_json::Value =
-        serde_json::from_str(json).map_err(|e| format!("不是合法 JSON: {e}"))?;
+        serde_json::from_str(json).map_err(|e| i18n::tf!("Not valid JSON: {e}", "不是合法 JSON: {e}"))?;
         // serde_json::Value → Bson:bson 提供 Bson::try_from(serde_json::Value)
-    let b = Bson::try_from(v).map_err(|e| format!("JSON→BSON 转换失败: {e}"))?;
+    let b = Bson::try_from(v).map_err(|e| i18n::tf!("JSON→BSON conversion failed: {e}", "JSON→BSON 转换失败: {e}"))?;
     match b {
         Bson::Document(d) => Ok(d),
-        _ => Err("顶层必须是 JSON 对象".into()),
+        _ => Err(i18n::t!("The top level must be a JSON object", "顶层必须是 JSON 对象").into()),
     }
 }
 
@@ -275,7 +275,7 @@ pub async fn get_doc(
         .find_one(id_filter(id))
         .await
         .map_err(|e| format!("MongoDB: {e}"))?
-        .ok_or_else(|| format!("文档不存在(_id={id})"))?;
+        .ok_or_else(|| i18n::tf!("Document not found (_id={id})", "文档不存在(_id={id})"))?;
     serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())
 }
 
@@ -299,7 +299,7 @@ pub async fn insert_doc(
             .map_err(|e| format!("MongoDB: {e}"))?
             .is_some();
         if exists {
-            return Err("已存在相同 _id 的文档".into());
+            return Err(i18n::t!("A document with the same _id already exists", "已存在相同 _id 的文档").into());
         }
     }
     let r = st
@@ -308,7 +308,7 @@ pub async fn insert_doc(
         .collection::<Document>(collection)
         .insert_one(doc)
         .await
-        .map_err(|e| format!("插入失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Insert failed: {e}", "插入失败: {e}"))?;
     Ok(r.inserted_id
         .as_object_id()
         .map(|o| o.to_hex())
@@ -332,9 +332,9 @@ pub async fn replace_doc(
         .collection::<Document>(collection)
         .replace_one(id_filter(id), doc)
         .await
-        .map_err(|e| format!("替换失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Replace failed: {e}", "替换失败: {e}"))?;
     if r.matched_count == 0 {
-        return Err(format!("未找到文档(_id={id})——可能已被删除"));
+        return Err(i18n::tf!("Document not found (_id={id}) — it may have been deleted", "未找到文档(_id={id})——可能已被删除"));
     }
     Ok(())
 }
@@ -352,9 +352,9 @@ pub async fn delete_doc(
         .collection::<Document>(collection)
         .delete_one(id_filter(id))
         .await
-        .map_err(|e| format!("删除失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Delete failed: {e}", "删除失败: {e}"))?;
     if r.deleted_count == 0 {
-        return Err(format!("未找到文档(_id={id})"));
+        return Err(i18n::tf!("Document not found (_id={id})", "未找到文档(_id={id})"));
     }
     Ok(())
 }
@@ -450,7 +450,7 @@ pub async fn create_index(
 ) -> Result<String, String> {
     let db = default_db(st, database)?;
     if fields.is_empty() {
-        return Err("索引键不能为空".into());
+        return Err(i18n::t!("Index keys cannot be empty", "索引键不能为空").into());
     }
     let keys = index_keys_doc(fields);
     let mut spec = Document::new();
@@ -465,13 +465,13 @@ pub async fn create_index(
         spec.insert("name", Bson::String(n.to_string()));
     }
     let model: mongodb::IndexModel =
-        mongodb::bson::de::from_document(spec).map_err(|e| format!("索引定义无效: {e}"))?;
+        mongodb::bson::de::from_document(spec).map_err(|e| i18n::tf!("Invalid index definition: {e}", "索引定义无效: {e}"))?;
     st.client
         .database(db.as_str())
         .collection::<Document>(collection)
         .create_index(model)
         .await
-        .map_err(|e| format!("创建索引失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Failed to create the index: {e}", "创建索引失败: {e}"))?;
     Ok(name
         .map(str::to_string)
         .filter(|s| !s.is_empty())
@@ -485,7 +485,7 @@ pub async fn drop_index(
     name: &str,
 ) -> Result<(), String> {
     if name == "_id_" {
-        return Err("_id 索引不可删除".into());
+        return Err(i18n::t!("The _id index cannot be dropped", "_id 索引不可删除").into());
     }
     let db = default_db(st, database)?;
     st.client
@@ -493,7 +493,7 @@ pub async fn drop_index(
         .collection::<Document>(collection)
         .drop_index(name)
         .await
-        .map_err(|e| format!("删除索引失败: {e}"))
+        .map_err(|e| i18n::tf!("Failed to drop the index: {e}", "删除索引失败: {e}"))
 }
 
 // ── 批量导入(v2)────────────────────────────────────────
@@ -502,19 +502,19 @@ pub async fn drop_index(
 /// 纯函数,先于任何写入执行,语法/形态错误零副作用。
 pub fn parse_import_docs(json: &str) -> Result<Vec<Document>, String> {
     let v: serde_json::Value =
-        serde_json::from_str(json).map_err(|e| format!("不是合法 JSON: {e}"))?;
+        serde_json::from_str(json).map_err(|e| i18n::tf!("Not valid JSON: {e}", "不是合法 JSON: {e}"))?;
     let items: Vec<serde_json::Value> = match v {
         serde_json::Value::Array(a) => a,
         obj @ serde_json::Value::Object(_) => vec![obj],
-        _ => return Err("顶层必须是 JSON 数组(每项一个文档)".into()),
+        _ => return Err(i18n::t!("The top level must be a JSON array (one document per item)", "顶层必须是 JSON 数组(每项一个文档)").into()),
     };
     let mut docs = Vec::with_capacity(items.len());
     for (i, it) in items.iter().enumerate() {
         let b = Bson::try_from(it.clone())
-            .map_err(|e| format!("第 {} 条转换失败: {e}", i + 1))?;
+            .map_err(|e| i18n::tf!("Item {} failed to convert: {e}", "第 {} 条转换失败: {e}", i + 1))?;
         match b {
             Bson::Document(d) => docs.push(d),
-            _ => return Err(format!("第 {} 条顶层必须是 JSON 对象", i + 1)),
+            _ => return Err(i18n::tf!("Item {} must be a JSON object at the top level", "第 {} 条顶层必须是 JSON 对象", i + 1)),
         }
     }
     Ok(docs)
@@ -550,7 +550,7 @@ async fn insert_chunked(
         if let Err(e) = coll.insert_many(chunk.to_vec()).await {
             let start = ci * 200 + 1;
             let end = start + chunk.len() - 1;
-            return Err(format!("已导入 {ok} 条;第 {start}-{end} 条导入失败: {e}"));
+            return Err(i18n::tf!("Imported {ok} documents; items {start}-{end} failed to import: {e}", "已导入 {ok} 条;第 {start}-{end} 条导入失败: {e}"));
         }
         ok += chunk.len();
     }
@@ -564,7 +564,7 @@ pub fn csv_to_docs(raw: &str) -> Result<Vec<Document>, String> {
     let (headers, rows) = crate::composite::parse_csv_str(raw)?;
     let headers: Vec<&str> = headers.iter().map(|h| h.trim()).collect();
     if headers.is_empty() || headers.iter().all(|h| h.is_empty()) {
-        return Err("CSV 首行必须有列名".into());
+        return Err(i18n::t!("The first CSV row must contain column names", "CSV 首行必须有列名").into());
     }
     let mut docs = Vec::with_capacity(rows.len());
     for (ri, row) in rows.iter().enumerate() {
@@ -584,7 +584,7 @@ pub fn csv_to_docs(raw: &str) -> Result<Vec<Document>, String> {
             }
         }
         if d.is_empty() {
-            return Err(format!("第 {} 行没有可用列", ri + 2));
+            return Err(i18n::tf!("Row {} has no usable columns", "第 {} 行没有可用列", ri + 2));
         }
         docs.push(d);
     }
@@ -632,7 +632,7 @@ pub async fn export_docs(
         .collection::<Document>(collection)
         .find(Document::new())
         .await
-        .map_err(|e| format!("MongoDB 查询失败: {e}"))?;
+        .map_err(|e| i18n::tf!("MongoDB query failed: {e}", "MongoDB 查询失败: {e}"))?;
     let mut parts: Vec<String> = Vec::new();
     let mut truncated = false;
     while let Some(doc) = cursor.next().await {
@@ -643,7 +643,7 @@ pub async fn export_docs(
         let doc = doc.map_err(|e| format!("MongoDB: {e}"))?;
         match serde_json::to_string(&doc) {
             Ok(s) => parts.push(s),
-            Err(e) => return Err(format!("文档序列化失败: {e}")),
+            Err(e) => return Err(i18n::tf!("Failed to serialize the document: {e}", "文档序列化失败: {e}")),
         }
     }
     Ok((format!("[\n  {}\n]", parts.join(",\n  ")), truncated))

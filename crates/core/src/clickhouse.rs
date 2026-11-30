@@ -8,7 +8,7 @@ use serde_json::Value;
 fn state_of(b: &mut Backend) -> Result<&mut crate::model::ClickHouseState, String> {
     match b {
         Backend::ClickHouse(st) => Ok(st),
-        _ => Err("非 ClickHouse 连接".into()),
+        _ => Err(i18n::t!("Not a ClickHouse connection", "非 ClickHouse 连接").into()),
     }
 }
 
@@ -68,7 +68,7 @@ pub fn parse_json_compact(
     body: &str,
     max: usize,
 ) -> Result<(Vec<String>, Vec<String>, Vec<Vec<Option<String>>>, bool), String> {
-    let v: Value = serde_json::from_str(body).map_err(|e| format!("ClickHouse 响应解析失败: {e}"))?;
+    let v: Value = serde_json::from_str(body).map_err(|e| i18n::tf!("Failed to parse the ClickHouse response: {e}", "ClickHouse 响应解析失败: {e}"))?;
     let meta: Vec<&Value> = v["meta"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
     let columns: Vec<String> = meta
         .iter()
@@ -223,7 +223,7 @@ pub async fn structure(
     let db = database
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "未指定数据库".to_string())?;
+        .ok_or_else(|| i18n::t!("No database specified", "未指定数据库").to_string())?;
     let sql = format!(
         "SELECT name, type, is_in_primary_key, comment, default_kind, default_expression \
          FROM system.columns WHERE database = '{}' AND table = '{}' ORDER BY position FORMAT JSONCompact",

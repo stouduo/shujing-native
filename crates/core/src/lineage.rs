@@ -305,7 +305,7 @@ fn parse_tables(from_clause: &str, depth: u32) -> Result<Vec<TableSrc>, LineageE
             if part.starts_with('(') {
                 // FROM (SELECT ...) [AS] alias —— 子查询作为表
                 let Some((body, after)) = balanced_span(part, 0) else {
-                    return Err(LineageError("FROM 子查询括号不配对".into()));
+                    return Err(LineageError(i18n::t!("Unbalanced parentheses in the FROM subquery", "FROM 子查询括号不配对").into()));
                 };
                 let cols = Some(analyze_with(&body, depth + 1)?);
                 let tail = part[after..].trim();
@@ -317,7 +317,7 @@ fn parse_tables(from_clause: &str, depth: u32) -> Result<Vec<TableSrc>, LineageE
                     }
                     _ => None,
                 };
-                out.push(TableSrc { name: "(子查询)".into(), alias, cols });
+                out.push(TableSrc { name: i18n::t!("(subquery)", "(子查询)").into(), alias, cols });
                 continue;
             }
             let toks: Vec<&str> = part.split_whitespace().collect();
@@ -416,12 +416,12 @@ pub fn analyze(sql: &str) -> Result<Vec<ColLineage>, LineageError> {
 
 pub fn analyze_with(sql: &str, depth: u32) -> Result<Vec<ColLineage>, LineageError> {
     if depth > MAX_DEPTH {
-        return Err(LineageError("嵌套过深".into()));
+        return Err(LineageError(i18n::t!("Nested too deeply", "嵌套过深").into()));
     }
     let s = strip_noise(sql).trim().to_string();
     let low = s.to_ascii_lowercase();
     if !low.starts_with("select") && !low.starts_with("with") {
-        return Err(LineageError("非 SELECT 语句".into()));
+        return Err(LineageError(i18n::t!("Not a SELECT statement", "非 SELECT 语句").into()));
     }
 
     // ── CTE:WITH name AS (SELECT ...), ... 主查询 ──
@@ -432,21 +432,21 @@ pub fn analyze_with(sql: &str, depth: u32) -> Result<Vec<ColLineage>, LineageErr
         loop {
             i = skip_ws(&s, i);
             if i >= s.len() {
-                return Err(LineageError("WITH 解析失败".into()));
+                return Err(LineageError(i18n::t!("Failed to parse WITH", "WITH 解析失败").into()));
             }
             let (name, ni) = read_word(&s, i);
             if name.is_empty() {
-                return Err(LineageError("WITH 解析失败(缺 CTE 名)".into()));
+                return Err(LineageError(i18n::t!("Failed to parse WITH (missing CTE name)", "WITH 解析失败(缺 CTE 名)").into()));
             }
             i = skip_ws(&s, ni);
             if find_word(&s[i..], "as").map(|p| p == 0).unwrap_or(false) {
                 i = skip_ws(&s, i + 2);
             }
             if i >= s.len() || s.as_bytes()[i] != b'(' {
-                return Err(LineageError("WITH 解析失败(缺括号定义)".into()));
+                return Err(LineageError(i18n::t!("Failed to parse WITH (missing parenthesized definition)", "WITH 解析失败(缺括号定义)").into()));
             }
             let Some((body, after)) = balanced_span(&s, i) else {
-                return Err(LineageError("WITH 括号不配对".into()));
+                return Err(LineageError(i18n::t!("Unbalanced parentheses in WITH", "WITH 括号不配对").into()));
             };
             let lin = analyze_with(&body, depth + 1)?;
             cte_maps.push((name, lin));
@@ -462,17 +462,17 @@ pub fn analyze_with(sql: &str, depth: u32) -> Result<Vec<ColLineage>, LineageErr
 
     let low = main_sql.to_ascii_lowercase();
     if !low.starts_with("select") {
-        return Err(LineageError("主查询非 SELECT".into()));
+        return Err(LineageError(i18n::t!("The main query is not a SELECT", "主查询非 SELECT").into()));
     }
     if low.contains(" union ") {
-        return Err(LineageError("UNION 不追踪".into()));
+        return Err(LineageError(i18n::t!("UNION is not traced", "UNION 不追踪").into()));
     }
-    let sel_start = find_word(&main_sql, "select").ok_or(LineageError("无 SELECT".into()))?;
+    let sel_start = find_word(&main_sql, "select").ok_or(LineageError(i18n::t!("No SELECT", "无 SELECT").into()))?;
     let from_start = find_top_word(&main_sql, "from")
-        .ok_or(LineageError("无 FROM 子句(SELECT 无来源表)".into()))?;
+        .ok_or(LineageError(i18n::t!("No FROM clause (a SELECT with no source tables)", "无 FROM 子句(SELECT 无来源表)").into()))?;
     let select_list = main_sql[sel_start + 6..from_start].trim();
     if select_list.is_empty() {
-        return Err(LineageError("空 SELECT 清单".into()));
+        return Err(LineageError(i18n::t!("Empty SELECT list", "空 SELECT 清单").into()));
     }
     // FROM 子句终点:顶层的 where/group/order/limit/having/union/window/offset
     let rest = &main_sql[from_start + 4..];
@@ -485,11 +485,11 @@ pub fn analyze_with(sql: &str, depth: u32) -> Result<Vec<ColLineage>, LineageErr
     }
     let from_clause = rest[..from_end].trim().to_string();
     if from_clause.is_empty() {
-        return Err(LineageError("空 FROM 子句".into()));
+        return Err(LineageError(i18n::t!("Empty FROM clause", "空 FROM 子句").into()));
     }
     let mut tables = parse_tables(&from_clause, depth)?;
     if tables.is_empty() {
-        return Err(LineageError("FROM 解析失败".into()));
+        return Err(LineageError(i18n::t!("Failed to parse FROM", "FROM 解析失败").into()));
     }
     // CTE 注册为虚拟表(列映射透传给消解)
     for (name, lin) in &cte_maps {

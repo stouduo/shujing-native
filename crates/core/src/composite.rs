@@ -16,7 +16,7 @@ pub struct CsvImport {
 
 /// 解析 CSV 文件:返回 (表头, 全部行)。支持引号包裹与转义。
 pub fn parse_csv(path: &str) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
-    let raw = std::fs::read_to_string(path).map_err(|e| format!("读文件失败: {e}"))?;
+    let raw = std::fs::read_to_string(path).map_err(|e| i18n::tf!("Failed to read the file: {e}", "读文件失败: {e}"))?;
     parse_csv_str(&raw)
 }
 
@@ -71,7 +71,7 @@ pub fn parse_csv_str(raw: &str) -> Result<(Vec<String>, Vec<Vec<String>>), Strin
         rows.push(cur);
     }
     if rows.is_empty() {
-        return Err("文件为空".into());
+        return Err(i18n::t!("The file is empty", "文件为空").into());
     }
     let header = rows.remove(0).into_iter().map(|h| h.trim().to_string()).collect();
     Ok((header, rows))
@@ -108,7 +108,7 @@ pub async fn import_rows(
 ) -> Result<usize, String> {
     let data_rows = &rows[..];
     if data_rows.is_empty() {
-        return Err("没有数据行".into());
+        return Err(i18n::t!("No data rows", "没有数据行").into());
     }
 
     let mysql = info.db_type == crate::model::DbType::MySql;
@@ -153,7 +153,7 @@ pub async fn import_rows(
             // 中途失败的批次 BEGIN 已在(常驻 SQLite)连接上,必须补 ROLLBACK:
             // 否则部分行成幻影行,且下一次导入的 BEGIN 报 "transaction within transaction"
             let _ = crate::Service::run_sql_standalone(service, &info, "ROLLBACK;").await;
-            return Err(format!("第 {}~{} 行失败: {e}", done + 1, done + chunk.len()));
+            return Err(i18n::tf!("Rows {}-{} failed: {e}", "第 {}~{} 行失败: {e}", done + 1, done + chunk.len()));
         }
         done += chunk.len();
     }

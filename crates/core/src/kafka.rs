@@ -32,10 +32,10 @@ fn base_config(addr: &str) -> ClientConfig {
 pub async fn connect(addr: &str) -> Result<KafkaState, String> {
     let producer = base_config(addr)
         .create::<FutureProducer>()
-        .map_err(|e| format!("Kafka producer 创建失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Failed to create the Kafka producer: {e}", "Kafka producer 创建失败: {e}"))?;
     let admin = base_config(addr)
         .create::<rdkafka::admin::AdminClient<rdkafka::client::DefaultClientContext>>()
-        .map_err(|e| format!("Kafka admin 创建失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Failed to create the Kafka admin: {e}", "Kafka admin 创建失败: {e}"))?;
     let st = KafkaState {
         addr: addr.to_string(),
         producer,
@@ -59,7 +59,7 @@ pub async fn list_topics(st: &KafkaState) -> Result<Vec<TopicInfo>, String> {
         .admin
         .inner()
         .fetch_metadata(None, Duration::from_secs(8))
-        .map_err(|e| format!("Kafka 元数据获取失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Failed to fetch Kafka metadata: {e}", "Kafka 元数据获取失败: {e}"))?;
     let mut out: Vec<TopicInfo> = md
         .topics()
         .iter()
@@ -134,25 +134,25 @@ pub async fn consume_recent(
         .set("enable.partition.eof", "true")
         .set("auto.offset.reset", "earliest")
         .create::<StreamConsumer>()
-        .map_err(|e| format!("Kafka consumer 创建失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Failed to create the Kafka consumer: {e}", "Kafka consumer 创建失败: {e}"))?;
     // 元数据拿分区数,全部 assign 到 Beginning
     let mut cfg = ClientConfig::new();
     cfg.set("bootstrap.servers", addr);
     let admin = cfg
         .create::<rdkafka::admin::AdminClient<rdkafka::client::DefaultClientContext>>()
-        .map_err(|e| format!("Kafka admin 创建失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Failed to create the Kafka admin: {e}", "Kafka admin 创建失败: {e}"))?;
     let md = admin
         .inner()
         .fetch_metadata(Some(topic), Duration::from_secs(8))
-        .map_err(|e| format!("Kafka 元数据获取失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Failed to fetch Kafka metadata: {e}", "Kafka 元数据获取失败: {e}"))?;
     let mut tpl = TopicPartitionList::new();
     for t in md.topics() {
         for p in t.partitions() {
             tpl.add_partition_offset(t.name(), p.id(), Offset::Beginning)
-                .map_err(|e| format!("Kafka assign 失败: {e}"))?;
+                .map_err(|e| i18n::tf!("Kafka assign failed: {e}", "Kafka assign 失败: {e}"))?;
         }
     }
-    consumer.assign(&tpl).map_err(|e| format!("Kafka assign 失败: {e}"))?;
+    consumer.assign(&tpl).map_err(|e| i18n::tf!("Kafka assign failed: {e}", "Kafka assign 失败: {e}"))?;
     let mut out = Vec::new();
     let deadline = tokio::time::Duration::from_secs(timeout_secs);
     let started = tokio::time::Instant::now();
@@ -166,7 +166,7 @@ pub async fn consume_recent(
             Ok(Err(e)) => {
                 // 分区读到末尾等常见软错误:超时即返回已收到的
                 if out.is_empty() {
-                    return Err(format!("Kafka 消费失败: {e}"));
+                    return Err(i18n::tf!("Kafka consumption failed: {e}", "Kafka 消费失败: {e}"));
                 }
                 break;
             }
@@ -189,7 +189,7 @@ pub async fn produce(
     }
     match st.producer.send(rec, Duration::from_secs(8)).await {
         Ok(delivery) => Ok((delivery.partition, delivery.offset)),
-        Err((e, _)) => Err(format!("Kafka 发送失败: {e}")),
+        Err((e, _)) => Err(i18n::tf!("Kafka send failed: {e}", "Kafka 发送失败: {e}")),
     }
 }
 
@@ -201,7 +201,7 @@ pub async fn create_topic(
     replication: i32,
 ) -> Result<(), String> {
     if name.trim().is_empty() {
-        return Err("topic 名不能为空".into());
+        return Err(i18n::t!("The topic name cannot be empty", "topic 名不能为空").into());
     }
     use rdkafka::admin::{AdminOptions, NewTopic, TopicReplication};
     let spec = NewTopic::new(
@@ -213,10 +213,10 @@ pub async fn create_topic(
     match st.admin.create_topics(&[spec], &opts).await {
         Ok(mut v) => match v.pop() {
             Some(Ok(_)) => Ok(()),
-            Some(Err((e, _))) => Err(format!("创建失败: {e}")),
+            Some(Err((e, _))) => Err(i18n::tf!("Creation failed: {e}", "创建失败: {e}")),
             None => Ok(()),
         },
-        Err(e) => Err(format!("创建失败: {e}")),
+        Err(e) => Err(i18n::tf!("Creation failed: {e}", "创建失败: {e}")),
     }
 }
 
@@ -231,10 +231,10 @@ pub async fn delete_topic(st: &KafkaState, name: &str) -> Result<(), String> {
     {
         Ok(mut v) => match v.pop() {
             Some(Ok(_)) => Ok(()),
-            Some(Err((e, _))) => Err(format!("删除失败: {e}")),
+            Some(Err((e, _))) => Err(i18n::tf!("Deletion failed: {e}", "删除失败: {e}")),
             None => Ok(()),
         },
-        Err(e) => Err(format!("删除失败: {e}")),
+        Err(e) => Err(i18n::tf!("Deletion failed: {e}", "删除失败: {e}")),
     }
 }
 
@@ -252,7 +252,7 @@ pub async fn list_groups(st: &KafkaState) -> Result<Vec<GroupInfo>, String> {
         .admin
         .inner()
         .fetch_group_list(None, Duration::from_secs(8))
-        .map_err(|e| format!("Kafka 组列表获取失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Failed to fetch the Kafka group list: {e}", "Kafka 组列表获取失败: {e}"))?;
     Ok(gl
         .groups()
         .iter()

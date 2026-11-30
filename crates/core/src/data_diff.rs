@@ -70,7 +70,7 @@ async fn fetch_rows(
         .run_sql_db(conn, sql, Some(max), db)
         .await?
         .pop()
-        .ok_or("查询无结果")?;
+        .ok_or(i18n::t!("The query returned no result", "查询无结果"))?;
     Ok((r.columns, r.rows))
 }
 
@@ -84,10 +84,10 @@ pub async fn diff_data(
     let (sc, sdb, st) = src;
     let (dc, ddb, dt) = dst;
     let infos = service.list_saved_connections();
-    let src_info = infos.iter().find(|c| c.id == sc).ok_or("源连接不存在")?;
-    let dst_info = infos.iter().find(|c| c.id == dc).ok_or("目标连接不存在")?;
+    let src_info = infos.iter().find(|c| c.id == sc).ok_or(i18n::t!("Source connection not found", "源连接不存在"))?;
+    let dst_info = infos.iter().find(|c| c.id == dc).ok_or(i18n::t!("Target connection not found", "目标连接不存在"))?;
     if src_info.db_type != dst_info.db_type {
-        return Err("仅支持相同数据库类型之间的数据对比".into());
+        return Err(i18n::t!("Data comparison is only supported between the same database types", "仅支持相同数据库类型之间的数据对比").into());
     }
     let mysql = dst_info.db_type == crate::model::DbType::MySql;
     service.connect_by_id(sc).await?;
@@ -102,7 +102,7 @@ pub async fn diff_data(
         .map(|c| c.name.clone())
         .collect();
     if pk_cols.is_empty() {
-        return Err("源表没有主键,无法逐行对齐".into());
+        return Err(i18n::t!("The source table has no primary key; rows cannot be aligned", "源表没有主键,无法逐行对齐").into());
     }
     let (src_cols, src_rows) =
         fetch_rows(service, sc, sdb, st, &pk_cols, max, mysql).await?;
@@ -117,7 +117,7 @@ pub async fn diff_data(
         .filter_map(|p| dst_cols.iter().position(|c| c == p))
         .collect();
     if pk_i_src.len() != pk_cols.len() || pk_i_dst.len() != pk_cols.len() {
-        return Err("主键列不在查询结果中".into());
+        return Err(i18n::t!("The primary key column is missing from the query result", "主键列不在查询结果中").into());
     }
 
     let mut map_dst: std::collections::HashMap<String, &Vec<Option<String>>> = dst_rows

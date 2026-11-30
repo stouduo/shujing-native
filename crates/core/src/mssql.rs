@@ -387,8 +387,11 @@ pub(crate) fn assemble_ddl(
             cols_of(&pk.columns)
         ));
     }
-    let mut out = format!(
-        "-- 由列信息拼装(SQL Server 无 SHOW CREATE TABLE;不含 IDENTITY/计算列等)\nCREATE TABLE {} (\n{}\n);",
+    let mut out = i18n::tf!(
+        "-- Assembled from column metadata (SQL Server has no SHOW CREATE TABLE; excludes IDENTITY/computed columns)
+CREATE TABLE {} (
+{}
+);", "-- 由列信息拼装(SQL Server 无 SHOW CREATE TABLE;不含 IDENTITY/计算列等)\nCREATE TABLE {} (\n{}\n);",
         qi(table),
         lines.join(",\n")
     );

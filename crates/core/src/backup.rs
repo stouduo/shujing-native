@@ -91,16 +91,16 @@ pub async fn backup_database(
     let info = infos
         .iter()
         .find(|c| c.id == id)
-        .ok_or("连接不存在")?
+        .ok_or(i18n::t!("Connection not found", "连接不存在"))?
         .clone();
     match info.db_type {
         DbType::MySql | DbType::Postgres | DbType::Sqlite => {}
         DbType::ClickHouse => {
-            return Err("ClickHouse 备份暂不支持(建议用导出 CSV/JSON)".into())
+            return Err(i18n::t!("ClickHouse backup is not supported yet (export CSV/JSON instead)", "ClickHouse 备份暂不支持(建议用导出 CSV/JSON)").into())
         }
-        DbType::Mssql => return Err("SQL Server 备份暂不支持(建议导出 SQL + 导入)".into()),
-        DbType::Mongo => return Err("MongoDB 备份请用「导出集合 JSON」".into()),
-        _ => return Err("中间件数据源没有 SQL 备份语义".into()),
+        DbType::Mssql => return Err(i18n::t!("SQL Server backup is not supported yet (export SQL and import instead)", "SQL Server 备份暂不支持(建议导出 SQL + 导入)").into()),
+        DbType::Mongo => return Err(i18n::t!("For MongoDB backup, use \"Export collection JSON\"", "MongoDB 备份请用「导出集合 JSON」").into()),
+        _ => return Err(i18n::t!("Middleware data sources have no SQL backup semantics", "中间件数据源没有 SQL 备份语义").into()),
     }
     service.connect_by_id(id).await?;
 
@@ -108,18 +108,20 @@ pub async fn backup_database(
     let sqlite = info.db_type == DbType::Sqlite;
     let tables = service.list_tables(id, database.map(str::to_string)).await?;
     if tables.is_empty() {
-        return Err("该库没有可备份的表".into());
+        return Err(i18n::t!("This database has no tables to back up", "该库没有可备份的表").into());
     }
 
     use tokio::io::AsyncWriteExt;
     let mut file = tokio::fs::File::create(out_path)
         .await
-        .map_err(|e| format!("备份文件创建失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Failed to create the backup file: {e}", "备份文件创建失败: {e}"))?;
 
     let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
-    let db_label = database.unwrap_or(if sqlite { "(单文件)" } else { "(默认库)" });
-    let mut head = format!(
-        "-- 数镜备份 (shujing-native) {ts}\n-- 连接: {}  类型: {:?}  数据库: {db_label}\n",
+    let db_label = database.unwrap_or(if sqlite { i18n::t!("(single file)", "(单文件)") } else { i18n::t!("(default database)", "(默认库)") });
+    let mut head = i18n::tf!(
+        "-- Shujing backup (shujing-native) {ts}
+-- Connection: {}  Type: {:?}  Database: {db_label}
+", "-- 数镜备份 (shujing-native) {ts}\n-- 连接: {}  类型: {:?}  数据库: {db_label}\n",
         info.name, info.db_type
     );
     if mysql {
@@ -130,7 +132,7 @@ pub async fn backup_database(
     }
     file.write_all(head.as_bytes())
         .await
-        .map_err(|e| format!("备份写入失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Backup write failed: {e}", "备份写入失败: {e}"))?;
 
     let total = tables.len();
     let mut done: usize = 0;
@@ -159,17 +161,19 @@ pub async fn backup_database(
                 section.push_str(";\n");
             }
             Ok(_) => {
-                skipped.push(format!("{}(DDL 为空)", t.name));
-                section.push_str(&format!("-- DDL 获取失败或为空: {}\n", t.name));
+                skipped.push(i18n::tf!("{} (empty DDL)", "{}(DDL 为空)", t.name));
+                section.push_str(&i18n::tf!("-- Failed to fetch DDL or it was empty: {}
+", "-- DDL 获取失败或为空: {}\n", t.name));
             }
             Err(e) => {
-                skipped.push(format!("{}(DDL 失败: {e})", t.name));
-                section.push_str(&format!("-- DDL 获取失败: {}\n", t.name));
+                skipped.push(i18n::tf!("{} (DDL failed: {e})", "{}(DDL 失败: {e})", t.name));
+                section.push_str(&i18n::tf!("-- Failed to fetch DDL: {}
+", "-- DDL 获取失败: {}\n", t.name));
             }
         }
         file.write_all(section.as_bytes())
             .await
-            .map_err(|e| format!("备份写入失败: {e}"))?;
+            .map_err(|e| i18n::tf!("Backup write failed: {e}", "备份写入失败: {e}"))?;
 
         if !is_view {
             let cols_list: Option<(Vec<String>, String)> = None; // 首批取列名
@@ -208,7 +212,7 @@ pub async fn backup_database(
                 }
                 file.write_all(batch.as_bytes())
                     .await
-                    .map_err(|e| format!("备份写入失败: {e}"))?;
+                    .map_err(|e| i18n::tf!("Backup write failed: {e}", "备份写入失败: {e}"))?;
                 table_rows += r.rows.len() as u64;
                 offset += r.rows.len() as u64;
                 if r.rows.len() < 500 {
@@ -217,7 +221,7 @@ pub async fn backup_database(
             }
             rows_total += table_rows;
         } else {
-            skipped.push(format!("{}(视图,只含 DDL)", t.name));
+            skipped.push(i18n::tf!("{} (view, DDL only)", "{}(视图,只含 DDL)", t.name));
         }
         done += 1;
     }
@@ -225,15 +229,15 @@ pub async fn backup_database(
     if sqlite {
         file.write_all(b"COMMIT;\n")
             .await
-            .map_err(|e| format!("备份写入失败: {e}"))?;
+            .map_err(|e| i18n::tf!("Backup write failed: {e}", "备份写入失败: {e}"))?;
     } else if mysql {
         file.write_all(b"SET FOREIGN_KEY_CHECKS=1;\n")
             .await
-            .map_err(|e| format!("备份写入失败: {e}"))?;
+            .map_err(|e| i18n::tf!("Backup write failed: {e}", "备份写入失败: {e}"))?;
     }
     file.flush()
         .await
-        .map_err(|e| format!("备份写入失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Backup write failed: {e}", "备份写入失败: {e}"))?;
     let bytes = file
         .metadata()
         .await

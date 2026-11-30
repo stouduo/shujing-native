@@ -752,8 +752,11 @@ async fn struct_pg(client: &tokio_postgres::Client, table: &str) -> Result<Table
         lines.push(format!("  PRIMARY KEY ({})", pks.join(", ")));
     }
     let head = if is_matview { "CREATE MATERIALIZED VIEW" } else { "CREATE TABLE" };
-    out.ddl = format!(
-        "-- 由列信息拼装(pg 无 SHOW CREATE TABLE)\n{} {} (\n{}\n);",
+    out.ddl = i18n::tf!(
+        "-- Assembled from column metadata (Postgres has no SHOW CREATE TABLE)
+{} {} (
+{}
+);", "-- 由列信息拼装(pg 无 SHOW CREATE TABLE)\n{} {} (\n{}\n);",
         head,
         qi(table),
         lines.join(",\n")
@@ -871,7 +874,7 @@ pub async fn object_ddl(
         (crate::model::DbType::MySql, _) => {
             format!("SHOW CREATE FUNCTION {}", qualified(name))
         }
-        (crate::model::DbType::Redis, _) => return Err("Redis 不支持该操作".into()),
+        (crate::model::DbType::Redis, _) => return Err(i18n::t!("Redis does not support this operation", "Redis 不支持该操作").into()),
         (crate::model::DbType::Postgres, "trigger") => format!(
             "SELECT pg_get_triggerdef(t.oid) FROM pg_trigger t \
              JOIN pg_class c ON c.oid = t.tgrelid WHERE t.tgname = {}",
@@ -887,7 +890,7 @@ pub async fn object_ddl(
     let _ = mysql;
     let r = backend.run_one(&sql, 2).await?;
     if r.rows.is_empty() {
-        return Err(format!("{kind} {name} 不存在"));
+        return Err(i18n::tf!("{kind} {name} does not exist", "{kind} {name} 不存在"));
     }
     // SHOW CREATE XXX 的定义列名各异(Create Trigger / Create Procedure / Create Function),
     // 统一取行中列名含 "create" 的第一列;sqlite 为 sql 列
@@ -940,7 +943,7 @@ impl Backend {
                 let mut conn = Backend::mysql_conn(mp).await?;
                 let db = database.map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "未指定数据库".to_string())?;
+                    .ok_or_else(|| i18n::t!("No database specified", "未指定数据库").to_string())?;
                 schema_mysql(&mut conn, db).await
             }
             Backend::Pg(mp) => {
@@ -975,7 +978,7 @@ impl Backend {
                 let db = database
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "未指定数据库".to_string())?;
+                    .ok_or_else(|| i18n::t!("No database specified", "未指定数据库").to_string())?;
                 crate::clickhouse::list_tables(st, db).await
             }
             #[cfg(feature = "heavy-mw")]
@@ -1018,7 +1021,7 @@ impl Backend {
                 let db = database
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "未指定数据库".to_string())?;
+                    .ok_or_else(|| i18n::t!("No database specified", "未指定数据库").to_string())?;
                 let mut c = Backend::mssql_client(st).await?;
                 let sql = format!(
                     "SELECT name, CASE WHEN type='U' THEN 'table' ELSE 'view' END AS kind FROM {}.sys.objects WHERE type IN ('U','V') ORDER BY name",
@@ -1074,7 +1077,7 @@ async fn resolve_mysql_db(
         })
         .await
         .map_err(es)?;
-    cur.ok_or_else(|| "连接未指定数据库,请先在左侧选择要操作的库".to_string())
+    cur.ok_or_else(|| i18n::t!("The connection has no database; pick one in the sidebar first", "连接未指定数据库,请先在左侧选择要操作的库").to_string())
 }
 
     pub async fn get_table_structure(
@@ -1155,9 +1158,9 @@ async fn resolve_mysql_db(
             // 中间件族无表结构语义(能力位 schema=false)
             Backend::Redis(_)
             | Backend::Rabbit(_)
-            | Backend::Kv(_) => Err("该数据源无表结构".into()),
+            | Backend::Kv(_) => Err(i18n::t!("This data source has no schema", "该数据源无表结构").into()),
             #[cfg(feature = "heavy-mw")]
-            Backend::Kafka(_) | Backend::Mqtt(_) => Err("该数据源无表结构".into()),
+            Backend::Kafka(_) | Backend::Mqtt(_) => Err(i18n::t!("This data source has no schema", "该数据源无表结构").into()),
         }
     }
 
@@ -1186,10 +1189,10 @@ async fn resolve_mysql_db(
             Backend::ClickHouse(st) => crate::clickhouse::count(st, None, table).await,
             Backend::Redis(_)
             | Backend::Rabbit(_)
-            | Backend::Kv(_) => Err("该数据源无表计数(中间件请用专属控制台)".into()),
+            | Backend::Kv(_) => Err(i18n::t!("This data source has no table counts (use the middleware console)", "该数据源无表计数(中间件请用专属控制台)").into()),
             #[cfg(feature = "heavy-mw")]
             Backend::Kafka(_) | Backend::Mqtt(_) => {
-                Err("该数据源无表计数(中间件请用专属控制台)".into())
+                Err(i18n::t!("This data source has no table counts (use the middleware console)", "该数据源无表计数(中间件请用专属控制台)").into())
             }
         }
     }

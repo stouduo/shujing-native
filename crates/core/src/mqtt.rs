@@ -61,7 +61,7 @@ pub async fn browse_snapshot(
     client
         .subscribe("#", QoS::AtMostOnce)
         .await
-        .map_err(|e| format!("MQTT 订阅失败: {e}"))?;
+        .map_err(|e| i18n::tf!("MQTT subscription failed: {e}", "MQTT 订阅失败: {e}"))?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(secs.max(1));
     // topic → (payload, bytes, retained);retained 优先保留
     let mut topics: std::collections::HashMap<String, (String, usize, bool, bool)> =
@@ -109,7 +109,7 @@ pub async fn publish(
     retain: bool,
 ) -> Result<usize, String> {
     if topic.trim().is_empty() {
-        return Err("topic 不能为空".into());
+        return Err(i18n::t!("The topic cannot be empty", "topic 不能为空").into());
     }
     let (client, mut evloop) = AsyncClient::new(opts(state, "shujing-publish"), 16);
     // 等 ConnAck 后发;QoS1 等 PubAck 确认
@@ -118,7 +118,7 @@ pub async fn publish(
     client
         .publish(topic, QoS::AtLeastOnce, retain, payload.as_bytes().to_vec())
         .await
-        .map_err(|e| format!("MQTT 发布失败: {e}"))?;
+        .map_err(|e| i18n::tf!("MQTT publish failed: {e}", "MQTT 发布失败: {e}"))?;
     sent = true;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
@@ -141,7 +141,7 @@ pub async fn publish(
     }
     let _ = client.disconnect().await;
     if !acked {
-        return Err("MQTT: 发布超时未确认".into());
+        return Err(i18n::t!("MQTT: the publish timed out without acknowledgment", "MQTT: 发布超时未确认").into());
     }
     Ok(payload.as_bytes().len())
 }

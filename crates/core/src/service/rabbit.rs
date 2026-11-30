@@ -55,30 +55,30 @@ impl Service {
         queue: &str,
         payload: &str,
     ) -> Result<(), String> {
-        let live = self.state.live(id).ok_or("连接未建立或已断开")?;
+        let live = self.state.live(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         let mut guard = live.lock().await;
         if !guard.info.perm().can_dml() {
-            return Err("连接权限不足:发送消息需要非只读权限".into());
+            return Err(i18n::t!("Insufficient permission: sending messages requires more than read-only", "连接权限不足:发送消息需要非只读权限").into());
         }
         match &mut guard.backend {
             crate::model::Backend::Rabbit(st) => {
                 crate::rabbit::publish(st, vhost, "", queue, payload).await
             }
-            _ => Err("非 RabbitMQ 连接".into()),
+            _ => Err(i18n::t!("Not a RabbitMQ connection", "非 RabbitMQ 连接").into()),
         }
     }
 
     /// MQTT:主题采样浏览(订阅 # secs 秒)
 
     pub async fn rabbit_purge(&self, id: &str, vhost: &str, queue: &str) -> Result<(), String> {
-        let live = self.state.live(id).ok_or("连接未建立或已断开")?;
+        let live = self.state.live(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         let mut guard = live.lock().await;
         if !guard.info.perm().can_dml() {
-            return Err("连接权限不足:清空队列需要非只读权限".into());
+            return Err(i18n::t!("Insufficient permission: purging queues requires more than read-only", "连接权限不足:清空队列需要非只读权限").into());
         }
         match &mut guard.backend {
             crate::model::Backend::Rabbit(st) => crate::rabbit::purge_queue(st, vhost, queue).await,
-            _ => Err("非 RabbitMQ 连接".into()),
+            _ => Err(i18n::t!("Not a RabbitMQ connection", "非 RabbitMQ 连接").into()),
         }
     }
 }

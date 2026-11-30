@@ -96,7 +96,7 @@ impl PluginManager {
                     description: String::new(),
                     dir: d.clone(),
                     ok: false,
-                    err: Some("缺少 plugin.toml".into()),
+                    err: Some(i18n::t!("plugin.toml is missing", "缺少 plugin.toml").into()),
                 });
                 modules.push(None);
                 continue;
@@ -118,13 +118,13 @@ impl PluginManager {
                 err: Some(err),
             };
             let Ok(bytes) = std::fs::read(&wasm_path) else {
-                plugins.push(bad("缺少 plugin.wasm".into()));
+                plugins.push(bad(i18n::t!("plugin.wasm is missing", "缺少 plugin.wasm").into()));
                 modules.push(None);
                 continue;
             };
             if let Some(expected) = &sha256 {
                 if !expected.is_empty() && expected.to_lowercase() != wasm_sha256(&bytes) {
-                    plugins.push(bad("sha256 校验失败(文件与清单不符)".into()));
+                    plugins.push(bad(i18n::t!("sha256 mismatch (file does not match the manifest)", "sha256 校验失败(文件与清单不符)").into()));
                     modules.push(None);
                     continue;
                 }
@@ -145,7 +145,7 @@ impl PluginManager {
                     modules.push(Some((engine, module)));
                 }
                 Err(e) => {
-                    plugins.push(bad(format!("wasm 编译失败: {e}")));
+                    plugins.push(bad(i18n::tf!("wasm compilation failed: {e}", "wasm 编译失败: {e}")));
                     modules.push(None);
                 }
             }
@@ -165,8 +165,8 @@ impl PluginManager {
     /// 运行插件:input = UTF-8 JSON;返回插件输出的 JSON 文本
     pub fn transform(&self, idx: usize, input: &str) -> Result<String, String> {
         let Some((engine, module)) = self.modules.get(idx).and_then(|m| m.as_ref()) else {
-            return Err(format!(
-                "插件 {} 不可用: {}",
+            return Err(i18n::tf!(
+                "Plugin {} unavailable: {}", "插件 {} 不可用: {}",
                 self.plugins[idx].name,
                 self.plugins[idx]
                     .err
@@ -177,53 +177,53 @@ impl PluginManager {
         let mut store = wasmi::Store::new(engine, ());
         store
             .set_fuel(FUEL_LIMIT)
-            .map_err(|e| format!("沙箱初始化失败: {e}"))?;
+            .map_err(|e| i18n::tf!("Sandbox initialization failed: {e}", "沙箱初始化失败: {e}"))?;
         let linker = wasmi::Linker::new(engine);
         let instance = linker
             .instantiate(&mut store, module)
             .and_then(|pre| pre.start(&mut store))
-            .map_err(|e| format!("插件初始化失败: {e}"))?;
+            .map_err(|e| i18n::tf!("Plugin initialization failed: {e}", "插件初始化失败: {e}"))?;
         let memory = instance
             .get_memory(&store, "memory")
-            .ok_or("插件缺少导出的 memory")?;
+            .ok_or(i18n::t!("The plugin does not export memory", "插件缺少导出的 memory"))?;
         let alloc = instance
             .get_typed_func::<i32, i32>(&store, "alloc")
-            .map_err(|_| "插件缺少导出的 alloc(i32)->i32")?;
+            .map_err(|_| i18n::t!("The plugin does not export alloc(i32)->i32", "插件缺少导出的 alloc(i32)->i32"))?;
         let transform = instance
             .get_typed_func::<(i32, i32), i32>(&store, "transform")
-            .map_err(|_| "插件缺少导出的 transform(i32,i32)->i32")?;
+            .map_err(|_| i18n::t!("The plugin does not export transform(i32,i32)->i32", "插件缺少导出的 transform(i32,i32)->i32"))?;
 
         let input = input.as_bytes();
         let in_ptr = alloc
             .call(&mut store, input.len() as i32)
-            .map_err(|e| format!("插件 alloc 失败: {e}"))?;
+            .map_err(|e| i18n::tf!("Plugin alloc failed: {e}", "插件 alloc 失败: {e}"))?;
         memory
             .write(&mut store, in_ptr as usize, input)
-            .map_err(|e| format!("插件内存写入失败: {e}"))?;
+            .map_err(|e| i18n::tf!("Failed to write plugin memory: {e}", "插件内存写入失败: {e}"))?;
         let out_ptr = transform
             .call(&mut store, (in_ptr, input.len() as i32))
             .map_err(|e| {
                 let fuel_left = store.get_fuel().unwrap_or(u64::MAX);
                 if fuel_left == 0 {
-                    "插件执行超限(燃料耗尽,疑似死循环)".to_string()
+                    i18n::t!("Plugin execution exceeded its limit (fuel exhausted; likely an infinite loop)", "插件执行超限(燃料耗尽,疑似死循环)").to_string()
                 } else {
-                    format!("插件执行失败: {e}")
+                    i18n::tf!("Plugin execution failed: {e}", "插件执行失败: {e}")
                 }
             })?;
         let mut len_buf = [0u8; 4];
         memory
             .read(&store, out_ptr as usize, &mut len_buf)
-            .map_err(|e| format!("插件输出读取失败: {e}"))?;
+            .map_err(|e| i18n::tf!("Failed to read plugin output: {e}", "插件输出读取失败: {e}"))?;
         let out_len =
             u32::from_le_bytes(len_buf) as usize;
         if out_len > 64 * 1024 * 1024 {
-            return Err("插件输出超大(>64MB),已拒绝".into());
+            return Err(i18n::t!("Plugin output too large (>64 MB); rejected", "插件输出超大(>64MB),已拒绝").into());
         }
         let mut out_buf = vec![0u8; out_len];
         memory
             .read(&store, out_ptr as usize + 4, &mut out_buf)
-            .map_err(|e| format!("插件输出读取失败: {e}"))?;
-        String::from_utf8(out_buf).map_err(|_| "插件输出不是 UTF-8".into())
+            .map_err(|e| i18n::tf!("Failed to read plugin output: {e}", "插件输出读取失败: {e}"))?;
+        String::from_utf8(out_buf).map_err(|_| i18n::t!("Plugin output is not UTF-8", "插件输出不是 UTF-8").into())
     }
 }
 
@@ -414,12 +414,12 @@ impl DriverAgent {
         }
         if !plugin.sha256.is_empty() {
             let Ok(bytes) = std::fs::read(&exec_path) else {
-                return Err(format!("驱动插件可执行文件读取失败: {}", exec_path.display()));
+                return Err(i18n::tf!("Failed to read the driver-plugin executable: {}", "驱动插件可执行文件读取失败: {}", exec_path.display()));
             };
             let actual = wasm_sha256(&bytes);
             if actual != plugin.sha256.to_lowercase() {
-                return Err(format!(
-                    "驱动插件 sha256 校验失败(清单与文件不符): {}",
+                return Err(i18n::tf!(
+                    "Driver-plugin sha256 mismatch (manifest vs file): {}", "驱动插件 sha256 校验失败(清单与文件不符): {}",
                     exec_path.display()
                 ));
             }
@@ -447,9 +447,9 @@ impl DriverAgent {
         }
         let mut child = cmd
             .spawn()
-            .map_err(|e| format!("驱动插件启动失败({}): {e}", exec_path.display()))?;
-        let stdin = child.stdin.take().ok_or("agent stdin 缺失")?;
-        let stdout = child.stdout.take().ok_or("agent stdout 缺失")?;
+            .map_err(|e| i18n::tf!("Failed to start the driver plugin ({}): {e}", "驱动插件启动失败({}): {e}", exec_path.display()))?;
+        let stdin = child.stdin.take().ok_or(i18n::t!("agent stdin is missing", "agent stdin 缺失"))?;
+        let stdout = child.stdout.take().ok_or(i18n::t!("agent stdout is missing", "agent stdout 缺失"))?;
         let stderr = child.stderr.take();
         if let Some(stderr) = stderr {
             // stderr 后台收集(环形 100 行):call 失败时附进错误信息,agent 调试可见
@@ -484,9 +484,9 @@ impl DriverAgent {
         let pong: serde_json::Value = agent
             .call("ping", &serde_json::json!({}))
             .await
-            .map_err(|e| format!("驱动插件握手失败: {e}"))?;
+            .map_err(|e| i18n::tf!("Driver-plugin handshake failed: {e}", "驱动插件握手失败: {e}"))?;
         if pong.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-            return Err("驱动插件握手失败(ping 未回 ok)".into());
+            return Err(i18n::t!("Driver-plugin handshake failed (ping did not answer ok)", "驱动插件握手失败(ping 未回 ok)").into());
         }
         Ok(agent)
     }
@@ -505,8 +505,8 @@ impl DriverAgent {
             Ok(Ok(r)) => Ok(r),
             Ok(Err(e)) => Err(self.with_stderr_tail(e).await),
             Err(_) => Err(self
-                .with_stderr_tail(format!(
-                    "驱动插件 {} 请求超时(60s):方法 {method}",
+                .with_stderr_tail(i18n::tf!(
+                    "Driver plugin {} request timed out (60 s): method {method}", "驱动插件 {} 请求超时(60s):方法 {method}",
                     self.plugin_name
                 ))
                 .await),
@@ -533,7 +533,7 @@ impl DriverAgent {
             .map_err(|e| e.to_string())?
             .is_some()
         {
-            return Err(format!("驱动插件 {} 进程已退出", self.plugin_name));
+            return Err(i18n::tf!("Driver plugin {} process has exited", "驱动插件 {} 进程已退出", self.plugin_name));
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let line = serde_json::json!({
@@ -546,25 +546,25 @@ impl DriverAgent {
         self.stdin
             .write_all(line.as_bytes())
             .await
-            .map_err(|e| format!("驱动插件写失败: {e}"))?;
-        self.stdin.write_all(b"\n").await.map_err(|e| format!("驱动插件写失败: {e}"))?;
-        self.stdin.flush().await.map_err(|e| format!("驱动插件写失败: {e}"))?;
+            .map_err(|e| i18n::tf!("Driver-plugin write failed: {e}", "驱动插件写失败: {e}"))?;
+        self.stdin.write_all(b"\n").await.map_err(|e| i18n::tf!("Driver-plugin write failed: {e}", "驱动插件写失败: {e}"))?;
+        self.stdin.flush().await.map_err(|e| i18n::tf!("Driver-plugin write failed: {e}", "驱动插件写失败: {e}"))?;
         loop {
             let mut buf = String::new();
             let n = self
                 .stdout
                 .read_line(&mut buf)
                 .await
-                .map_err(|e| format!("驱动插件读失败: {e}"))?;
+                .map_err(|e| i18n::tf!("Driver-plugin read failed: {e}", "驱动插件读失败: {e}"))?;
             if n == 0 {
-                return Err(format!("驱动插件 {} 意外退出", self.plugin_name));
+                return Err(i18n::tf!("Driver plugin {} exited unexpectedly", "驱动插件 {} 意外退出", self.plugin_name));
             }
             let buf = buf.trim();
             if buf.is_empty() {
                 continue;
             }
             let v: serde_json::Value = serde_json::from_str(buf)
-                .map_err(|e| format!("驱动插件回包不是 JSON: {e}"))?;
+                .map_err(|e| i18n::tf!("Driver-plugin reply is not JSON: {e}", "驱动插件回包不是 JSON: {e}"))?;
             let rid = v.get("id").and_then(|x| x.as_u64());
             if rid != Some(id) {
                 continue; // 非本请求的回包(如通知)跳过
@@ -573,8 +573,8 @@ impl DriverAgent {
                 let msg = err
                     .get("message")
                     .and_then(|m| m.as_str())
-                    .unwrap_or("未知错误");
-                return Err(self.with_stderr_tail(format!("驱动插件错误: {msg}")).await);
+                    .unwrap_or(i18n::t!("Unknown error", "未知错误"));
+                return Err(self.with_stderr_tail(i18n::tf!("Driver-plugin error: {msg}", "驱动插件错误: {msg}")).await);
             }
             return Ok(v.get("result").cloned().unwrap_or(serde_json::Value::Null));
         }
@@ -646,11 +646,11 @@ impl DriverSession {
         let result = agent
             .call("connect", params)
             .await
-            .map_err(|e| format!("驱动插件连接失败: {e}"))?;
+            .map_err(|e| i18n::tf!("Driver-plugin connection failed: {e}", "驱动插件连接失败: {e}"))?;
         let version = result
             .get("version")
             .and_then(|v| v.as_str())
-            .unwrap_or("插件驱动")
+            .unwrap_or(i18n::t!("Plugin driver", "插件驱动"))
             .to_string();
         Ok(Self {
             plugin: plugin.clone(),
@@ -670,7 +670,7 @@ impl DriverSession {
     ) -> Result<serde_json::Value, String> {
         let mut guard = self.agent.lock().await;
         let Some(agent) = guard.as_mut() else {
-            return Err("驱动插件 agent 无实例".into());
+            return Err(i18n::t!("Driver-plugin agent has no instance", "驱动插件 agent 无实例").into());
         };
         let r = agent.call(method, params).await;
         let dead = matches!(&r, Err(e) if e.contains("意外退出") || e.contains("进程已退出") || e.contains("写失败"));

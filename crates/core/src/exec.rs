@@ -994,10 +994,10 @@ impl Backend {
                 }
                 r
             }
-            Backend::Redis(_) => Err("Redis 请使用专门的命令通道".into()),
+            Backend::Redis(_) => Err(i18n::t!("Redis uses its dedicated command channel instead", "Redis 请使用专门的命令通道").into()),
             #[cfg(feature = "heavy-mw")]
             Backend::Mongo(_) => {
-                Err("MongoDB 不支持 SQL 查询(浏览集合用数据页;过滤输入 JSON 对象)".into())
+                Err(i18n::t!("MongoDB does not support SQL (browse collections in the data page; filters take a JSON object)", "MongoDB 不支持 SQL 查询(浏览集合用数据页;过滤输入 JSON 对象)").into())
             }
             Backend::Mssql(st) => {
                 let r = crate::mssql::query(st, sql, max).await?;
@@ -1018,10 +1018,10 @@ impl Backend {
             // 中间件族(Kafka/Rabbit/Mqtt/后续新增)统一无 SQL 执行面
             Backend::Rabbit(_)
             | Backend::Redis(_)
-            | Backend::Kv(_) => Err("该数据源无 SQL 执行面(浏览请用专属控制台)".into()),
+            | Backend::Kv(_) => Err(i18n::t!("This data source has no SQL surface (use its dedicated console to browse)", "该数据源无 SQL 执行面(浏览请用专属控制台)").into()),
             #[cfg(feature = "heavy-mw")]
             Backend::Kafka(_) | Backend::Mqtt(_) => {
-                Err("该数据源无 SQL 执行面(浏览请用专属控制台)".into())
+                Err(i18n::t!("This data source has no SQL surface (use its dedicated console to browse)", "该数据源无 SQL 执行面(浏览请用专属控制台)").into())
             }
         }
     }

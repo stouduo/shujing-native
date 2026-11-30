@@ -66,8 +66,8 @@ pub fn append(path: &Path, entry: &HistoryEntry, max: usize) -> Result<(), Strin
             .create(true)
             .append(true)
             .open(path)
-            .map_err(|e| format!("历史写入失败: {e}"))?;
-        writeln!(f, "{line}").map_err(|e| format!("历史写入失败: {e}"))?;
+            .map_err(|e| i18n::tf!("Failed to write history: {e}", "历史写入失败: {e}"))?;
+        writeln!(f, "{line}").map_err(|e| i18n::tf!("Failed to write history: {e}", "历史写入失败: {e}"))?;
     }
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     if size > 512 * 1024 {
@@ -79,7 +79,7 @@ pub fn append(path: &Path, entry: &HistoryEntry, max: usize) -> Result<(), Strin
             out.push_str(&l);
             out.push('\n');
         }
-        std::fs::write(path, out).map_err(|e| format!("历史写入失败: {e}"))?;
+        std::fs::write(path, out).map_err(|e| i18n::tf!("Failed to write history: {e}", "历史写入失败: {e}"))?;
     }
     Ok(())
 }

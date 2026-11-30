@@ -30,7 +30,7 @@ pub async fn search_tables(
 ) -> Result<Vec<SearchHit>, String> {
     let kw = keyword.trim();
     if kw.is_empty() {
-        return Err("关键词为空".into());
+        return Err(i18n::t!("The keyword is empty", "关键词为空").into());
     }
     let mysql = info.db_type == crate::model::DbType::MySql;
     let pg = info.db_type == crate::model::DbType::Postgres;

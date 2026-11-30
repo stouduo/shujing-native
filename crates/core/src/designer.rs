@@ -249,8 +249,8 @@ pub fn designer_sql(
                     let base_null_changed =
                         base.map(|b| b.nullable != c.nullable).unwrap_or(false);
                     if base_type_changed || base_null_changed {
-                        warnings.push(format!(
-                            "「{}」是自增列(SERIAL 伪类型),类型/可空修改需重建列,已跳过",
+                        warnings.push(i18n::tf!(
+                            "\"{}\" is an auto-increment column (SERIAL pseudo-type); changing its type/nullability requires rebuilding the column — skipped", "「{}」是自增列(SERIAL 伪类型),类型/可空修改需重建列,已跳过",
                             c.name
                         ));
                     }
@@ -305,7 +305,7 @@ pub fn designer_sql(
                 }
             }
             DbType::Sqlite | DbType::DuckDB => {
-                warnings.push(format!("SQLite/DuckDB 无法修改已有列「{}」,已跳过", c.name));
+                warnings.push(i18n::tf!("SQLite/DuckDB cannot ALTER existing columns; \"{}\" was skipped", "SQLite/DuckDB 无法修改已有列「{}」,已跳过", c.name));
             }
             DbType::Redis
             | DbType::Mongo
@@ -334,7 +334,7 @@ pub fn designer_sql(
         }
     }
     if alters.is_empty() && warnings.is_empty() {
-        warnings.push("没有可保存的变更".to_string());
+        warnings.push(i18n::t!("No changes to save", "没有可保存的变更").to_string());
     }
     DesignerSql {
         create: None,

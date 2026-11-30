@@ -42,7 +42,7 @@ pub fn import_connections(text: &str) -> Result<Vec<ConnInfo>, String> {
     } else if t.starts_with('<') {
         parse_navicat_ncx(text)
     } else {
-        Err("无法识别的文件格式:需要 DBeaver 连接导出(JSON)或 Navicat .ncx(XML)".into())
+        Err(i18n::t!("Unrecognized file format: a DBeaver connection export (JSON) or a Navicat .ncx (XML) is required", "无法识别的文件格式:需要 DBeaver 连接导出(JSON)或 Navicat .ncx(XML)").into())
     }
 }
 
@@ -86,11 +86,11 @@ fn cfg_str<'a>(cfg: &'a serde_json::Value, keys: &[&str]) -> Option<String> {
 
 fn parse_dbeaver_json(text: &str) -> Result<Vec<ConnInfo>, String> {
     let root: serde_json::Value =
-        serde_json::from_str(text).map_err(|e| format!("JSON 解析失败: {e}"))?;
+        serde_json::from_str(text).map_err(|e| i18n::tf!("JSON parsing failed: {e}", "JSON 解析失败: {e}"))?;
     let conns_obj = root
         .get("connections")
         .and_then(|v| v.as_object())
-        .ok_or("JSON 里没有 connections 对象(需要 DBeaver 的 DataSources.json)")?;
+        .ok_or(i18n::t!("No connections object in the JSON (DBeaver DataSources.json expected)", "JSON 里没有 connections 对象(需要 DBeaver 的 DataSources.json)"))?;
     let mut out = Vec::new();
     let mut skipped = Vec::new();
     for (id, v) in conns_obj {
@@ -289,7 +289,7 @@ fn parse_navicat_ncx(text: &str) -> Result<Vec<ConnInfo>, String> {
         });
     }
     if out.is_empty() {
-        return Err("NCX 里没有可识别的连接(仅支持 MYSQL/POSTGRESQL/SQLITE/REDIS)".into());
+        return Err(i18n::t!("No recognized connections in the NCX (only MYSQL/POSTGRESQL/SQLITE/REDIS)", "NCX 里没有可识别的连接(仅支持 MYSQL/POSTGRESQL/SQLITE/REDIS)").into());
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)

@@ -36,7 +36,7 @@ pub fn export_xlsx(
             }
         }
     }
-    wb.save(path).map_err(|e| format!("写入 xlsx 失败: {e}"))
+    wb.save(path).map_err(|e| i18n::tf!("Failed to write the xlsx: {e}", "写入 xlsx 失败: {e}"))
 }
 
 /// 整数字符串按 f64 往返无损且不带前导零/正号(如 "123"、"-45"、小数)
@@ -61,15 +61,15 @@ fn numeric_roundtrip(v: &str) -> bool {
 pub fn parse_xlsx(path: &str) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
     use calamine::{Reader, Xlsx};
     let mut wb: Xlsx<_> =
-        calamine::open_workbook(path).map_err(|e| format!("打开 xlsx 失败: {e}"))?;
+        calamine::open_workbook(path).map_err(|e| i18n::tf!("Failed to open the xlsx: {e}", "打开 xlsx 失败: {e}"))?;
     let range = wb
         .worksheet_range_at(0)
-        .ok_or("xlsx 中没有工作表")?
-        .map_err(|e| format!("读取 xlsx 失败: {e}"))?;
+        .ok_or(i18n::t!("The xlsx has no worksheets", "xlsx 中没有工作表"))?
+        .map_err(|e| i18n::tf!("Failed to read the xlsx: {e}", "读取 xlsx 失败: {e}"))?;
     let mut rows_iter = range.rows();
     let header = rows_iter
         .next()
-        .ok_or("文件为空")?
+        .ok_or(i18n::t!("The file is empty", "文件为空"))?
         .iter()
         .map(cell_to_string)
         .collect();
@@ -119,7 +119,7 @@ pub async fn import_table_file(
         }
     })
     .await
-    .map_err(|e| format!("解析任务失败: {e}"))??;
+    .map_err(|e| i18n::tf!("Failed to parse the task: {e}", "解析任务失败: {e}"))??;
     crate::composite::import_rows(service, info, imp, rows).await
 }
 

@@ -71,17 +71,17 @@ pub fn diff_structures(src: &TableStructure, dst: &TableStructure) -> TableDiff 
             None => added.push(c.clone()),
             Some(d) => {
                 if c.data_type != d.data_type {
-                    changed.push(ColumnChange { name: c.name.clone(), field: "类型".into(), src: c.data_type.clone(), dst: d.data_type.clone() });
+                    changed.push(ColumnChange { name: c.name.clone(), field: i18n::t!("type", "类型").into(), src: c.data_type.clone(), dst: d.data_type.clone() });
                 }
                 if c.nullable != d.nullable {
-                    changed.push(ColumnChange { name: c.name.clone(), field: "可空".into(), src: c.nullable.to_string(), dst: d.nullable.to_string() });
+                    changed.push(ColumnChange { name: c.name.clone(), field: i18n::t!("nullability", "可空").into(), src: c.nullable.to_string(), dst: d.nullable.to_string() });
                 }
                 let (sd, dd) = (c.default.clone().unwrap_or_default(), d.default.clone().unwrap_or_default());
                 if sd != dd {
-                    changed.push(ColumnChange { name: c.name.clone(), field: "默认值".into(), src: sd, dst: dd });
+                    changed.push(ColumnChange { name: c.name.clone(), field: i18n::t!("default", "默认值").into(), src: sd, dst: dd });
                 }
                 if c.comment != d.comment {
-                    changed.push(ColumnChange { name: c.name.clone(), field: "注释".into(), src: c.comment.clone(), dst: d.comment.clone() });
+                    changed.push(ColumnChange { name: c.name.clone(), field: i18n::t!("comment", "注释").into(), src: c.comment.clone(), dst: d.comment.clone() });
                 }
             }
         }
@@ -117,9 +117,9 @@ pub async fn diff_tables(
         .list_saved_connections()
         .into_iter()
         .find(|c| c.id == dc)
-        .ok_or("目标连接不存在")?;
+        .ok_or(i18n::t!("Target connection not found", "目标连接不存在"))?;
     if d_info.db_type == DbType::Sqlite {
-        diff.warnings.push("SQLite 不支持 ALTER 修改列,仅列出差异".into());
+        diff.warnings.push(i18n::t!("SQLite cannot ALTER columns; differences are listed only", "SQLite 不支持 ALTER 修改列,仅列出差异").into());
     } else {
         let dst_cols = target_specs_aligned(&s_struct, &d_struct);
         let dst_baseline = columns_from_structure(&d_struct);

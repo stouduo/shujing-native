@@ -26,7 +26,7 @@ impl Service {
         json: &str,
     ) -> Result<String, String> {
         if self.list_saved_connections().iter().any(|c| c.id == id && !c.perm().can_dml()) {
-        return Err("只读连接不允许写入文档".into());
+        return Err(i18n::t!("Read-only connections cannot write documents", "只读连接不允许写入文档").into());
     }
     backend_dispatch!(self, id, Mongo(st) => {
                 crate::mongo::insert_doc(st, database, collection, json).await
@@ -44,7 +44,7 @@ impl Service {
         json: &str,
     ) -> Result<(), String> {
         if self.list_saved_connections().iter().any(|c| c.id == id && !c.perm().can_dml()) {
-        return Err("只读连接不允许写入文档".into());
+        return Err(i18n::t!("Read-only connections cannot write documents", "只读连接不允许写入文档").into());
     }
     backend_dispatch!(self, id, Mongo(st) => {
                 crate::mongo::replace_doc(st, database, collection, doc_id, json).await
@@ -61,7 +61,7 @@ impl Service {
         doc_id: &str,
     ) -> Result<(), String> {
         if self.list_saved_connections().iter().any(|c| c.id == id && !c.perm().can_dml()) {
-        return Err("只读连接不允许删除文档".into());
+        return Err(i18n::t!("Read-only connections cannot delete documents", "只读连接不允许删除文档").into());
     }
     backend_dispatch!(self, id, Mongo(st) => {
                 crate::mongo::delete_doc(st, database, collection, doc_id).await
@@ -95,7 +95,7 @@ impl Service {
         name: Option<&str>,
     ) -> Result<String, String> {
         if self.list_saved_connections().iter().any(|c| c.id == id && !c.perm().can_ddl()) {
-        return Err("连接权限不足:创建索引是结构变更,需要完整权限".into());
+        return Err(i18n::t!("Insufficient permission: creating indexes is a schema change and requires full permission", "连接权限不足:创建索引是结构变更,需要完整权限").into());
     }
     backend_dispatch!(self, id, Mongo(st) => {
                 crate::mongo::create_index(st, database, collection, fields, unique, ttl_secs, name)
@@ -113,7 +113,7 @@ impl Service {
         name: &str,
     ) -> Result<(), String> {
         if self.list_saved_connections().iter().any(|c| c.id == id && !c.perm().can_ddl()) {
-        return Err("连接权限不足:删除索引是结构变更,需要完整权限".into());
+        return Err(i18n::t!("Insufficient permission: dropping indexes is a schema change and requires full permission", "连接权限不足:删除索引是结构变更,需要完整权限").into());
     }
     backend_dispatch!(self, id, Mongo(st) => {
                 crate::mongo::drop_index(st, database, collection, name).await
@@ -130,7 +130,7 @@ impl Service {
         json: &str,
     ) -> Result<usize, String> {
         if self.list_saved_connections().iter().any(|c| c.id == id && !c.perm().can_dml()) {
-        return Err("只读连接不允许导入文档".into());
+        return Err(i18n::t!("Read-only connections cannot import documents", "只读连接不允许导入文档").into());
     }
     backend_dispatch!(self, id, Mongo(st) => {
                 crate::mongo::import_docs(st, database, collection, json).await
@@ -161,7 +161,7 @@ impl Service {
         csv_raw: &str,
     ) -> Result<usize, String> {
         if self.list_saved_connections().iter().any(|c| c.id == id && !c.perm().can_dml()) {
-        return Err("只读连接不允许导入文档".into());
+        return Err(i18n::t!("Read-only connections cannot import documents", "只读连接不允许导入文档").into());
     }
     backend_dispatch!(self, id, Mongo(st) => {
                 crate::mongo::import_docs_csv(st, database, collection, csv_raw).await

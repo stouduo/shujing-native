@@ -35,14 +35,14 @@ pub async fn connect(
             let name = info
                 .plugin
                 .clone()
-                .ok_or("未指定驱动插件名")?;
+                .ok_or(i18n::t!("No driver plugin name given", "未指定驱动插件名"))?;
             let dir = crate::plugins::plugin_dir();
             let drivers = crate::plugins::scan_drivers(&dir);
             let drv = drivers
                 .iter()
                 .find(|d| d.name.as_str() == name.as_str() || d.db_types.iter().any(|t| t.as_str() == name.as_str()))
                 .ok_or_else(|| {
-                    format!("驱动插件 {name} 未安装(应位于 {}/<名>/plugin.toml)", dir.display())
+                    i18n::tf!("Driver plugin {name} is not installed (expected at {}/<name>/plugin.toml)", "驱动插件 {name} 未安装(应位于 {}/<名>/plugin.toml)", dir.display())
                 })?;
             let params = serde_json::json!({
                 "host": info.host,
@@ -56,10 +56,10 @@ pub async fn connect(
         }
         #[cfg(not(feature = "heavy-mw"))]
         DbType::Plugin => {
-            Err("此构建未包含驱动插件支持(桌面完整版包含)".into())
+            Err(i18n::t!("This build does not include driver-plugin support (the full desktop build does)", "此构建未包含驱动插件支持(桌面完整版包含)").into())
         }
         DbType::Rabbit => {
-            let host = req(&info.host, "缺少 RabbitMQ management 地址")?;
+            let host = req(&info.host, i18n::t!("Missing RabbitMQ management address", "缺少 RabbitMQ management 地址"))?;
             let port = info.port.unwrap_or(15672);
             // host 含 : 视为完整 management 地址;否则 host:port
             let base = if host.starts_with("http://") || host.starts_with("https://") {
@@ -87,7 +87,7 @@ pub async fn connect(
         }
         #[cfg(feature = "heavy-mw")]
         DbType::Mqtt => {
-            let host = req(&info.host, "缺少 MQTT broker 地址")?;
+            let host = req(&info.host, i18n::t!("Missing MQTT broker address", "缺少 MQTT broker 地址"))?;
             let port = info.port.unwrap_or(1883);
             let user = info
                 .user
@@ -105,7 +105,7 @@ pub async fn connect(
             Ok(Backend::Mqtt(st))
         }
         DbType::Nacos | DbType::Consul | DbType::Etcd => {
-            let host = req(&info.host, "缺少配置中心地址")?;
+            let host = req(&info.host, i18n::t!("Missing config-center address", "缺少配置中心地址"))?;
             let default_port = match info.db_type {
                 DbType::Nacos => 8848,
                 DbType::Consul => 8500,
@@ -146,7 +146,7 @@ pub async fn connect(
         }
         #[cfg(feature = "heavy-mw")]
         DbType::Kafka => {
-            let host = req(&info.host, "缺少 Kafka bootstrap 地址")?;
+            let host = req(&info.host, i18n::t!("Missing Kafka bootstrap address", "缺少 Kafka bootstrap 地址"))?;
             let port = info.port.unwrap_or(9092);
             let addr = if host.contains(':') {
                 host.to_string()
@@ -157,37 +157,37 @@ pub async fn connect(
             Ok(Backend::Kafka(st))
         }
         DbType::Sqlite => {
-            let path = req(&info.file_path, "缺少 SQLite 数据库文件路径")?;
+            let path = req(&info.file_path, i18n::t!("Missing SQLite database file path", "缺少 SQLite 数据库文件路径"))?;
             // 路径必须已存在:Connection::open 默认带 CREATE,打错的路径会静默
             // 新建空库(随后 SELECT 1 校验照样通过,用户以为连上了真库)
             if !std::path::Path::new(path).exists() {
-                return Err(format!("文件不存在: {path}(不会自动新建数据库文件)"));
+                return Err(i18n::tf!("File does not exist: {path} (a database file is never created automatically)", "文件不存在: {path}(不会自动新建数据库文件)"));
             }
             let conn = rusqlite::Connection::open(path)
-                .map_err(|e| format!("打开 SQLite 文件失败: {e}"))?;
+                .map_err(|e| i18n::tf!("Failed to open the SQLite file: {e}", "打开 SQLite 文件失败: {e}"))?;
             let _ = conn.busy_timeout(Duration::from_secs(5));
             // WAL 失败(比如内存库/网络盘)不影响使用
             let _ = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0));
             let _ = conn.execute_batch("PRAGMA foreign_keys=ON");
             conn.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))
-                .map_err(|e| format!("该文件不是有效的 SQLite 数据库: {e}"))?;
+                .map_err(|e| i18n::tf!("The file is not a valid SQLite database: {e}", "该文件不是有效的 SQLite 数据库: {e}"))?;
             Ok(Backend::Sqlite(conn))
         }
         DbType::DuckDB => {
-            let path = req(&info.file_path, "缺少 DuckDB 数据库文件路径")?;
+            let path = req(&info.file_path, i18n::t!("Missing DuckDB database file path", "缺少 DuckDB 数据库文件路径"))?;
             if !std::path::Path::new(path).exists() {
-                return Err(format!("文件不存在: {path}(不会自动新建数据库文件)"));
+                return Err(i18n::tf!("File does not exist: {path} (a database file is never created automatically)", "文件不存在: {path}(不会自动新建数据库文件)"));
             }
             let conn = duckdb::Connection::open(path)
-                .map_err(|e| format!("打开 DuckDB 文件失败: {e}"))?;
+                .map_err(|e| i18n::tf!("Failed to open the DuckDB file: {e}", "打开 DuckDB 文件失败: {e}"))?;
             conn.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))
-                .map_err(|e| format!("该文件不是有效的 DuckDB 数据库: {e}"))?;
+                .map_err(|e| i18n::tf!("The file is not a valid DuckDB database: {e}", "该文件不是有效的 DuckDB 数据库: {e}"))?;
             Ok(Backend::DuckDB(conn))
         }
         DbType::MySql => {
-            let host = req(&info.host, "缺少主机地址")?;
+            let host = req(&info.host, i18n::t!("Missing host address", "缺少主机地址"))?;
             let port = info.port.unwrap_or(3306);
-            let user = req(&info.user, "缺少用户名")?;
+            let user = req(&info.user, i18n::t!("Missing username", "缺少用户名"))?;
             let pass = info.password.as_deref().unwrap_or("");
             let db = info.database.as_deref().map(str::trim).filter(|s| !s.is_empty());
             // 连接池:多标签页并发查询不再互斥排队;保持 2 条热连接
@@ -211,12 +211,12 @@ pub async fn connect(
                     pool.get_conn(),
                 )
                 .await
-                .map_err(|_| "连接 MySQL 超时(8 秒): 请检查主机/端口/防火墙".to_string())?
-                .map_err(|e| format!("连接 MySQL 失败: {e}"))?;
+                .map_err(|_| i18n::t!("MySQL connection timed out (8 s): check the host/port/firewall", "连接 MySQL 超时(8 秒): 请检查主机/端口/防火墙").to_string())?
+                .map_err(|e| i18n::tf!("MySQL connection failed: {e}", "连接 MySQL 失败: {e}"))?;
                 probe
                     .query_drop("SELECT 1")
                     .await
-                    .map_err(|e| format!("MySQL 探活失败: {e}"))?;
+                    .map_err(|e| i18n::tf!("MySQL liveness check failed: {e}", "MySQL 探活失败: {e}"))?;
             }
             Ok(Backend::MySql(crate::model::MySqlPool {
                 pool,
@@ -228,7 +228,7 @@ pub async fn connect(
             }))
         }
         DbType::Redis => {
-            let host = req(&info.host, "缺少主机地址")?;
+            let host = req(&info.host, i18n::t!("Missing host address", "缺少主机地址"))?;
             let port = info.port.unwrap_or(6379);
             let pass = info.password.as_deref();
             let db_idx: i64 = info
@@ -250,15 +250,15 @@ pub async fn connect(
                 .collect();
             let auth = (!enc.is_empty()).then(|| format!(":{enc}@")).unwrap_or_default();
             let url = format!("redis://{auth}{host}:{port}/{db_idx}");
-            let client = redis::Client::open(url).map_err(|e| format!("Redis 地址无效: {e}"))?;
+            let client = redis::Client::open(url).map_err(|e| i18n::tf!("Invalid Redis address: {e}", "Redis 地址无效: {e}"))?;
             // 试连 + PING(用 ConnectionManager 验证,与运行期连接类型一致)
             let mut con = redis::aio::ConnectionManager::new(client.clone())
                 .await
-                .map_err(|e| format!("连接 Redis 失败: {e}"))?;
+                .map_err(|e| i18n::tf!("Redis connection failed: {e}", "连接 Redis 失败: {e}"))?;
             redis::cmd("PING")
                 .query_async::<String>(&mut con)
                 .await
-                .map_err(|e| format!("Redis PING 失败: {e}"))?;
+                .map_err(|e| i18n::tf!("Redis PING failed: {e}", "Redis PING 失败: {e}"))?;
             Ok(Backend::Redis(crate::model::RedisState {
                 client,
                 con: tokio::sync::Mutex::new(None),
@@ -266,14 +266,14 @@ pub async fn connect(
             }))
         }
         DbType::Postgres => {
-            let host = req(&info.host, "缺少主机地址")?;
+            let host = req(&info.host, i18n::t!("Missing host address", "缺少主机地址"))?;
             let port = info.port.unwrap_or(5432);
-            let user = req(&info.user, "缺少用户名")?;
+            let user = req(&info.user, i18n::t!("Missing username", "缺少用户名"))?;
             let pass = info.password.as_deref().unwrap_or("");
             // 数据库可选:不填默认连 postgres 库
             let db = info.database.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("postgres");
-            let cfg = format!(
-                "host={} port={} user={} password={} dbname={} connect_timeout=8 application_name=数镜",
+            let cfg = i18n::tf!(
+                "host={} port={} user={} password={} dbname={} connect_timeout=8 application_name=shujing", "host={} port={} user={} password={} dbname={} connect_timeout=8 application_name=数镜",
                 pg_quote(host),
                 port,
                 pg_quote(user),
@@ -300,8 +300,8 @@ pub async fn connect(
                 }
             }
             if clients.is_empty() {
-                return Err(format!(
-                    "连接 PostgreSQL 失败: {}",
+                return Err(i18n::tf!(
+                    "PostgreSQL connection failed: {}", "连接 PostgreSQL 失败: {}",
                     last_err.map(|e| e.to_string()).unwrap_or_default()
                 ));
             }
@@ -317,9 +317,9 @@ pub async fn connect(
             }))
         }
         DbType::Mssql => {
-            let host = req(&info.host, "缺少 SQL Server 主机地址")?;
+            let host = req(&info.host, i18n::t!("Missing SQL Server host address", "缺少 SQL Server 主机地址"))?;
             let port = info.port.unwrap_or(1433);
-            let user = req(&info.user, "缺少用户名")?;
+            let user = req(&info.user, i18n::t!("Missing username", "缺少用户名"))?;
             let pass = info.password.as_deref().unwrap_or("");
             let db = info.database.as_deref().map(str::trim).filter(|s| !s.is_empty());
             let mut clients = Vec::new();
@@ -333,11 +333,11 @@ pub async fn connect(
                 {
                     Ok(Ok(t)) => t,
                     Ok(Err(e)) => {
-                        last_err = Some(format!("TCP 连接失败: {e}"));
+                        last_err = Some(i18n::tf!("TCP connection failed: {e}", "TCP 连接失败: {e}"));
                         break;
                     }
                     Err(_) => {
-                        last_err = Some("连接 SQL Server 超时(8s)".into());
+                        last_err = Some(i18n::t!("SQL Server connection timed out (8 s)", "连接 SQL Server 超时(8s)").into());
                         break;
                     }
                 };
@@ -357,14 +357,14 @@ pub async fn connect(
                 match tiberius::Client::connect(config, tcp.compat_write()).await {
                     Ok(c) => clients.push(tokio::sync::Mutex::new(c)),
                     Err(e) => {
-                        last_err = Some(format!("SQL Server 认证/握手失败: {e}"));
+                        last_err = Some(i18n::tf!("SQL Server auth/handshake failed: {e}", "SQL Server 认证/握手失败: {e}"));
                         break;
                     }
                 }
             }
             if clients.is_empty() {
-                return Err(format!(
-                    "连接 SQL Server 失败: {}",
+                return Err(i18n::tf!(
+                    "SQL Server connection failed: {}", "连接 SQL Server 失败: {}",
                     last_err.unwrap_or_default()
                 ));
             }
@@ -387,7 +387,7 @@ pub async fn connect(
             }))
         }
         DbType::ClickHouse => {
-            let host = req(&info.host, "缺少 ClickHouse 主机地址")?;
+            let host = req(&info.host, i18n::t!("Missing ClickHouse host address", "缺少 ClickHouse 主机地址"))?;
             let port = info.port.unwrap_or(8123);
             // host 栏粘 http(s):// 开头 = 整串当 base(HTTPS/自建代理直填)
             let base = if host.starts_with("http://") || host.starts_with("https://") {
@@ -412,12 +412,12 @@ pub async fn connect(
             let http = reqwest::Client::builder()
                 .timeout(Duration::from_secs(30))
                 .build()
-                .map_err(|e| format!("HTTP 客户端构建失败: {e}"))?;
+                .map_err(|e| i18n::tf!("Failed to build the HTTP client: {e}", "HTTP 客户端构建失败: {e}"))?;
             let mut st = crate::model::ClickHouseState { base, auth, http };
             // 探活
             crate::clickhouse::query(&st, "SELECT 1", None, 1)
                 .await
-                .map_err(|e| format!("连接 ClickHouse 失败: {e}"))?;
+                .map_err(|e| i18n::tf!("ClickHouse connection failed: {e}", "连接 ClickHouse 失败: {e}"))?;
             // 会话默认库挂 URL 参数,后续查询不用带库限定
             if let Some(d) = info.database.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 st.base = crate::clickhouse::with_database_param(&st.base, d);
@@ -426,12 +426,12 @@ pub async fn connect(
         }
         #[cfg(feature = "heavy-mw")]
         DbType::Mongo => {
-            let host = req(&info.host, "缺少 MongoDB 主机地址")?;
+            let host = req(&info.host, i18n::t!("Missing MongoDB host address", "缺少 MongoDB 主机地址"))?;
             // 主机栏直接粘完整连接串(含 Atlas 的 mongodb+srv://)即 URL 模式
             if host.starts_with("mongodb://") || host.starts_with("mongodb+srv://") {
                 let client = mongodb::Client::with_uri_str(host)
                     .await
-                    .map_err(|e| format!("MongoDB 连接失败: {e}"))?;
+                    .map_err(|e| i18n::tf!("MongoDB connection failed: {e}", "MongoDB 连接失败: {e}"))?;
                 tokio::time::timeout(
                     Duration::from_secs(8),
                     client
@@ -439,8 +439,8 @@ pub async fn connect(
                         .run_command(mongodb::bson::doc! { "ping": 1 }),
                 )
                 .await
-                .map_err(|_| "MongoDB 连接超时(8s)".to_string())?
-                .map_err(|e| format!("MongoDB 连接失败: {e}"))?;
+                .map_err(|_| i18n::t!("MongoDB connection timed out (8 s)", "MongoDB 连接超时(8s)").to_string())?
+                .map_err(|e| i18n::tf!("MongoDB connection failed: {e}", "MongoDB 连接失败: {e}"))?;
                 return Ok(Backend::Mongo(crate::model::MongoState {
                     client,
                     cur_db: tokio::sync::Mutex::new(
@@ -473,7 +473,7 @@ pub async fn connect(
             url.push_str("?serverSelectionTimeoutMS=8000");
             let client = mongodb::Client::with_uri_str(&url)
                 .await
-                .map_err(|e| format!("MongoDB 连接失败: {e}"))?;
+                .map_err(|e| i18n::tf!("MongoDB connection failed: {e}", "MongoDB 连接失败: {e}"))?;
             // 探活:8s 上限(与其他后端一致,避免 OS 级 TCP 超时)
             tokio::time::timeout(
                 Duration::from_secs(8),
@@ -482,8 +482,8 @@ pub async fn connect(
                     .run_command(mongodb::bson::doc! { "ping": 1 }),
             )
             .await
-            .map_err(|_| "MongoDB 连接超时(8s)".to_string())?
-            .map_err(|e| format!("MongoDB 连接失败: {e}"))?;
+            .map_err(|_| i18n::t!("MongoDB connection timed out (8 s)", "MongoDB 连接超时(8s)").to_string())?
+            .map_err(|e| i18n::tf!("MongoDB connection failed: {e}", "MongoDB 连接失败: {e}"))?;
             Ok(Backend::Mongo(crate::model::MongoState {
                 client,
                 cur_db: tokio::sync::Mutex::new(auth_db.map(str::to_string)),
@@ -492,7 +492,7 @@ pub async fn connect(
         // 精简构建(no heavy-mw):Kafka/MongoDB/MQTT 三类连接不可用
         #[cfg(not(feature = "heavy-mw"))]
         DbType::Mqtt | DbType::Mongo | DbType::Kafka => {
-            Err("此构建未包含 Kafka/MongoDB/MQTT 支持(桌面完整版包含)".into())
+            Err(i18n::t!("This build does not include Kafka/MongoDB/MQTT support (the full desktop build does)", "此构建未包含 Kafka/MongoDB/MQTT 支持(桌面完整版包含)").into())
         }
     }
 }
@@ -551,7 +551,7 @@ impl Backend {
                     .pass(Some(cancel.password.as_deref().unwrap_or("")));
                 let mut conn = mysql_async::Conn::new(opts)
                     .await
-                    .map_err(|e| format!("会话列表(控制连接): {e}"))?;
+                    .map_err(|e| i18n::tf!("Session list (control connection): {e}", "会话列表(控制连接): {e}"))?;
                 let mine = conn.id() as u64;
                 let rows: Vec<(
                     u64,
@@ -598,7 +598,7 @@ impl Backend {
                 );
                 let (client, connection) = tokio_postgres::connect(&cfg, tokio_postgres::NoTls)
                     .await
-                    .map_err(|e| format!("会话列表(控制连接): {e}"))?;
+                    .map_err(|e| i18n::tf!("Session list (control connection): {e}", "会话列表(控制连接): {e}"))?;
                 tokio::spawn(async move {
                     let _ = connection.await;
                 });
@@ -629,7 +629,7 @@ impl Backend {
                 }
                 Ok(out)
             }
-            _ => Err("该数据库类型不支持会话面板".into()),
+            _ => Err(i18n::t!("This database type does not support the session panel", "该数据库类型不支持会话面板").into()),
         }
     }
 
@@ -644,7 +644,7 @@ impl Backend {
                 use mysql_async::prelude::*;
                 // processlist 的 Id 是纯数字;校验后裸用(引注反而是语法错误)
                 if !sid.bytes().all(|b| b.is_ascii_digit()) {
-                    return Err("非法会话 ID".into());
+                    return Err(i18n::t!("Illegal session ID", "非法会话 ID").into());
                 }
                 let opts = mysql_async::OptsBuilder::default()
                     .ip_or_hostname(cancel.host.as_deref().unwrap_or("127.0.0.1"))
@@ -653,7 +653,7 @@ impl Backend {
                     .pass(Some(cancel.password.as_deref().unwrap_or("")));
                 let mut conn = mysql_async::Conn::new(opts)
                     .await
-                    .map_err(|e| format!("终止失败(控制连接): {e}"))?;
+                    .map_err(|e| i18n::tf!("Failed to kill (control connection): {e}", "终止失败(控制连接): {e}"))?;
                 let sql = if query_only {
                     format!("KILL QUERY {sid}")
                 } else {
@@ -661,12 +661,12 @@ impl Backend {
                 };
                 conn.query_drop(sql)
                     .await
-                    .map_err(|e| format!("终止失败: {e}"))
+                    .map_err(|e| i18n::tf!("Failed to kill: {e}", "终止失败: {e}"))
             }
             crate::model::DbType::Postgres => {
                 // pid 纯数字校验(引注是标识符语义,PG 函数要的是数字)
                 if !sid.bytes().all(|b| b.is_ascii_digit()) {
-                    return Err("非法会话 ID".into());
+                    return Err(i18n::t!("Illegal session ID", "非法会话 ID").into());
                 }
                 let cfg = format!(
                     "host={} port={} user={} password={} dbname={} connect_timeout=8",
@@ -678,7 +678,7 @@ impl Backend {
                 );
                 let (client, connection) = tokio_postgres::connect(&cfg, tokio_postgres::NoTls)
                     .await
-                    .map_err(|e| format!("终止失败(控制连接): {e}"))?;
+                    .map_err(|e| i18n::tf!("Failed to kill (control connection): {e}", "终止失败(控制连接): {e}"))?;
                 tokio::spawn(async move {
                     let _ = connection.await;
                 });
@@ -689,7 +689,7 @@ impl Backend {
                 };
                 client.simple_query(&sql).await.map(|_| ()).map_err(pg_err)
             }
-            _ => Err("该数据库类型不支持会话面板".into()),
+            _ => Err(i18n::t!("This database type does not support the session panel", "该数据库类型不支持会话面板").into()),
         }
     }
 
@@ -697,7 +697,7 @@ impl Backend {
         mp: &mut crate::model::PgPool,
     ) -> Result<std::sync::Arc<tokio_postgres::Client>, String> {
         if mp.clients.is_empty() {
-            return Err("PostgreSQL 连接池为空".into());
+            return Err(i18n::t!("The PostgreSQL connection pool is empty", "PostgreSQL 连接池为空").into());
         }
         let n = mp.next.fetch_add(1, Ordering::Relaxed) % mp.clients.len();
         let client = mp.clients[n].clone();
@@ -725,7 +725,7 @@ impl Backend {
             client
                 .simple_query(&stmt)
                 .await
-                .map_err(|e| format!("恢复 search_path 失败: {e}"))?;
+                .map_err(|e| i18n::tf!("Failed to restore search_path: {e}", "恢复 search_path 失败: {e}"))?;
             if let Some(a) = mp.applied.get_mut(n) {
                 *a = want;
             }
@@ -738,7 +738,7 @@ impl Backend {
         st: &mut crate::model::MssqlState,
     ) -> Result<tokio::sync::MutexGuard<'_, crate::model::MssqlClient>, String> {
         if st.clients.is_empty() {
-            return Err("SQL Server 连接池为空".into());
+            return Err(i18n::t!("The SQL Server connection pool is empty", "SQL Server 连接池为空").into());
         }
         let n = st.next.fetch_add(1, Ordering::Relaxed) % st.clients.len();
         let idx = n.min(st.clients.len().saturating_sub(1));
@@ -831,7 +831,7 @@ impl Backend {
                 Ok(format!("Redis {ver}"))
             }
             Backend::Pg(mp) => {
-                let client = mp.clients.first().cloned().ok_or("PostgreSQL 连接池为空")?;
+                let client = mp.clients.first().cloned().ok_or(i18n::t!("The PostgreSQL connection pool is empty", "PostgreSQL 连接池为空"))?;
                 let rows = client.simple_query("SELECT version()").await.map_err(es)?;
                 for msg in rows {
                     if let tokio_postgres::SimpleQueryMessage::Row(row) = msg {

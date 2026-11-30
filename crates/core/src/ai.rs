@@ -23,7 +23,7 @@ impl Default for AiConfig {
 
 async fn chat(cfg: &AiConfig, system: &str, user: &str) -> Result<String, String> {
     if cfg.api_key.trim().is_empty() {
-        return Err("未配置 AI API Key(设置 → AI 助手)".into());
+        return Err(i18n::t!("No AI API key configured (Settings → AI Assistant)", "未配置 AI API Key(设置 → AI 助手)").into());
     }
     let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
     let body = serde_json::json!({
@@ -44,20 +44,20 @@ async fn chat(cfg: &AiConfig, system: &str, user: &str) -> Result<String, String
             .send(),
     )
     .await
-    .map_err(|_| "AI 请求超时(60s)".to_string())?
-    .map_err(|e| format!("AI 请求失败: {e}"))?;
+    .map_err(|_| i18n::t!("AI request timed out (60 s)", "AI 请求超时(60s)").to_string())?
+    .map_err(|e| i18n::tf!("AI request failed: {e}", "AI 请求失败: {e}"))?;
     let status = resp.status();
     let text = resp
         .text()
         .await
-        .map_err(|e| format!("AI 响应读取失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Failed to read the AI response: {e}", "AI 响应读取失败: {e}"))?;
     if !status.is_success() {
         // 截断长错误体(4xx 带 html 时很难看)
         let clip: String = text.chars().take(300).collect();
-        return Err(format!("AI 服务返回 {status}: {clip}"));
+        return Err(i18n::tf!("The AI service returned {status}: {clip}", "AI 服务返回 {status}: {clip}"));
     }
     let v: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("AI 响应非 JSON: {e}"))?;
+        serde_json::from_str(&text).map_err(|e| i18n::tf!("The AI response is not JSON: {e}", "AI 响应非 JSON: {e}"))?;
     v.get("choices")
         .and_then(|c| c.get(0))
         .and_then(|c| c.get("message"))
@@ -67,7 +67,7 @@ async fn chat(cfg: &AiConfig, system: &str, user: &str) -> Result<String, String
         .ok_or_else(|| {
             // 按字符截断:字节切片会切在中文中间 panic(同 L56 的错误体裁剪语义)
             let head: String = text.chars().take(200).collect();
-            format!("AI 响应缺 choices[0].message.content: {head}")
+            i18n::tf!("The AI response lacks choices[0].message.content: {head}", "AI 响应缺 choices[0].message.content: {head}")
         })
 }
 
@@ -103,8 +103,13 @@ pub async fn generate_sql(
     schema_ctx: &str,
     request: &str,
 ) -> Result<String, String> {
-    let user = format!(
-        "数据库方言: {dialect}\n\n数据库结构:\n{schema_ctx}\n\n需求: {request}"
+    let user = i18n::tf!(
+        "Database dialect: {dialect}
+
+Schema:
+{schema_ctx}
+
+Requirement: {request}", "数据库方言: {dialect}\n\n数据库结构:\n{schema_ctx}\n\n需求: {request}"
     );
     let reply = chat(cfg, SQL_SYSTEM, &user).await?;
     Ok(extract_sql(&reply))
@@ -119,8 +124,14 @@ pub async fn explain_sql(
     schema_ctx: &str,
     sql: &str,
 ) -> Result<String, String> {
-    let user = format!(
-        "数据库方言: {dialect}\n\n数据库结构(参考):\n{schema_ctx}\n\nSQL:\n{sql}"
+    let user = i18n::tf!(
+        "Database dialect: {dialect}
+
+Schema (reference):
+{schema_ctx}
+
+SQL:
+{sql}", "数据库方言: {dialect}\n\n数据库结构(参考):\n{schema_ctx}\n\nSQL:\n{sql}"
     );
     chat(cfg, EXPLAIN_SYSTEM, &user).await
 }
@@ -135,8 +146,14 @@ pub async fn optimize_sql(
     schema_ctx: &str,
     sql: &str,
 ) -> Result<String, String> {
-    let user = format!(
-        "数据库方言: {dialect}\n\n数据库结构(参考):\n{schema_ctx}\n\nSQL:\n{sql}"
+    let user = i18n::tf!(
+        "Database dialect: {dialect}
+
+Schema (reference):
+{schema_ctx}
+
+SQL:
+{sql}", "数据库方言: {dialect}\n\n数据库结构(参考):\n{schema_ctx}\n\nSQL:\n{sql}"
     );
     chat(cfg, OPTIMIZE_SYSTEM, &user).await
 }
@@ -152,8 +169,17 @@ pub async fn fix_sql(
     sql: &str,
     error: &str,
 ) -> Result<String, String> {
-    let user = format!(
-        "数据库方言: {dialect}\n\n数据库结构(参考):\n{schema_ctx}\n\nSQL:\n{sql}\n\n报错信息:\n{error}"
+    let user = i18n::tf!(
+        "Database dialect: {dialect}
+
+Schema (reference):
+{schema_ctx}
+
+SQL:
+{sql}
+
+Error message:
+{error}", "数据库方言: {dialect}\n\n数据库结构(参考):\n{schema_ctx}\n\nSQL:\n{sql}\n\n报错信息:\n{error}"
     );
     chat(cfg, FIX_SYSTEM, &user).await
 }

@@ -18,7 +18,7 @@ impl Service {
             .iter()
             .any(|c| c.id == id && !c.perm().can_dml())
         {
-            return Err("只读连接不允许写入".into());
+            return Err(i18n::t!("Read-only connections cannot write", "只读连接不允许写入").into());
         }
         backend_dispatch!(self, id, Kv(st) => {
             crate::kv::put(st, key, value).await
@@ -32,7 +32,7 @@ impl Service {
             .iter()
             .any(|c| c.id == id && !c.perm().can_dml())
         {
-            return Err("只读连接不允许删除".into());
+            return Err(i18n::t!("Read-only connections cannot delete", "只读连接不允许删除").into());
         }
         backend_dispatch!(self, id, Kv(st) => {
             crate::kv::delete(st, key).await

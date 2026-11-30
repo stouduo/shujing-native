@@ -49,7 +49,7 @@ async fn get_con<'a>(backend: &'a mut Backend) -> Result<RedisHandle<'a>, String
     // Redis server 重启后所有操作会一直 "connection closed");
     // SELECT 影响该共享连接,先拿串行锁保证 SELECT+命令成对执行
     let Backend::Redis(rs) = backend else {
-        return Err("非 Redis 连接".into());
+        return Err(i18n::t!("Not a Redis connection", "非 Redis 连接").into());
     };
     let serialize = rs.op_lock.lock().await;
     let mut guard = rs.con.lock().await;
@@ -61,7 +61,7 @@ async fn get_con<'a>(backend: &'a mut Backend) -> Result<RedisHandle<'a>, String
     }
     let con = redis::aio::ConnectionManager::new(rs.client.clone())
         .await
-        .map_err(|e| format!("Redis 连接失败: {e}"))?;
+        .map_err(|e| i18n::tf!("Redis connection failed: {e}", "Redis 连接失败: {e}"))?;
     *guard = Some(con.clone());
     Ok(RedisHandle {
         con,
@@ -168,7 +168,7 @@ pub async fn key_detail_page(
                     .map_err(es)?;
                 d.pairs = items.into_iter().map(|(m, s)| (m, format!("{s}"))).collect();
             }
-            _ => return Err("该类型不支持分页".into()),
+            _ => return Err(i18n::t!("This type does not support paging", "该类型不支持分页").into()),
         }
         return Ok(d);
     }
@@ -228,9 +228,9 @@ pub async fn key_detail_page(
                 .collect();
         }
         // TYPE=none:key 不存在(已过期/他端删除)。明确报错而不是笼统"加载失败"
-        "none" => return Err(format!("key {key} 不存在或已过期")),
+        "none" => return Err(i18n::tf!("key {key} does not exist or has expired", "key {key} 不存在或已过期")),
         other => {
-            return Err(format!("暂不支持展示类型: {other}"));
+            return Err(i18n::tf!("This display type is not supported yet: {other}", "暂不支持展示类型: {other}"));
         }
     }
     Ok(d)
@@ -325,7 +325,7 @@ pub async fn stream_xadd(
     fields: &[(String, String)],
 ) -> Result<String, String> {
     if fields.is_empty() {
-        return Err("消息至少要有一对 field=value".into());
+        return Err(i18n::t!("A message needs at least one field=value pair", "消息至少要有一对 field=value").into());
     }
     let mut con = get_con(backend).await?;
     redis::cmd("SELECT").arg(db).query_async::<()>(&mut con).await.map_err(es)?;
@@ -409,7 +409,7 @@ pub async fn analyze(
             .map_err(es)?;
         let p = policy.get(1).cloned().unwrap_or_default();
         if !p.contains("lfu") {
-            return Err(format!("当前淘汰策略为 {p}(非 LFU),无法统计访问频率;可在服务端设置 maxmemory-policy=allkeys-lfu 后使用"));
+            return Err(i18n::tf!("The current eviction policy is {p} (not LFU); access-frequency stats are unavailable. Set maxmemory-policy=allkeys-lfu on the server first", "当前淘汰策略为 {p}(非 LFU),无法统计访问频率;可在服务端设置 maxmemory-policy=allkeys-lfu 后使用"));
         }
     }
 
@@ -530,10 +530,10 @@ pub async fn set_ttl(backend: &mut Backend, db: u8, key: &str, seconds: i64) -> 
     redis::cmd("SELECT").arg(db).query_async::<()>(&mut con).await.map_err(es)?;
     // EXPIRE 0 = 立即删除 key,几乎不可能是有意的;其余负数除 -1(PERSIST)外无意义
     if seconds == 0 {
-        return Err("TTL 不能为 0(EXPIRE 0 会立即删除 key)".into());
+        return Err(i18n::t!("TTL cannot be 0 (EXPIRE 0 deletes the key immediately)", "TTL 不能为 0(EXPIRE 0 会立即删除 key)").into());
     }
     if seconds < -1 {
-        return Err("TTL 秒数无效:仅接受正秒数,-1 表示设为永久".into());
+        return Err(i18n::t!("Invalid TTL seconds: only positive seconds are accepted; -1 means no expiry", "TTL 秒数无效:仅接受正秒数,-1 表示设为永久").into());
     }
     if seconds < 0 {
         redis::cmd("PERSIST").arg(key).query_async::<()>(&mut con).await.map_err(es)?;
@@ -643,7 +643,7 @@ pub async fn new_key(
         .await
         .map_err(es)?;
     if exists {
-        return Err(format!("key `{key}` 已存在(新建不会覆盖既有数据)"));
+        return Err(i18n::tf!("key `{key}` already exists (creating never overwrites existing data)", "key `{key}` 已存在(新建不会覆盖既有数据)"));
     }
     match key_type {
         "string" => {
@@ -656,12 +656,12 @@ pub async fn new_key(
                 .await
                 .map_err(es)?;
             if r.is_none() {
-                return Err(format!("key `{key}` 已存在(string 创建不会覆盖)"));
+                return Err(i18n::tf!("key `{key}` already exists (string creation never overwrites)", "key `{key}` 已存在(string 创建不会覆盖)"));
             }
         }
         "hash" => {
             if pairs.is_empty() {
-                return Err("hash 需要至少一个字段".into());
+                return Err(i18n::t!("A hash needs at least one field", "hash 需要至少一个字段").into());
             }
             let mut pipe = redis::pipe();
             for (f, v) in pairs {
@@ -671,7 +671,7 @@ pub async fn new_key(
         }
         "list" => {
             if pairs.is_empty() {
-                return Err("list 需要至少一个元素".into());
+                return Err(i18n::t!("A list needs at least one element", "list 需要至少一个元素").into());
             }
             let mut pipe = redis::pipe();
             for (_, v) in pairs {
@@ -681,7 +681,7 @@ pub async fn new_key(
         }
         "set" => {
             if pairs.is_empty() {
-                return Err("set 需要至少一个成员".into());
+                return Err(i18n::t!("A set needs at least one member", "set 需要至少一个成员").into());
             }
             let mut pipe = redis::pipe();
             for (_, v) in pairs {
@@ -691,7 +691,7 @@ pub async fn new_key(
         }
         "zset" => {
             if pairs.is_empty() {
-                return Err("zset 需要至少一个成员".into());
+                return Err(i18n::t!("A zset needs at least one member", "zset 需要至少一个成员").into());
             }
             let mut pipe = redis::pipe();
             for (m, score) in pairs {
@@ -699,7 +699,7 @@ pub async fn new_key(
             }
             pipe.query_async::<()>(&mut con).await.map_err(es)?
         }
-        other => return Err(format!("不支持的类型: {other}")),
+        other => return Err(i18n::tf!("Unsupported type: {other}", "不支持的类型: {other}")),
     }
     Ok(())
 }
@@ -732,14 +732,14 @@ pub async fn member_op(
         ("set", "add") => redis::cmd("SADD").arg(key).arg(member).query_async::<()>(&mut con).await.map_err(es)?,
         ("zset", "del") => redis::cmd("ZREM").arg(key).arg(member).query_async::<()>(&mut con).await.map_err(es)?,
         ("zset", "add") => {
-            let score: f64 = extra.trim().parse().map_err(|_| "zset 分数无效")?;
+            let score: f64 = extra.trim().parse().map_err(|_| i18n::t!("Invalid zset score", "zset 分数无效"))?;
             redis::cmd("ZADD").arg(key).arg(score).arg(member).query_async::<()>(&mut con).await.map_err(es)?
         }
         ("list", "del") => {
             // list 成员可重复,按值 LREM 会删掉第一个匹配而非用户点的行:
             // 先把目标下标改写成唯一哨兵,再按哨兵删(extra=下标)。
             // MULTI 原子提交:此前 LSET 与 LREM 分离,断连窗口可能残留哨兵值
-            let idx: i64 = extra.trim().parse().map_err(|_| "list 下标无效")?;
+            let idx: i64 = extra.trim().parse().map_err(|_| i18n::t!("Invalid list index", "list 下标无效"))?;
             let sentinel = format!(
                 "__shujing_del_{}__",
                 std::time::SystemTime::now()
@@ -758,10 +758,10 @@ pub async fn member_op(
         }
         ("list", "add") => redis::cmd("RPUSH").arg(key).arg(member).query_async::<()>(&mut con).await.map_err(es)?,
         ("list", "lset") => {
-            let idx: i64 = extra.trim().parse().map_err(|_| "list 下标无效")?;
+            let idx: i64 = extra.trim().parse().map_err(|_| i18n::t!("Invalid list index", "list 下标无效"))?;
             redis::cmd("LSET").arg(key).arg(idx).arg(member).query_async::<()>(&mut con).await.map_err(es)?
         }
-        _ => return Err(format!("不支持的组合: {key_type}/{op}")),
+        _ => return Err(i18n::tf!("Unsupported combination: {key_type}/{op}", "不支持的组合: {key_type}/{op}")),
     }
     Ok(())
 }
@@ -808,7 +808,7 @@ pub async fn run_command(
     cmd_text: &str,
 ) -> Result<Vec<String>, String> {
     if info.db_type == DbType::Redis && !info.perm().can_dml() && !crate::model::is_readonly_redis(cmd_text) {
-        return Err("只读连接:该 Redis 命令被拒绝".into());
+        return Err(i18n::t!("Read-only connection: this Redis command is rejected", "只读连接:该 Redis 命令被拒绝").into());
     }
     let mut con = get_con(backend).await?;
     // 显式 SELECT 回连接串默认库:共享连接的 db 会被浏览操作改写并残留,
@@ -825,7 +825,7 @@ pub async fn run_command(
         .map_err(es)?;
     let parts = split_args(cmd_text)?;
     if parts.is_empty() {
-        return Err("命令为空".into());
+        return Err(i18n::t!("The command is empty", "命令为空").into());
     }
     let mut cmd = redis::cmd(&parts[0]);
     for a in &parts[1..] {
