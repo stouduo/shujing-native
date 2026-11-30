@@ -10,24 +10,30 @@ use shujing_core::hashing::Algo;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// 工具条目:(分类, 名称)。分类只用于导航分组
-const TOOLS: [(&str, &str, Tool); 15] = [
-    ("编解码", "Base64 / URL / Hex", Tool::Codec),
-    ("时间", "时间戳 ⇄ 日期", Tool::Timestamp),
-    ("生成器", "UUID", Tool::Uuid),
-    ("生成器", "测试数据", Tool::Faker),
-    ("格式化", "JSON", Tool::Json),
-    ("摘要", "哈希 / HMAC", Tool::Hash),
-    ("令牌", "JWT", Tool::Jwt),
-    ("定时", "Cron 表达式", Tool::Cron),
-    ("文本", "正则测试", Tool::Regex),
-    ("加密", "SM4 国密", Tool::Sm4),
-    ("加密", "RSA", Tool::Rsa),
-    ("网络", "HTTP 客户端", Tool::Http),
-    ("网络", "WebSocket / TCP", Tool::Ws),
-    ("图像", "二维码", Tool::Qr),
-    ("图像", "图片转换", Tool::Img),
-];
+/// 工具条目:(分类, 名称)。分类只用于导航分组。文案随界面语言走,所以是函数不是 const
+fn tools() -> [(&'static str, &'static str, Tool); 15] {
+    [
+        (ui_kit::t!("Encoding", "编解码"), "Base64 / URL / Hex", Tool::Codec),
+        (
+            ui_kit::t!("Time", "时间"),
+            ui_kit::t!("Timestamp ⇄ Date", "时间戳 ⇄ 日期"),
+            Tool::Timestamp,
+        ),
+        (ui_kit::t!("Generators", "生成器"), "UUID", Tool::Uuid),
+        (ui_kit::t!("Generators", "生成器"), ui_kit::t!("Test Data", "测试数据"), Tool::Faker),
+        (ui_kit::t!("Formatting", "格式化"), "JSON", Tool::Json),
+        (ui_kit::t!("Digest", "摘要"), ui_kit::t!("Hash / HMAC", "哈希 / HMAC"), Tool::Hash),
+        (ui_kit::t!("Tokens", "令牌"), "JWT", Tool::Jwt),
+        (ui_kit::t!("Scheduling", "定时"), ui_kit::t!("Cron Expression", "Cron 表达式"), Tool::Cron),
+        (ui_kit::t!("Text", "文本"), ui_kit::t!("Regex Tester", "正则测试"), Tool::Regex),
+        (ui_kit::t!("Crypto", "加密"), ui_kit::t!("SM4", "SM4 国密"), Tool::Sm4),
+        (ui_kit::t!("Crypto", "加密"), "RSA", Tool::Rsa),
+        (ui_kit::t!("Network", "网络"), ui_kit::t!("HTTP Client", "HTTP 客户端"), Tool::Http),
+        (ui_kit::t!("Network", "网络"), "WebSocket / TCP", Tool::Ws),
+        (ui_kit::t!("Images", "图像"), ui_kit::t!("QR Code", "二维码"), Tool::Qr),
+        (ui_kit::t!("Images", "图像"), ui_kit::t!("Image Converter", "图片转换"), Tool::Img),
+    ]
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
@@ -60,7 +66,7 @@ pub fn draw_toolbox_view(ctx: &egui::Context, tab_id: &str, tb: &mut ToolboxTab)
                 // 面板宽度取自上一帧的内容矩形(egui 的 PanelState 反馈)。滚动区会把父 ui
                 // 撑到整个可用宽度,面板就锁死在 default_width——所以先按菜单项的自然宽度
                 // 把滚动区框死,保住"面板贴合内容"的旧行为(浮动滚动条不占宽度)
-                let nav_w = theme::menu_items_width(ui, TOOLS.iter().map(|(_, name, _)| *name));
+                let nav_w = theme::menu_items_width(ui, tools().iter().map(|(_, name, _)| *name));
                 ui.set_max_width(nav_w);
                 // auto_shrink 的顺序是 [横向, 纵向];宽度另有 max_width 钉死,这里只管纵向
                 egui::ScrollArea::vertical()
@@ -70,7 +76,7 @@ pub fn draw_toolbox_view(ctx: &egui::Context, tab_id: &str, tb: &mut ToolboxTab)
                     .show(ui, |ui| {
                         ui.add_space(2.0);
                         let mut last_cat = "";
-                        for (cat, name, tool) in TOOLS {
+                        for (cat, name, tool) in tools() {
                             if cat != last_cat {
                                 if !last_cat.is_empty() {
                                     ui.add_space(8.0);
@@ -146,14 +152,17 @@ pub struct CodecTool {
     pub error: Option<String>,
 }
 
-const CODEC_MODES: [&str; 6] = [
-    "Base64 编码",
-    "Base64 解码",
-    "URL 编码",
-    "URL 解码",
-    "Hex 编码",
-    "Unicode 转义",
-];
+/// 模式页签(显示名随界面语言走;codec_convert 按下标分派,不依赖文案)
+fn codec_modes() -> [&'static str; 6] {
+    [
+        ui_kit::t!("Base64 Encode", "Base64 编码"),
+        ui_kit::t!("Base64 Decode", "Base64 解码"),
+        ui_kit::t!("URL Encode", "URL 编码"),
+        ui_kit::t!("URL Decode", "URL 解码"),
+        ui_kit::t!("Hex Encode", "Hex 编码"),
+        ui_kit::t!("Unicode Escape", "Unicode 转义"),
+    ]
+}
 
 fn codec_convert(mode: usize, input: &str) -> Result<String, String> {
     use base64::Engine as _;
@@ -163,7 +172,7 @@ fn codec_convert(mode: usize, input: &str) -> Result<String, String> {
             let cleaned = input.replace(['\n', '\r', ' '], "");
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(cleaned.as_bytes())
-                .map_err(|e| format!("Base64 解码失败: {e}"))?;
+                .map_err(|e| ui_kit::tf!("Base64 decode failed: {e}", "Base64 解码失败: {e}"))?;
             Ok(String::from_utf8_lossy(&bytes).into_owned())
         }
         2 => Ok(url_encode(input)),
@@ -183,7 +192,7 @@ fn codec_convert(mode: usize, input: &str) -> Result<String, String> {
                 }
             })
             .collect()),
-        _ => Err("未知模式".into()),
+        _ => Err(ui_kit::t!("Unknown mode", "未知模式").into()),
     }
 }
 
@@ -232,11 +241,11 @@ fn url_decode(s: &str) -> String {
 /// 输入即输出:每帧重算,失败保留上一次输出并把错误亮出来
 fn draw_codec(ui: &mut egui::Ui, t: &mut CodecTool, wide: f32) {
     let p = theme::c();
-    ui.heading(RichText::new("编解码").size(theme::fs_px(15.0)));
+    ui.heading(RichText::new(ui_kit::t!("Encoding", "编解码")).size(theme::fs_px(15.0)));
     ui.add_space(8.0);
-    let mode = theme::form_tabs(ui, &CODEC_MODES, &mut t.mode);
+    let mode = theme::form_tabs(ui, &codec_modes(), &mut t.mode);
     ui.add_space(6.0);
-    theme::form_field_multiline(ui, "输入", "codec-input", &mut t.input, wide, 8);
+    theme::form_field_multiline(ui, ui_kit::t!("Input", "输入"), "codec-input", &mut t.input, wide, 8);
     match codec_convert(mode, &t.input) {
         Ok(out) => {
             t.output = out;
@@ -245,19 +254,19 @@ fn draw_codec(ui: &mut egui::Ui, t: &mut CodecTool, wide: f32) {
         Err(e) => t.error = Some(e),
     }
     let mut shown = t.output.clone();
-    theme::form_field_multiline(ui, "输出", "codec-output", &mut shown, wide, 8);
+    theme::form_field_multiline(ui, ui_kit::t!("Output", "输出"), "codec-output", &mut shown, wide, 8);
     button_row(ui, |ui| {
-        if theme::button(ui, "复制输出", theme::BtnKind::Secondary).clicked() && !t.output.is_empty()
+        if theme::button(ui, ui_kit::t!("Copy output", "复制输出"), theme::BtnKind::Secondary).clicked() && !t.output.is_empty()
         {
             ui.ctx().copy_text(t.output.clone());
         }
-        if theme::button(ui, "输出变输入", theme::BtnKind::Secondary).clicked()
+        if theme::button(ui, ui_kit::t!("Output → input", "输出变输入"), theme::BtnKind::Secondary).clicked()
             && !t.output.is_empty()
         {
             t.input = t.output.clone();
         }
         ui.label(
-            RichText::new(format!("{} 字节", t.output.len()))
+            RichText::new(ui_kit::tf!("{} bytes", "{} 字节", t.output.len()))
                 .size(theme::fs_px(11.0))
                 .color(p.muted),
         );
@@ -293,7 +302,7 @@ pub struct TsTool {
 
 fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool) {
     let p = theme::c();
-    ui.heading(RichText::new("时间戳 ⇄ 日期").size(theme::fs_px(15.0)));
+    ui.heading(RichText::new(ui_kit::t!("Timestamp ⇄ Date", "时间戳 ⇄ 日期")).size(theme::fs_px(15.0)));
     ui.add_space(8.0);
     // 当前时间(实时)
     let now_ms = std::time::SystemTime::now()
@@ -301,7 +310,7 @@ fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool) {
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new("当前").size(theme::fs_px(13.0)));
+        ui.label(RichText::new(ui_kit::t!("Now", "当前")).size(theme::fs_px(13.0)));
         ui.label(
             RichText::new(format_ts(now_ms))
                 .font(theme::mono(13.0))
@@ -314,7 +323,7 @@ fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool) {
         );
         // 文字不是带边框盒子:到按钮 4 + 行距 8 = 12
         ui.add_space(4.0);
-        if theme::button(ui, "复制时间戳", theme::BtnKind::Secondary).clicked() {
+        if theme::button(ui, ui_kit::t!("Copy timestamp", "复制时间戳"), theme::BtnKind::Secondary).clicked() {
             ui.ctx().copy_text(now_ms.to_string());
         }
     });
@@ -324,13 +333,13 @@ fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool) {
 
     // 时间戳 → 日期(秒/毫秒自适应:>1e12 视为毫秒)
     ui.label(
-        RichText::new("时间戳 → 日期")
+        RichText::new(ui_kit::t!("Timestamp → Date", "时间戳 → 日期"))
             .size(theme::fs_px(12.5))
             .color(p.text2),
     );
     ui.add_space(4.0);
-    theme::form_row(ui, "时间戳", |ui| {
-        theme::field_hint(ui, "ts-in", &mut t.stamp_in, 280.0, false, "秒或毫秒,自动识别");
+    theme::form_row(ui, ui_kit::t!("Timestamp", "时间戳"), |ui| {
+        theme::field_hint(ui, "ts-in", &mut t.stamp_in, 280.0, false, ui_kit::t!("Seconds or milliseconds, auto-detected", "秒或毫秒,自动识别"));
     });
     if t.stamp_in.trim() != t.last_stamp_in {
         t.last_stamp_in = t.stamp_in.trim().to_string();
@@ -339,9 +348,9 @@ fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool) {
             .trim()
             .parse::<i64>()
             .map(|v| format_ts(if v > 1_000_000_000_000 { v } else { v * 1000 }))
-            .unwrap_or_else(|_| "无法解析(需为整数)".into());
+            .unwrap_or_else(|_| ui_kit::t!("Cannot parse (integer expected)", "无法解析(需为整数)").into());
     }
-    theme::form_row(ui, "日期", |ui| {
+    theme::form_row(ui, ui_kit::t!("Date", "日期"), |ui| {
         ui.label(
             RichText::new(t.date_out.clone())
                 .font(theme::mono(13.0))
@@ -352,12 +361,12 @@ fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool) {
 
     // 日期 → 时间戳(本地时区)
     ui.label(
-        RichText::new("日期 → 时间戳")
+        RichText::new(ui_kit::t!("Date → Timestamp", "日期 → 时间戳"))
             .size(theme::fs_px(12.5))
             .color(p.text2),
     );
     ui.add_space(4.0);
-    theme::form_row(ui, "日期", |ui| {
+    theme::form_row(ui, ui_kit::t!("Date", "日期"), |ui| {
         theme::field_hint(
             ui,
             "date-in",
@@ -378,9 +387,9 @@ fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool) {
                     format!("{s}.{ms_part:03}")
                 }
             })
-            .unwrap_or_else(|_| "无法解析(需为日期)".into());
+            .unwrap_or_else(|_| ui_kit::t!("Cannot parse (date expected)", "无法解析(需为日期)").into());
     }
-    theme::form_row(ui, "时间戳", |ui| {
+    theme::form_row(ui, ui_kit::t!("Timestamp", "时间戳"), |ui| {
         ui.label(
             RichText::new(t.stamp_out.clone())
                 .font(theme::mono(13.0))
@@ -410,7 +419,7 @@ fn parse_date(s: &str) -> Result<i64, String> {
                 |d| d.timestamp_millis(),
             ));
     }
-    Err("无法解析".into())
+    Err(ui_kit::t!("Cannot parse", "无法解析").into())
 }
 
 fn format_ts(ms: i64) -> String {
@@ -432,13 +441,13 @@ pub struct UuidTool {
 
 fn draw_uuid(ui: &mut egui::Ui, t: &mut UuidTool, wide: f32) {
     let p = theme::c();
-    ui.heading(RichText::new("UUID 生成").size(theme::fs_px(15.0)));
+    ui.heading(RichText::new(ui_kit::t!("UUID Generator", "UUID 生成")).size(theme::fs_px(15.0)));
     ui.add_space(8.0);
-    theme::form_row(ui, "数量", |ui| {
+    theme::form_row(ui, ui_kit::t!("Count", "数量"), |ui| {
         // form_row 的控件区是纵向布局:输入框和按钮并排要自己包 horizontal
         ui.horizontal(|ui| {
             theme::field_hint(ui, "uuid-count", &mut t.count, 120.0, false, "1-500");
-            if theme::button(ui, "生成 v4", theme::BtnKind::Primary).clicked() {
+            if theme::button(ui, ui_kit::t!("Generate v4", "生成 v4"), theme::BtnKind::Primary).clicked() {
                 let n = t
                     .count
                     .trim()
@@ -450,14 +459,14 @@ fn draw_uuid(ui: &mut egui::Ui, t: &mut UuidTool, wide: f32) {
                     .collect::<Vec<_>>()
                     .join("\n");
             }
-            if theme::button(ui, "复制全部", theme::BtnKind::Secondary).clicked()
+            if theme::button(ui, ui_kit::t!("Copy all", "复制全部"), theme::BtnKind::Secondary).clicked()
                 && !t.output.is_empty()
             {
                 ui.ctx().copy_text(t.output.clone());
             }
             if !t.output.is_empty() {
                 ui.label(
-                    RichText::new(format!("{} 个", t.output.lines().count()))
+                    RichText::new(ui_kit::tf!("{} items", "{} 个", t.output.lines().count()))
                         .size(theme::fs_px(11.0))
                         .color(p.muted),
                 );
@@ -486,7 +495,7 @@ fn draw_json(ui: &mut egui::Ui, t: &mut JsonTool, wide: f32) {
     ui.heading(RichText::new("JSON").size(theme::fs_px(15.0)));
     ui.add_space(8.0);
     button_row(ui, |ui| {
-        if theme::button(ui, "格式化", theme::BtnKind::Primary).clicked() {
+        if theme::button(ui, ui_kit::t!("Format", "格式化"), theme::BtnKind::Primary).clicked() {
             match serde_json::from_str::<serde_json::Value>(&t.input) {
                 Ok(v) => {
                     t.output = serde_json::to_string_pretty(&v).unwrap_or_default();
@@ -495,7 +504,7 @@ fn draw_json(ui: &mut egui::Ui, t: &mut JsonTool, wide: f32) {
                 Err(e) => t.error = Some(e.to_string()),
             }
         }
-        if theme::button(ui, "压缩", theme::BtnKind::Secondary).clicked() {
+        if theme::button(ui, ui_kit::t!("Minify", "压缩"), theme::BtnKind::Secondary).clicked() {
             match serde_json::from_str::<serde_json::Value>(&t.input) {
                 Ok(v) => {
                     t.output = serde_json::to_string(&v).unwrap_or_default();
@@ -504,13 +513,13 @@ fn draw_json(ui: &mut egui::Ui, t: &mut JsonTool, wide: f32) {
                 Err(e) => t.error = Some(e.to_string()),
             }
         }
-        if theme::button(ui, "校验", theme::BtnKind::Secondary).clicked() {
+        if theme::button(ui, ui_kit::t!("Validate", "校验"), theme::BtnKind::Secondary).clicked() {
             t.error = Some(match serde_json::from_str::<serde_json::Value>(&t.input) {
-                Ok(_) => "JSON 有效 ✓".to_string(),
+                Ok(_) => ui_kit::t!("Valid JSON ✓", "JSON 有效 ✓").to_string(),
                 Err(e) => e.to_string(),
             });
         }
-        if theme::button(ui, "复制输出", theme::BtnKind::Secondary).clicked()
+        if theme::button(ui, ui_kit::t!("Copy output", "复制输出"), theme::BtnKind::Secondary).clicked()
             && !t.output.is_empty()
         {
             ui.ctx().copy_text(t.output.clone());
@@ -525,17 +534,29 @@ fn draw_json(ui: &mut egui::Ui, t: &mut JsonTool, wide: f32) {
     });
     ui.add_space(8.0);
     // 上下两个框要在一屏里都看得到:输入 7 行 + 输出 9 行
-    theme::form_field_multiline(ui, "输入", "json-in", &mut t.input, wide, 7);
-    theme::form_field_multiline(ui, "输出", "json-out", &mut t.output, wide, 9);
+    theme::form_field_multiline(ui, ui_kit::t!("Input", "输入"), "json-in", &mut t.input, wide, 7);
+    theme::form_field_multiline(ui, ui_kit::t!("Output", "输出"), "json-out", &mut t.output, wide, 9);
 }
 
 // ---------------------------------------------------------------- 哈希 / HMAC
 
-const HASH_MODES: [&str; 3] = ["文本摘要", "HMAC", "文件"];
+/// 哈希页模式页签(显示名;各处按下标分派)
+fn hash_modes() -> [&'static str; 3] {
+    [ui_kit::t!("Text Digest", "文本摘要"), "HMAC", ui_kit::t!("File", "文件")]
+}
 const HMAC_ALGOS: [&str; 4] = ["MD5", "SHA-1", "SHA-256", "SHA-512"];
 /// HMAC 输出格式:(下拉值, 显示)
-const HMAC_FMTS: [(&str, &str); 3] = [("hex", "Hex 小写"), ("HEX", "Hex 大写"), ("b64", "Base64")];
-const COPIED: &str = "已复制到剪贴板";
+fn hmac_fmts() -> [(&'static str, &'static str); 3] {
+    [
+        ("hex", ui_kit::t!("Hex lowercase", "Hex 小写")),
+        ("HEX", ui_kit::t!("Hex uppercase", "Hex 大写")),
+        ("b64", "Base64"),
+    ]
+}
+/// 复制成功的 toast
+fn copied() -> &'static str {
+    ui_kit::t!("Copied to clipboard", "已复制到剪贴板")
+}
 
 /// 文件摘要的状态。后台任务只写它,结果经 `BgEvent` 回填
 #[derive(Clone)]
@@ -650,9 +671,9 @@ fn draw_hash(
     wide: f32,
     actions: &mut Vec<TabAction>,
 ) {
-    ui.heading(RichText::new("哈希 / HMAC").size(theme::fs_px(15.0)));
+    ui.heading(RichText::new(ui_kit::t!("Hash / HMAC", "哈希 / HMAC")).size(theme::fs_px(15.0)));
     ui.add_space(8.0);
-    let mode = theme::form_tabs(ui, &HASH_MODES, &mut t.mode);
+    let mode = theme::form_tabs(ui, &hash_modes(), &mut t.mode);
     ui.add_space(6.0);
     match mode {
         1 => draw_hash_hmac(ui, t, wide, actions),
@@ -707,7 +728,7 @@ fn hmac_out(algo: usize, key: &str, data: &str, fmt: usize) -> String {
 
 /// 摘要输出框:每帧用临时副本显示(框里可选中复制,改动不回写)
 fn digest_box(ui: &mut egui::Ui, id: &str, text: &mut String, wide: f32, rows: usize) {
-    theme::form_row(ui, "摘要", |ui| {
+    theme::form_row(ui, ui_kit::t!("Digest", "摘要"), |ui| {
         theme::code_box(
             ui,
             id,
@@ -730,25 +751,25 @@ fn digest_actions(
 ) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(12.0, 8.0);
-        theme::checkbox(ui, upper, "大写");
+        theme::checkbox(ui, upper, ui_kit::t!("Uppercase", "大写"));
         for (i, a) in Algo::ALL.into_iter().enumerate() {
             let clicked = theme::button(
                 ui,
-                &format!("复制 {}", a.name()),
+                &ui_kit::tf!("Copy {}", "复制 {}", a.name()),
                 theme::BtnKind::Secondary,
             )
             .clicked();
             if clicked {
                 actions.push(TabAction::CopyToClipboard {
                     text: cased(&digests[i], *upper),
-                    toast: COPIED.into(),
+                    toast: copied().into(),
                 });
             }
         }
-        if theme::button(ui, "复制全部", theme::BtnKind::Secondary).clicked() {
+        if theme::button(ui, ui_kit::t!("Copy all", "复制全部"), theme::BtnKind::Secondary).clicked() {
             actions.push(TabAction::CopyToClipboard {
                 text: plain.to_string(),
-                toast: COPIED.into(),
+                toast: copied().into(),
             });
         }
     });
@@ -756,7 +777,7 @@ fn digest_actions(
 
 /// 文本摘要:输入即算。输入变了才重算(大文本哈希有成本,不逐帧算)
 fn draw_hash_text(ui: &mut egui::Ui, t: &mut HashTool, wide: f32, actions: &mut Vec<TabAction>) {
-    theme::form_field_multiline(ui, "输入", "hash-in", &mut t.input, wide, 6);
+    theme::form_field_multiline(ui, ui_kit::t!("Input", "输入"), "hash-in", &mut t.input, wide, 6);
     if t.last_input != t.input {
         t.text_out = shujing_core::hashing::digest_bytes(t.input.as_bytes());
         t.last_input = t.input.clone();
@@ -771,11 +792,11 @@ fn draw_hash_text(ui: &mut egui::Ui, t: &mut HashTool, wide: f32, actions: &mut 
 fn draw_hash_hmac(ui: &mut egui::Ui, t: &mut HashTool, wide: f32, actions: &mut Vec<TabAction>) {
     let p = theme::c();
     let algos: Vec<(String, String)> = HMAC_ALGOS.iter().map(|n| (n.to_string(), n.to_string())).collect();
-    let fmts: Vec<(String, String)> = HMAC_FMTS
+    let fmts: Vec<(String, String)> = hmac_fmts()
         .iter()
         .map(|(v, d)| (v.to_string(), d.to_string()))
         .collect();
-    theme::form_row(ui, "算法", |ui| {
+    theme::form_row(ui, ui_kit::t!("Algorithm", "算法"), |ui| {
         // form_row 的控件区是纵向布局:两个下拉并排要自己包 horizontal
         ui.horizontal(|ui| {
             let sel = HMAC_ALGOS[t.hmac_algo.min(3)].to_string();
@@ -784,19 +805,19 @@ fn draw_hash_hmac(ui: &mut egui::Ui, t: &mut HashTool, wide: f32, actions: &mut 
                     t.hmac_algo = i;
                 }
             }
-            ui.label(RichText::new("输出").size(theme::fs_px(11.5)).color(p.muted));
-            let sel_f = HMAC_FMTS[t.hmac_fmt.min(2)].0.to_string();
+            ui.label(RichText::new(ui_kit::t!("Output", "输出")).size(theme::fs_px(11.5)).color(p.muted));
+            let sel_f = hmac_fmts()[t.hmac_fmt.min(2)].0.to_string();
             if let Some(v) = theme::select(ui, "hash-hmac-fmt", &sel_f, &fmts, 150.0) {
-                if let Some(i) = HMAC_FMTS.iter().position(|(val, _)| *val == v) {
+                if let Some(i) = hmac_fmts().iter().position(|(val, _)| *val == v) {
                     t.hmac_fmt = i;
                 }
             }
         })
     });
-    theme::form_row(ui, "密钥", |ui| {
-        theme::field_hint(ui, "hash-hmac-key", &mut t.hmac_key, 320.0, false, "任意长度");
+    theme::form_row(ui, ui_kit::t!("Key", "密钥"), |ui| {
+        theme::field_hint(ui, "hash-hmac-key", &mut t.hmac_key, 320.0, false, ui_kit::t!("Any length", "任意长度"));
     });
-    theme::form_field_multiline(ui, "输入", "hash-hmac-in", &mut t.input, wide, 6);
+    theme::form_field_multiline(ui, ui_kit::t!("Input", "输入"), "hash-hmac-in", &mut t.input, wide, 6);
     let key = (t.hmac_algo, t.hmac_key.clone(), t.input.clone(), t.hmac_fmt);
     if key != t.last_hmac {
         t.hmac_out = hmac_out(t.hmac_algo, &t.hmac_key, &t.input, t.hmac_fmt);
@@ -805,11 +826,11 @@ fn draw_hash_hmac(ui: &mut egui::Ui, t: &mut HashTool, wide: f32, actions: &mut 
     let mut shown = t.hmac_out.clone();
     digest_box(ui, "hash-hmac-out", &mut shown, wide, 2);
     button_row(ui, |ui| {
-        let clicked = theme::button(ui, "复制摘要", theme::BtnKind::Secondary).clicked();
+        let clicked = theme::button(ui, ui_kit::t!("Copy digest", "复制摘要"), theme::BtnKind::Secondary).clicked();
         if clicked {
             actions.push(TabAction::CopyToClipboard {
                 text: t.hmac_out.clone(),
-                toast: COPIED.into(),
+                toast: copied().into(),
             });
         }
     });
@@ -862,7 +883,7 @@ fn draw_hash_file(
         egui::WidgetInfo::labeled(
             egui::WidgetType::Button,
             true,
-            "把文件拖到这里计算摘要",
+            ui_kit::t!("Drop a file here to hash", "把文件拖到这里计算摘要"),
         )
     });
     let mut pick = false;
@@ -879,11 +900,11 @@ fn draw_hash_file(
             if compact {
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("把其他文件拖到这里,或")
+                    RichText::new(ui_kit::t!("Drop another file here, or", "把其他文件拖到这里,或"))
                         .size(theme::fs_px(12.5))
                         .color(p.text2),
                 );
-                pick = theme::button(ui, "选择文件", theme::BtnKind::Secondary).clicked();
+                pick = theme::button(ui, ui_kit::t!("Choose file", "选择文件"), theme::BtnKind::Secondary).clicked();
             } else {
                 let (ir, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
                 crate::icons::paint_icon(
@@ -895,12 +916,12 @@ fn draw_hash_file(
                 );
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("把文件拖到这里计算摘要")
+                    RichText::new(ui_kit::t!("Drop a file here to hash", "把文件拖到这里计算摘要"))
                         .size(theme::fs_px(12.5))
                         .color(p.text2),
                 );
                 ui.add_space(8.0);
-                pick = theme::button(ui, "选择文件", theme::BtnKind::Primary).clicked();
+                pick = theme::button(ui, ui_kit::t!("Choose file", "选择文件"), theme::BtnKind::Primary).clicked();
             }
         },
     );
@@ -956,10 +977,10 @@ fn draw_file_state(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             if running {
-                clicked[0] = theme::button(ui, "取消", theme::BtnKind::Secondary).clicked();
+                clicked[0] = theme::button(ui, ui_kit::t!("Cancel", "取消"), theme::BtnKind::Secondary).clicked();
             } else {
-                clicked[2] = theme::button(ui, "清除", theme::BtnKind::Secondary).clicked();
-                clicked[1] = theme::button(ui, "重新计算", theme::BtnKind::Secondary).clicked();
+                clicked[2] = theme::button(ui, ui_kit::t!("Clear", "清除"), theme::BtnKind::Secondary).clicked();
+                clicked[1] = theme::button(ui, ui_kit::t!("Recompute", "重新计算"), theme::BtnKind::Secondary).clicked();
             }
         });
     });
@@ -977,12 +998,12 @@ fn draw_file_state(
         });
     } else if let Some(e) = &f.error {
         ui.label(
-            RichText::new(format!("读取失败:{e}"))
+            RichText::new(ui_kit::tf!("Read failed: {e}", "读取失败:{e}"))
                 .size(theme::fs_px(12.0))
                 .color(p.red),
         );
     } else if f.cancelled {
-        ui.label(RichText::new("已取消").size(theme::fs_px(12.0)).color(p.muted));
+        ui.label(RichText::new(ui_kit::t!("Cancelled", "已取消")).size(theme::fs_px(12.0)).color(p.muted));
     } else {
         let mut shown = digest_block(&f.digests, *upper, true);
         digest_box(ui, "hash-file-out", &mut shown, wide, 5);
@@ -1049,13 +1070,13 @@ impl JwtTool {
 fn human_duration(ms: i64) -> String {
     let s = ms / 1000;
     if s >= 86_400 {
-        format!("{} 天", s / 86_400)
+        ui_kit::tf!("{}d", "{} 天", s / 86_400)
     } else if s >= 3600 {
-        format!("{} 小时 {} 分", s / 3600, s % 3600 / 60)
+        ui_kit::tf!("{}h {}m", "{} 小时 {} 分", s / 3600, s % 3600 / 60)
     } else if s >= 60 {
-        format!("{} 分 {} 秒", s / 60, s % 60)
+        ui_kit::tf!("{}m {}s", "{} 分 {} 秒", s / 60, s % 60)
     } else {
-        format!("{} 秒", s)
+        ui_kit::tf!("{}s", "{} 秒", s)
     }
 }
 
@@ -1096,10 +1117,10 @@ fn jwt_part(
             ui.label(RichText::new(note).size(theme::fs_px(11.0)).color(p.muted));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if theme::mini_text_button(ui, "复制", p.text2).0 {
+            if theme::mini_text_button(ui, ui_kit::t!("Copy", "复制"), p.text2).0 {
                 actions.push(TabAction::CopyToClipboard {
                     text: text.clone(),
-                    toast: COPIED.into(),
+                    toast: copied().into(),
                 });
             }
         });
@@ -1123,7 +1144,7 @@ fn jwt_time_claims(ui: &mut egui::Ui, claims: &[shujing_core::jwt::TimeClaim]) {
     }
     ui.add_space(12.0);
     ui.label(
-        RichText::new("时间声明")
+        RichText::new(ui_kit::t!("Time claims", "时间声明"))
             .size(theme::fs_px(11.0))
             .strong()
             .color(p.muted),
@@ -1141,7 +1162,7 @@ fn jwt_time_claims(ui: &mut egui::Ui, claims: &[shujing_core::jwt::TimeClaim]) {
                 )
                 .sense(egui::Sense::hover()),
             )
-            .on_hover_text(format!("{} (秒)", c.ts));
+            .on_hover_text(ui_kit::tf!("{} (s)", "{} (秒)", c.ts));
         });
     }
 }
@@ -1151,13 +1172,16 @@ fn draw_jwt(ui: &mut egui::Ui, t: &mut JwtTool, wide: f32, actions: &mut Vec<Tab
     let p = theme::c();
     ui.heading(RichText::new("JWT").size(theme::fs_px(15.0)));
     ui.add_space(8.0);
-    theme::form_field_multiline(ui, "令牌", "jwt-token", &mut t.token, wide, 3);
+    theme::form_field_multiline(ui, ui_kit::t!("Token", "令牌"), "jwt-token", &mut t.token, wide, 3);
     t.refresh();
 
     let Some(jwt) = &t.decoded else {
         ui.add_space(6.0);
         let text = t.decode_error.as_deref().unwrap_or(
-            "粘贴 JWT(eyJ 开头的三段式)后自动拆开 header、payload 与签名",
+            ui_kit::t!(
+                "Paste a JWT (three dot-separated parts starting with eyJ) to split header, payload and signature",
+                "粘贴 JWT(eyJ 开头的三段式)后自动拆开 header、payload 与签名",
+            ),
         );
         let color = if t.decode_error.is_some() { p.red } else { p.muted };
         ui.label(RichText::new(text).size(theme::fs_px(12.0)).color(color));
@@ -1181,22 +1205,22 @@ fn draw_jwt(ui: &mut egui::Ui, t: &mut JwtTool, wide: f32, actions: &mut Vec<Tab
                 ui,
                 &crate::icons::TRIANGLE_ALERT,
                 p.orange,
-                "未签名:任何人都能伪造其内容",
+                ui_kit::t!("Unsigned: anyone can forge its contents", "未签名:任何人都能伪造其内容"),
             ),
             None => status(
                 ui,
                 &crate::icons::INFO,
                 p.muted,
-                "未验证签名:以下内容可被伪造",
+                ui_kit::t!("Signature not verified: the content below can be forged", "未验证签名:以下内容可被伪造"),
             ),
             Some(Ok(shujing_core::jwt::VerifyResult::Valid)) => {
-                status(ui, &crate::icons::CIRCLE_CHECK, p.green, "签名有效")
+                status(ui, &crate::icons::CIRCLE_CHECK, p.green, ui_kit::t!("Valid signature", "签名有效"))
             }
             Some(Ok(shujing_core::jwt::VerifyResult::Invalid)) => status(
                 ui,
                 &crate::icons::CIRCLE_X,
                 p.red,
-                "签名无效:密钥不对,或内容被改过",
+                ui_kit::t!("Invalid signature: wrong key, or the content was modified", "签名无效:密钥不对,或内容被改过"),
             ),
             Some(Ok(shujing_core::jwt::VerifyResult::Unsupported(m))) => {
                 status(ui, &crate::icons::TRIANGLE_ALERT, p.orange, m.clone())
@@ -1205,25 +1229,25 @@ fn draw_jwt(ui: &mut egui::Ui, t: &mut JwtTool, wide: f32, actions: &mut Vec<Tab
         }
         match shujing_core::jwt::validity(&jwt.payload, now_ms) {
             shujing_core::jwt::Validity::NoExpiry => {
-                status(ui, &crate::icons::INFO, p.muted, "未设置过期时间")
+                status(ui, &crate::icons::INFO, p.muted, ui_kit::t!("No expiry set", "未设置过期时间"))
             }
             shujing_core::jwt::Validity::NotYetValid(ms) => status(
                 ui,
                 &crate::icons::TRIANGLE_ALERT,
                 p.orange,
-                format!("{}后生效", human_duration(ms)),
+                ui_kit::tf!("valid in {}", "{}后生效", human_duration(ms)),
             ),
             shujing_core::jwt::Validity::Expired(ms) => status(
                 ui,
                 &crate::icons::CIRCLE_X,
                 p.red,
-                format!("已过期 {}", human_duration(ms)),
+                ui_kit::tf!("expired {} ago", "已过期 {}", human_duration(ms)),
             ),
             shujing_core::jwt::Validity::Valid(ms) => status(
                 ui,
                 &crate::icons::CIRCLE_CHECK,
                 p.green,
-                format!("{}后过期", human_duration(ms)),
+                ui_kit::tf!("expires in {}", "{}后过期", human_duration(ms)),
             ),
         }
     });
@@ -1235,7 +1259,7 @@ fn draw_jwt(ui: &mut egui::Ui, t: &mut JwtTool, wide: f32, actions: &mut Vec<Tab
     } else {
         jwt.payload.as_str().unwrap_or_default().to_string()
     };
-    let payload_note = if jwt.payload_is_json { "" } else { "非 JSON 文本" };
+    let payload_note = if jwt.payload_is_json { "" } else { ui_kit::t!("Not JSON", "非 JSON 文本") };
     let claims = shujing_core::jwt::time_claims(&jwt.payload);
     let header_rows = header_text.lines().count().clamp(3, 10);
     let payload_rows = payload_text.lines().count().clamp(3, 12);
@@ -1286,32 +1310,35 @@ fn draw_jwt(ui: &mut egui::Ui, t: &mut JwtTool, wide: f32, actions: &mut Vec<Tab
     if jwt.signature_b64.is_empty() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(RichText::new("签名").size(theme::fs_px(11.0)).strong().color(p.muted));
-            ui.label(RichText::new("没有签名段").size(theme::fs_px(11.0)).color(p.muted));
+            ui.label(RichText::new(ui_kit::t!("Signature", "签名")).size(theme::fs_px(11.0)).strong().color(p.muted));
+            ui.label(RichText::new(ui_kit::t!("No signature part", "没有签名段")).size(theme::fs_px(11.0)).color(p.muted));
         });
     } else {
         let mut sig = jwt.signature_b64.clone();
-        let note = format!("base64url · {} 字节", jwt.signature.len());
+        let note = ui_kit::tf!("base64url · {} bytes", "base64url · {} 字节", jwt.signature.len());
         let w = ui.available_width();
         // 签名是一整行长文本:按框内每行放得下的字符数估折行数(HS 一行,RS 要三四行)
         let per_line = ((w - 24.0) / 7.5).max(20.0);
         let rows = ((sig.len() as f32 / per_line).ceil() as usize).clamp(2, 8);
-        jwt_part(ui, "签名", &note, "jwt-sig", &mut sig, w, rows, actions);
+        jwt_part(ui, ui_kit::t!("Signature", "签名"), &note, "jwt-sig", &mut sig, w, rows, actions);
     }
 
     // 验签:填了密钥/公钥即自动验
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        ui.label(RichText::new("验签").size(theme::fs_px(11.0)).strong().color(p.muted));
+        ui.label(RichText::new(ui_kit::t!("Verify", "验签")).size(theme::fs_px(11.0)).strong().color(p.muted));
         ui.label(
-            RichText::new("HS 系列填共享密钥;RS / PS / ES / EdDSA 填 PEM 公钥。填入即自动验签")
+            RichText::new(ui_kit::t!(
+                "HS: shared secret; RS / PS / ES / EdDSA: PEM public key. Signature is verified as you type",
+                "HS 系列填共享密钥;RS / PS / ES / EdDSA 填 PEM 公钥。填入即自动验签",
+            ))
                 .size(theme::fs_px(11.0))
                 .color(p.muted),
         );
     });
     ui.add_space(2.0);
-    theme::form_field_multiline(ui, "密钥 / 公钥", "jwt-key", &mut t.key, wide, 3);
+    theme::form_field_multiline(ui, ui_kit::t!("Key / public key", "密钥 / 公钥"), "jwt-key", &mut t.key, wide, 3);
 }
 
 // ---------------------------------------------------------------- Cron
@@ -1344,7 +1371,7 @@ impl CronTool {
         }
         self.last_expr = e.clone();
         self.parsed = Some(if e.is_empty() {
-            Err("输入 cron 表达式(分 时 日 月 周)".into())
+            Err(ui_kit::t!("Enter a cron expression (min hour day month weekday)", "输入 cron 表达式(分 时 日 月 周)").into())
         } else {
             shujing_core::cron::parse(&e).map_err(|err| err)
         });
@@ -1355,13 +1382,13 @@ impl CronTool {
 fn human_duration_ms(ms: i64) -> String {
     let s = ms / 1000;
     if s >= 86_400 {
-        format!("{} 天 {} 小时", s / 86_400, s % 86_400 / 3600)
+        ui_kit::tf!("{}d {}h", "{} 天 {} 小时", s / 86_400, s % 86_400 / 3600)
     } else if s >= 3600 {
-        format!("{} 小时 {} 分", s / 3600, s % 3600 / 60)
+        ui_kit::tf!("{}h {}m", "{} 小时 {} 分", s / 3600, s % 3600 / 60)
     } else if s >= 60 {
-        format!("{} 分 {} 秒", s / 60, s % 60)
+        ui_kit::tf!("{}m {}s", "{} 分 {} 秒", s / 60, s % 60)
     } else {
-        format!("{} 秒", s)
+        ui_kit::tf!("{}s", "{} 秒", s)
     }
 }
 
@@ -1373,21 +1400,24 @@ fn draw_cron(
     actions: &mut Vec<TabAction>,
 ) {
     let p = theme::c();
-    ui.heading(RichText::new("Cron 表达式").size(theme::fs_px(15.0)));
+    ui.heading(RichText::new(ui_kit::t!("Cron Expression", "Cron 表达式")).size(theme::fs_px(15.0)));
     ui.add_space(8.0);
-    theme::form_row(ui, "表达式", |ui| {
+    theme::form_row(ui, ui_kit::t!("Expression", "表达式"), |ui| {
         ui.horizontal(|ui| {
-            theme::field_hint(ui, "cron-expr", &mut t.expr, 320.0, false, "分 时 日 月 周,支持 @daily 等宏");
+            theme::field_hint(ui, "cron-expr", &mut t.expr, 320.0, false, ui_kit::t!(
+                "min hour day month weekday; @daily etc.",
+                "分 时 日 月 周,支持 @daily 等宏",
+            ));
             // 常用表达式下拉:选中即填入输入框
             let sel = if t.expr.trim().is_empty() {
-                "常用表达式".to_string()
+                ui_kit::t!("Common expressions", "常用表达式").to_string()
             } else {
                 t.expr.trim().to_string()
             };
             let opts: Vec<(String, String)> = CRON_PRESETS
                 .iter()
                 .map(|e| (e.to_string(), e.to_string()))
-                .chain(std::iter::once(("__none".into(), "常用表达式".into())))
+                .chain(std::iter::once(("__none".into(), ui_kit::t!("Common expressions", "常用表达式").into())))
                 .collect();
             if let Some(v) = theme::select(ui, "cron-preset", &sel, &opts, 150.0) {
                 if v != "__none" {
@@ -1416,17 +1446,17 @@ fn draw_cron(
                         .color(p.text),
                 );
                 let d = c.describe();
-                if theme::mini_text_button(ui, "复制描述", p.text2).0 {
+                if theme::mini_text_button(ui, ui_kit::t!("Copy description", "复制描述"), p.text2).0 {
                     actions.push(TabAction::CopyToClipboard {
                         text: d,
-                        toast: COPIED.into(),
+                        toast: copied().into(),
                     });
                 }
             });
             // 接下来几次触发(每次渲染按当前时刻现算)
             ui.add_space(12.0);
             ui.label(
-                RichText::new("接下来 6 次触发")
+                RichText::new(ui_kit::t!("Next 6 fires", "接下来 6 次触发"))
                     .size(theme::fs_px(11.0))
                     .strong()
                     .color(p.muted),
@@ -1437,8 +1467,15 @@ fn draw_cron(
             let now_ms = now.and_utc().timestamp_millis();
             for fire in c.next_n(now, 6) {
                 let fire_ms = fire.and_utc().timestamp_millis();
-                let wd = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
-                    [fire.weekday().num_days_from_sunday() as usize];
+                let wd = [
+                    ui_kit::t!("Sun", "周日"),
+                    ui_kit::t!("Mon", "周一"),
+                    ui_kit::t!("Tue", "周二"),
+                    ui_kit::t!("Wed", "周三"),
+                    ui_kit::t!("Thu", "周四"),
+                    ui_kit::t!("Fri", "周五"),
+                    ui_kit::t!("Sat", "周六"),
+                ][fire.weekday().num_days_from_sunday() as usize];
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     ui.label(
@@ -1448,7 +1485,7 @@ fn draw_cron(
                     );
                     ui.label(RichText::new(wd).size(theme::fs_px(11.5)).color(p.text2));
                     ui.label(
-                        RichText::new(format!("{}后", human_duration_ms(fire_ms - now_ms)))
+                        RichText::new(ui_kit::tf!("in {}", "{}后", human_duration_ms(fire_ms - now_ms)))
                             .size(theme::fs_px(11.5))
                             .color(p.muted),
                     );
@@ -1456,7 +1493,10 @@ fn draw_cron(
             }
             ui.add_space(8.0);
             ui.label(
-                RichText::new("按本机时区预演;标准 5 段 crontab(分 时 日 月 周)与 @宏")
+                RichText::new(ui_kit::t!(
+                    "Previewed in the local timezone; standard 5-field crontab (min hour day month weekday) and @macros",
+                    "按本机时区预演;标准 5 段 crontab(分 时 日 月 周)与 @宏",
+                ))
                     .size(theme::fs_px(11.0))
                     .color(p.muted),
             );
@@ -1466,14 +1506,17 @@ fn draw_cron(
 
 // ---------------------------------------------------------------- 正则
 
-const REGEX_PRESETS: [(&str, &str); 6] = [
-    ("邮箱", r"[\w.+-]+@[\w-]+\.[\w.]+"),
-    ("IPv4", r"\b(?:\d{1,3}\.){3}\d{1,3}\b"),
-    ("URL", r"https?://[\w.-]+(?:/[^\s]*)?"),
-    ("手机号", r"\b1[3-9]\d{9}\b"),
-    ("日期", r"\d{4}-\d{2}-\d{2}"),
-    ("HTML 标签", r"</?[a-zA-Z][^>]*>"),
-];
+/// 常用正则:(显示名, 表达式)。下拉值是表达式本身,改名不影响选中
+fn regex_presets() -> [(&'static str, &'static str); 6] {
+    [
+        (ui_kit::t!("Email", "邮箱"), r"[\w.+-]+@[\w-]+\.[\w.]+"),
+        ("IPv4", r"\b(?:\d{1,3}\.){3}\d{1,3}\b"),
+        ("URL", r"https?://[\w.-]+(?:/[^\s]*)?"),
+        (ui_kit::t!("CN Mobile", "手机号"), r"\b1[3-9]\d{9}\b"),
+        (ui_kit::t!("Date", "日期"), r"\d{4}-\d{2}-\d{2}"),
+        (ui_kit::t!("HTML Tag", "HTML 标签"), r"</?[a-zA-Z][^>]*>"),
+    ]
+}
 
 /// 正则页状态:表达式/flags/文本/替换串,结果按全部输入缓存
 #[derive(Default, Clone)]
@@ -1509,7 +1552,7 @@ impl RegexTool {
             | self.flag_m as u8 * shujing_core::regex_tool::FLAG_M
             | self.flag_s as u8 * shujing_core::regex_tool::FLAG_S;
         self.result = Some(if self.pattern.trim().is_empty() {
-            Err("输入正则表达式".into())
+            Err(ui_kit::t!("Enter a regex", "输入正则表达式").into())
         } else {
             shujing_core::regex_tool::run(&self.pattern, flags, &self.text, &self.replacement)
         });
@@ -1525,38 +1568,38 @@ fn draw_regex(
     actions: &mut Vec<TabAction>,
 ) {
     let p = theme::c();
-    ui.heading(RichText::new("正则测试").size(theme::fs_px(15.0)));
+    ui.heading(RichText::new(ui_kit::t!("Regex Tester", "正则测试")).size(theme::fs_px(15.0)));
     ui.add_space(8.0);
-    theme::form_row(ui, "表达式", |ui| {
+    theme::form_row(ui, ui_kit::t!("Pattern", "表达式"), |ui| {
         ui.horizontal(|ui| {
             theme::field_hint(ui, "regex-pat", &mut t.pattern, 300.0, false, r"\d{4}-\d{2}");
             let sel = if t.pattern.trim().is_empty() {
-                "常用正则".to_string()
+                ui_kit::t!("Common patterns", "常用正则").to_string()
             } else {
                 t.pattern.trim().to_string()
             };
-            let opts: Vec<(String, String)> = REGEX_PRESETS
+            let opts: Vec<(String, String)> = regex_presets()
                 .iter()
                 .map(|(n, e)| (e.to_string(), format!("{n}  {e}")))
-                .chain(std::iter::once(("__none".into(), "常用正则".into())))
+                .chain(std::iter::once(("__none".into(), ui_kit::t!("Common patterns", "常用正则").into())))
                 .collect();
             if let Some(v) = theme::select(ui, "regex-preset", &sel, &opts, 190.0) {
                 if v != "__none" {
-                    if let Some((_, e)) = REGEX_PRESETS.iter().find(|(_, e)| *e == v) {
+                    if let Some((_, e)) = regex_presets().iter().find(|(_, e)| *e == v) {
                         t.pattern = e.to_string();
                     }
                 }
             }
         })
     });
-    theme::form_row(ui, "选项", |ui| {
+    theme::form_row(ui, ui_kit::t!("Options", "选项"), |ui| {
         ui.horizontal(|ui| {
-            theme::checkbox(ui, &mut t.flag_i, "忽略大小写");
-            theme::checkbox(ui, &mut t.flag_m, "^ $ 匹配每行");
-            theme::checkbox(ui, &mut t.flag_s, ". 匹配换行");
+            theme::checkbox(ui, &mut t.flag_i, ui_kit::t!("Ignore case", "忽略大小写"));
+            theme::checkbox(ui, &mut t.flag_m, ui_kit::t!("^ $ match line boundaries", "^ $ 匹配每行"));
+            theme::checkbox(ui, &mut t.flag_s, ui_kit::t!(". matches newline", ". 匹配换行"));
         })
     });
-    theme::form_field_multiline(ui, "测试文本", "regex-text", &mut t.text, wide, 4);
+    theme::form_field_multiline(ui, ui_kit::t!("Test text", "测试文本"), "regex-text", &mut t.text, wide, 4);
     t.refresh();
 
     match &t.result {
@@ -1568,7 +1611,7 @@ fn draw_regex(
         Some(Ok(r)) => {
             ui.add_space(6.0);
             ui.label(
-                RichText::new(format!("{} 处匹配", r.matches.len()))
+                RichText::new(ui_kit::tf!("{} matches", "{} 处匹配", r.matches.len()))
                     .size(theme::fs_px(12.5))
                     .strong()
                     .color(if r.matches.is_empty() { p.muted } else { p.accent }),
@@ -1612,7 +1655,7 @@ fn draw_regex(
                                     .color(p.text2),
                             ),
                             None => ui.label(
-                                RichText::new("(未参与)")
+                                RichText::new(ui_kit::t!("(excluded)", "(未参与)"))
                                     .size(theme::fs_px(11.0))
                                     .color(p.muted),
                             ),
@@ -1622,21 +1665,21 @@ fn draw_regex(
             }
             if r.matches.len() > 50 {
                 ui.label(
-                    RichText::new(format!("…其余 {} 处未列出", r.matches.len() - 50))
+                    RichText::new(ui_kit::tf!("… {} more not shown", "…其余 {} 处未列出", r.matches.len() - 50))
                         .size(theme::fs_px(11.0))
                         .color(p.muted),
                 );
             }
             // 替换预览
             ui.add_space(12.0);
-            theme::form_row(ui, "替换为", |ui| {
+            theme::form_row(ui, ui_kit::t!("Replace with", "替换为"), |ui| {
                 ui.horizontal(|ui| {
-                    theme::field_hint(ui, "regex-repl", &mut t.replacement, 300.0, false, "$1 或 ${name}");
+                    theme::field_hint(ui, "regex-repl", &mut t.replacement, 300.0, false, ui_kit::t!("$1 or ${name}", "$1 或 ${name}"));
                     if !t.replacement.is_empty() && !r.replaced.is_empty() {
-                        if theme::mini_text_button(ui, "复制结果", p.text2).0 {
+                        if theme::mini_text_button(ui, ui_kit::t!("Copy result", "复制结果"), p.text2).0 {
                             actions.push(TabAction::CopyToClipboard {
                                 text: r.replaced.clone(),
-                                toast: COPIED.into(),
+                                toast: copied().into(),
                             });
                         }
                     }
@@ -1644,7 +1687,7 @@ fn draw_regex(
             });
             if !t.replacement.is_empty() {
                 let mut shown = r.replaced.clone();
-                theme::form_row(ui, "结果", |ui| {
+                theme::form_row(ui, ui_kit::t!("Result", "结果"), |ui| {
                     theme::code_box(
                         ui,
                         "regex-replaced",
@@ -1657,7 +1700,10 @@ fn draw_regex(
             }
             ui.add_space(8.0);
             ui.label(
-                RichText::new(r"替换引用:$0 全匹配、$1..$9 分组、${name} 命名组;环视/回引 \1 不受支持")
+                RichText::new(ui_kit::t!(
+                    r"$0 whole match, $1..$9 groups, ${name} named group; lookaround/backrefs \1 unsupported",
+                    r"替换引用:$0 全匹配、$1..$9 分组、${name} 命名组;环视/回引 \1 不受支持"
+                ))
                     .size(theme::fs_px(11.0))
                     .color(p.muted),
             );
@@ -1776,9 +1822,9 @@ fn fmt_select(ui: &mut egui::Ui, id: &str, names: &[&str], selected: &mut usize)
 /// 国密 SM4 加解密:ECB/CBC(PKCS#7)与 CTR;输入即输出
 fn draw_sm4(ui: &mut egui::Ui, t: &mut Sm4Tool, wide: f32, actions: &mut Vec<TabAction>) {
     let p = theme::c();
-    ui.heading(RichText::new("SM4 国密").size(theme::fs_px(15.0)));
+    ui.heading(RichText::new(ui_kit::t!("SM4", "SM4 国密")).size(theme::fs_px(15.0)));
     ui.add_space(8.0);
-    let dirs = ["加密", "解密"];
+    let dirs = [ui_kit::t!("Encrypt", "加密"), ui_kit::t!("Decrypt", "解密")];
     let before = usize::from(!t.encrypt);
     let mut dir = before;
     theme::form_tabs(ui, &dirs, &mut dir);
@@ -1789,20 +1835,20 @@ fn draw_sm4(ui: &mut egui::Ui, t: &mut Sm4Tool, wide: f32, actions: &mut Vec<Tab
         t.out_fmt = if t.encrypt { 1 } else { 0 };
     }
     let mode = Sm4Tool::mode_of(t.mode);
-    theme::form_row(ui, "参数", |ui| {
+    theme::form_row(ui, ui_kit::t!("Parameters", "参数"), |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("模式").size(theme::fs_px(11.5)).color(p.muted));
+            ui.label(RichText::new(ui_kit::t!("Mode", "模式")).size(theme::fs_px(11.5)).color(p.muted));
             fmt_select(ui, "sm4-mode", &SM4_MODES, &mut t.mode);
-            ui.label(RichText::new("输入").size(theme::fs_px(11.5)).color(p.muted));
+            ui.label(RichText::new(ui_kit::t!("Input", "输入")).size(theme::fs_px(11.5)).color(p.muted));
             fmt_select(ui, "sm4-in", &TEXT_FMTS, &mut t.in_fmt);
-            ui.label(RichText::new("输出").size(theme::fs_px(11.5)).color(p.muted));
+            ui.label(RichText::new(ui_kit::t!("Output", "输出")).size(theme::fs_px(11.5)).color(p.muted));
             fmt_select(ui, "sm4-out", &TEXT_FMTS, &mut t.out_fmt);
         })
     });
-    theme::form_row(ui, "密钥", |ui| {
+    theme::form_row(ui, ui_kit::t!("Key", "密钥"), |ui| {
         ui.horizontal(|ui| {
-            theme::field_hint(ui, "sm4-key", &mut t.key, 300.0, false, "16 字节,32 个十六进制字符");
-            if theme::button(ui, "随机", theme::BtnKind::Secondary).clicked() {
+            theme::field_hint(ui, "sm4-key", &mut t.key, 300.0, false, ui_kit::t!("16 bytes, 32 hex chars", "16 字节,32 个十六进制字符"));
+            if theme::button(ui, ui_kit::t!("Random", "随机"), theme::BtnKind::Secondary).clicked() {
                 t.key = shujing_core::sm4_tool::random_hex16();
             }
         })
@@ -1810,14 +1856,14 @@ fn draw_sm4(ui: &mut egui::Ui, t: &mut Sm4Tool, wide: f32, actions: &mut Vec<Tab
     if mode.needs_iv() {
         theme::form_row(ui, "IV", |ui| {
             ui.horizontal(|ui| {
-                theme::field_hint(ui, "sm4-iv", &mut t.iv, 300.0, false, "16 字节,32 个十六进制字符");
-                if theme::button(ui, "随机", theme::BtnKind::Secondary).clicked() {
+                theme::field_hint(ui, "sm4-iv", &mut t.iv, 300.0, false, ui_kit::t!("16 bytes, 32 hex chars", "16 字节,32 个十六进制字符"));
+                if theme::button(ui, ui_kit::t!("Random", "随机"), theme::BtnKind::Secondary).clicked() {
                     t.iv = shujing_core::sm4_tool::random_hex16();
                 }
             })
         });
     }
-    let in_label = if t.encrypt { "明文" } else { "密文" };
+    let in_label = if t.encrypt { ui_kit::t!("Plaintext", "明文") } else { ui_kit::t!("Ciphertext", "密文") };
     theme::form_field_multiline(ui, in_label, "sm4-in", &mut t.input, wide, 4);
     t.refresh();
 
@@ -1830,7 +1876,7 @@ fn draw_sm4(ui: &mut egui::Ui, t: &mut Sm4Tool, wide: f32, actions: &mut Vec<Tab
         Some(Ok(out)) => {
             let mut shown = out.clone();
             ui.add_space(6.0);
-            theme::form_row(ui, if t.encrypt { "密文" } else { "明文" }, |ui| {
+            theme::form_row(ui, if t.encrypt { ui_kit::t!("Ciphertext", "密文") } else { ui_kit::t!("Plaintext", "明文") }, |ui| {
                 theme::code_box(
                     ui,
                     "sm4-out",
@@ -1842,13 +1888,13 @@ fn draw_sm4(ui: &mut egui::Ui, t: &mut Sm4Tool, wide: f32, actions: &mut Vec<Tab
             });
             button_row(ui, |ui| {
                 let plain = out.clone();
-                if theme::button(ui, "复制输出", theme::BtnKind::Secondary).clicked() {
+                if theme::button(ui, ui_kit::t!("Copy output", "复制输出"), theme::BtnKind::Secondary).clicked() {
                     actions.push(TabAction::CopyToClipboard {
                         text: plain.clone(),
-                        toast: COPIED.into(),
+                        toast: copied().into(),
                     });
                 }
-                if theme::button(ui, "输出变输入", theme::BtnKind::Secondary).clicked()
+                if theme::button(ui, ui_kit::t!("Output → input", "输出变输入"), theme::BtnKind::Secondary).clicked()
                     && !plain.is_empty()
                 {
                     t.input = plain;
@@ -1858,7 +1904,10 @@ fn draw_sm4(ui: &mut egui::Ui, t: &mut Sm4Tool, wide: f32, actions: &mut Vec<Tab
     }
     ui.add_space(6.0);
     ui.label(
-        RichText::new("国密 SM4(GB/T 32907-2016)。ECB/CBC 用 PKCS#7 填充,CTR 为流式不填充;解密结果不是合法 UTF-8 时请把输出格式切到 Hex")
+        RichText::new(ui_kit::t!(
+            "Chinese standard SM4 (GB/T 32907-2016). ECB/CBC use PKCS#7 padding; CTR is a stream mode with no padding. If the decrypted output is not valid UTF-8, switch the output format to Hex",
+            "国密 SM4(GB/T 32907-2016)。ECB/CBC 用 PKCS#7 填充,CTR 为流式不填充;解密结果不是合法 UTF-8 时请把输出格式切到 Hex",
+        ))
             .size(theme::fs_px(11.0))
             .color(p.muted),
     );
@@ -1910,9 +1959,9 @@ impl Default for FakerTool {
             seed: "42".into(),
             fmt: 0,
             fields: vec![
-                mk("姓名", 0, false, ""),
-                mk("手机号", 1, true, ""),
-                mk("注册时间", 7, false, "2024-01-01..2026-12-31"),
+                mk(ui_kit::t!("Name", "姓名"), 0, false, ""),
+                mk(ui_kit::t!("Phone", "手机号"), 1, true, ""),
+                mk(ui_kit::t!("Registered At", "注册时间"), 7, false, "2024-01-01..2026-12-31"),
             ],
             preset: 0,
             last: Default::default(),
@@ -1921,32 +1970,43 @@ impl Default for FakerTool {
     }
 }
 
-const FK_PRESETS: [&str; 2] = ["用户表", "订单表"];
+/// 预设下拉的稳定值(不随语言变;显示名随语言走)。原来用显示名当值,
+/// 英文模式下 position 按名字回查就对不上了——值与文案必须分开
+const FK_PRESET_KEYS: [&str; 2] = ["__users", "__orders"];
 
-fn fk_preset_fields(name: &str) -> Vec<FkField> {
+fn fk_preset_name(i: usize) -> &'static str {
+    match i {
+        0 => ui_kit::t!("Users", "用户表"),
+        _ => ui_kit::t!("Orders", "订单表"),
+    }
+}
+
+/// 预设字段模板。字段名(= 生成的 schema)随界面语言走;枚举/固定文本是生成的
+/// 数据内容,这个工具的定位就是中国区测试数据,保持中文
+fn fk_preset_fields(preset: usize) -> Vec<FkField> {
     let mk = |n: &str, k: usize, u: bool, p: &str| FkField {
         name: n.into(),
         kind: k,
         unique: u,
         param: p.into(),
     };
-    match name {
-        "用户表" => vec![
-            mk("姓名", 0, false, ""),
-            mk("手机号", 1, true, ""),
-            mk("身份证号", 2, true, ""),
-            mk("邮箱", 3, false, ""),
-            mk("注册时间", 7, false, "2024-01-01..2026-12-31"),
-            mk("余额", 6, false, "0..100000@2"),
-            mk("状态", 9, false, "活跃,冻结,注销"),
+    match preset {
+        0 => vec![
+            mk(ui_kit::t!("Name", "姓名"), 0, false, ""),
+            mk(ui_kit::t!("Phone", "手机号"), 1, true, ""),
+            mk(ui_kit::t!("ID Number", "身份证号"), 2, true, ""),
+            mk(ui_kit::t!("Email", "邮箱"), 3, false, ""),
+            mk(ui_kit::t!("Registered At", "注册时间"), 7, false, "2024-01-01..2026-12-31"),
+            mk(ui_kit::t!("Balance", "余额"), 6, false, "0..100000@2"),
+            mk(ui_kit::t!("Status", "状态"), 9, false, "活跃,冻结,注销"),
         ],
         _ => vec![
-            mk("订单号", 4, true, ""),
-            mk("金额", 6, false, "1..9999@2"),
-            mk("下单时间", 8, false, "2026-01-01..2026-11-30"),
-            mk("支付方式", 9, false, "微信,支付宝,银行卡"),
-            mk("来源 IP", 10, false, ""),
-            mk("备注", 11, false, "正常订单"),
+            mk(ui_kit::t!("Order No.", "订单号"), 4, true, ""),
+            mk(ui_kit::t!("Amount", "金额"), 6, false, "1..9999@2"),
+            mk(ui_kit::t!("Ordered At", "下单时间"), 8, false, "2026-01-01..2026-11-30"),
+            mk(ui_kit::t!("Payment Method", "支付方式"), 9, false, "微信,支付宝,银行卡"),
+            mk(ui_kit::t!("Source IP", "来源 IP"), 10, false, ""),
+            mk(ui_kit::t!("Note", "备注"), 11, false, "正常订单"),
         ],
     }
 }
@@ -1955,12 +2015,12 @@ fn fk_preset_fields(name: &str) -> Vec<FkField> {
 fn fk_parse_num_range(s: &str, what: &str) -> Result<(String, String), String> {
     match s.split_once("..") {
         Some((a, b)) => {
-            a.trim().parse::<f64>().map_err(|_| format!("{a} 不是数字({what})"))?;
-            b.trim().parse::<f64>().map_err(|_| format!("{b} 不是数字({what})"))?;
+            a.trim().parse::<f64>().map_err(|_| ui_kit::tf!("{a} is not a number ({what})", "{a} 不是数字({what})"))?;
+            b.trim().parse::<f64>().map_err(|_| ui_kit::tf!("{b} is not a number ({what})", "{b} 不是数字({what})"))?;
             Ok((a.trim().into(), b.trim().into()))
         }
         None => {
-            s.trim().parse::<f64>().map_err(|_| format!("{s} 不是数字({what})"))?;
+            s.trim().parse::<f64>().map_err(|_| ui_kit::tf!("{s} is not a number ({what})", "{s} 不是数字({what})"))?;
             Ok((s.trim().into(), s.trim().into()))
         }
     }
@@ -1978,30 +2038,42 @@ fn fk_field_core(idx: usize, f: &FkField) -> Result<shujing_core::faker::Field, 
     };
     let param = f.param.trim();
     let err = |msg: String| {
-        format!("第 {} 个字段「{}」: {}", idx + 1, if f.name.trim().is_empty() { "(未命名)" } else { f.name.trim() }, msg)
+        ui_kit::tf!(
+            "Field {}: '{}' - {}",
+            "第 {} 个字段「{}」: {}",
+            idx + 1,
+            if f.name.trim().is_empty() { ui_kit::t!("(unnamed)", "(未命名)") } else { f.name.trim() },
+            msg,
+        )
     };
     match kind {
         Kind::Int => {
-            let (a, b) = fk_parse_num_range(param, "整数")
+            let (a, b) = fk_parse_num_range(param, ui_kit::t!("integer", "整数"))
                 .map_err(err)?;
-            cf.int_range = (a.parse().map_err(|_| err(format!("{a} 超出整数范围")))?,
-                            b.parse().map_err(|_| err(format!("{b} 超出整数范围")))?);
+            cf.int_range = (a.parse().map_err(|_| err(ui_kit::tf!("{a} is out of integer range", "{a} 超出整数范围")))?,
+                            b.parse().map_err(|_| err(ui_kit::tf!("{b} is out of integer range", "{b} 超出整数范围")))?);
         }
         Kind::Decimal => {
             // 0..100@2:小数位写在 @ 后,省略=2
             let (body, dec) = match param.rsplit_once('@') {
-                Some((b, d)) => (b.trim(), d.trim().parse::<u8>().map_err(|_| err(format!("{d} 不是小数位数")))?),
+                Some((b, d)) => (b.trim(), d.trim().parse::<u8>().map_err(|_| err(ui_kit::tf!(
+                    "{d} is not a valid number of decimal places",
+                    "{d} 不是小数位数",
+                )))?),
                 None => (param, 2),
             };
-            let (a, b) = fk_parse_num_range(body, "小数").map_err(err)?;
+            let (a, b) = fk_parse_num_range(body, ui_kit::t!("decimal", "小数")).map_err(err)?;
             cf.dec_range = (
-                a.parse().map_err(|_| err(format!("{a} 超出小数范围")))?,
-                b.parse().map_err(|_| err(format!("{b} 超出小数范围")))?,
+                a.parse().map_err(|_| err(ui_kit::tf!("{a} is out of decimal range", "{a} 超出小数范围")))?,
+                b.parse().map_err(|_| err(ui_kit::tf!("{b} is out of decimal range", "{b} 超出小数范围")))?,
             );
             cf.decimals = dec.min(15);
         }
         Kind::Date | Kind::Timestamp => {
-            let (a, b) = param.split_once("..").ok_or_else(|| err("应为 起..止,如 2024-01-01..2024-12-31".into()))?;
+            let (a, b) = param.split_once("..").ok_or_else(|| err(ui_kit::t!(
+                "Expected start..end, e.g. 2024-01-01..2024-12-31",
+                "应为 起..止,如 2024-01-01..2024-12-31",
+            ).into()))?;
             cf.date_from = a.trim().into();
             cf.date_to = b.trim().into();
         }
@@ -2041,19 +2113,19 @@ impl FakerTool {
             .rows
             .trim()
             .parse()
-            .map_err(|_| "行数应是非负整数".to_string())?;
+            .map_err(|_| ui_kit::t!("Row count must be a non-negative integer", "行数应是非负整数").to_string())?;
         if rows == 0 {
-            return Err("至少生成 1 行".into());
+            return Err(ui_kit::t!("Generate at least 1 row", "至少生成 1 行").into());
         }
         // 预览每帧渲染,行数给上限防卡顿
         if rows > 1000 {
-            return Err("行数上限 1000,要更多请生成后落库再扩".into());
+            return Err(ui_kit::t!("Row limit is 1000; for more, insert first and extend in the database", "行数上限 1000,要更多请生成后落库再扩").into());
         }
         let seed: u64 = self
             .seed
             .trim()
             .parse()
-            .map_err(|_| "种子应是非负整数".to_string())?;
+            .map_err(|_| ui_kit::t!("Seed must be a non-negative integer", "种子应是非负整数").to_string())?;
         let fields = self
             .fields
             .iter()
@@ -2067,7 +2139,7 @@ impl FakerTool {
             _ => {
                 let name = self.table.trim();
                 if name.is_empty() {
-                    return Err("SQL 输出需要表名".into());
+                    return Err(ui_kit::t!("SQL output needs a table name", "SQL 输出需要表名").into());
                 }
                 Ok(fk::table_to_sql(&table, name))
             }
@@ -2076,15 +2148,37 @@ impl FakerTool {
 }
 
 /// 各类型的参数占位提示
-fn fk_param_hint(kind: usize) -> &'static str {
+/// 字段类型的界面显示名。core 的 ALL_KINDS 给的是中文名(给 CLI 等非界面
+/// 路径用);下拉显示文案归界面层,随语言走。core 新增类型时这里的 match 会漏编译
+fn fk_kind_name(kind: shujing_core::faker::Kind) -> &'static str {
+    use shujing_core::faker::Kind;
+    match kind {
+        Kind::Name => ui_kit::t!("Chinese name", "中文姓名"),
+        Kind::Mobile => ui_kit::t!("CN mobile", "手机号"),
+        Kind::IdCard => ui_kit::t!("ID number", "身份证号"),
+        Kind::Email => ui_kit::t!("Email", "邮箱"),
+        Kind::Uuid => "UUID",
+        Kind::Int => ui_kit::t!("Integer", "整数"),
+        Kind::Decimal => ui_kit::t!("Decimal", "小数"),
+        Kind::Date => ui_kit::t!("Date", "日期"),
+        Kind::Timestamp => ui_kit::t!("Timestamp", "时间戳"),
+        Kind::Enum => ui_kit::t!("Enum", "枚举"),
+        Kind::Ipv4 => "IPv4",
+        Kind::Fixed => ui_kit::t!("Fixed text", "固定文本"),
+    }
+}
+
+/// 参数框的占位提示(随语言走,所以返回 String)
+fn fk_param_hint(kind: usize) -> String {
     match kind {
         5 => "0..100",
         6 => "0..100@2",
         7 | 8 => "2024-01-01..2024-12-31",
-        9 => "选项一,选项二,选项三",
-        11 => "固定文本",
-        _ => "无参数",
+        9 => ui_kit::t!("Option A,Option B,Option C", "选项一,选项二,选项三"),
+        11 => ui_kit::t!("Fixed text", "固定文本"),
+        _ => ui_kit::t!("No parameter", "无参数"),
     }
+    .to_string()
 }
 
 /// 测试数据造假器:字段表 + 行数/种子 + JSON/CSV/SQL 三种输出。输入即算,
@@ -2096,38 +2190,43 @@ fn draw_faker(
     actions: &mut Vec<TabAction>,
 ) {
     let p = theme::c();
-    ui.heading(RichText::new("测试数据").size(theme::fs_px(15.0)));
+    ui.heading(RichText::new(ui_kit::t!("Test Data", "测试数据")).size(theme::fs_px(15.0)));
     ui.add_space(8.0);
-    theme::form_row(ui, "输出", |ui| {
+    theme::form_row(ui, ui_kit::t!("Output", "输出"), |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("行数").size(theme::fs_px(11.5)).color(p.muted));
+            ui.label(RichText::new(ui_kit::t!("Rows", "行数")).size(theme::fs_px(11.5)).color(p.muted));
             theme::field_hint(ui, "fk-rows", &mut t.rows, 64.0, false, "20");
-            ui.label(RichText::new("种子").size(theme::fs_px(11.5)).color(p.muted));
+            ui.label(RichText::new(ui_kit::t!("Seed", "种子")).size(theme::fs_px(11.5)).color(p.muted));
             theme::field_hint(ui, "fk-seed", &mut t.seed, 90.0, false, "42");
-            ui.label(RichText::new("格式").size(theme::fs_px(11.5)).color(p.muted));
+            ui.label(RichText::new(ui_kit::t!("Format", "格式")).size(theme::fs_px(11.5)).color(p.muted));
             fmt_select(ui, "fk-fmt", &FK_FMTS, &mut t.fmt);
             if t.fmt == 2 {
-                ui.label(RichText::new("表名").size(theme::fs_px(11.5)).color(p.muted));
+                ui.label(RichText::new(ui_kit::t!("Table", "表名")).size(theme::fs_px(11.5)).color(p.muted));
                 theme::field_hint(ui, "fk-table", &mut t.table, 120.0, false, "users");
             }
         })
     });
-    theme::form_row(ui, "预设", |ui| {
+    theme::form_row(ui, ui_kit::t!("Preset", "预设"), |ui| {
         ui.horizontal(|ui| {
             let sel = if t.preset == 0 {
-                "自定义".to_string()
+                ui_kit::t!("Custom", "自定义").to_string()
             } else {
-                FK_PRESETS[t.preset - 1].to_string()
+                fk_preset_name(t.preset - 1).to_string()
             };
-            let opts: Vec<(String, String)> = std::iter::once(("__none".to_string(), "自定义".to_string()))
-                .chain(FK_PRESETS.iter().map(|n| (n.to_string(), n.to_string())))
+            let opts: Vec<(String, String)> = std::iter::once(("__none".to_string(), ui_kit::t!("Custom", "自定义").to_string()))
+                .chain(
+                    FK_PRESET_KEYS
+                        .iter()
+                        .enumerate()
+                        .map(|(i, k)| (k.to_string(), fk_preset_name(i).to_string())),
+                )
                 .collect();
             if let Some(v) = theme::select(ui, "fk-preset", &sel, &opts, 150.0) {
                 if v == "__none" {
                     t.preset = 0;
-                } else if let Some(i) = FK_PRESETS.iter().position(|x| *x == v) {
+                } else if let Some(i) = FK_PRESET_KEYS.iter().position(|k| *k == v) {
                     t.preset = i + 1;
-                    t.fields = fk_preset_fields(&v);
+                    t.fields = fk_preset_fields(i);
                 }
             }
         })
@@ -2152,19 +2251,20 @@ fn draw_faker(
     };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        head(ui, w_name, "列名");
-        head(ui, w_kind, "类型");
-        head(ui, w_param, "参数");
-        head(ui, 58.0, "唯一");
+        head(ui, w_name, ui_kit::t!("Column", "列名"));
+        head(ui, w_kind, ui_kit::t!("Type", "类型"));
+        head(ui, w_param, ui_kit::t!("Parameter", "参数"));
+        head(ui, 58.0, ui_kit::t!("Unique", "唯一"));
     });
     ui.add_space(2.0);
     ui.spacing_mut().item_spacing.y = 4.0;
-    let kind_names: Vec<&str> = shujing_core::faker::ALL_KINDS.iter().map(|(_, n)| *n).collect();
+    let kind_names: Vec<&str> =
+        shujing_core::faker::ALL_KINDS.iter().map(|(k, _)| fk_kind_name(*k)).collect();
     let mut remove: Option<usize> = None;
     for (i, f) in t.fields.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            theme::field_hint(ui, &format!("fk-name-{i}"), &mut f.name, w_name, false, "列名");
+            theme::field_hint(ui, &format!("fk-name-{i}"), &mut f.name, w_name, false, ui_kit::t!("Column", "列名"));
             fmt_select(ui, &format!("fk-kind-{i}"), &kind_names, &mut f.kind);
             let has_param = matches!(f.kind, 5..=9 | 11);
             theme::field_hint_en(
@@ -2173,7 +2273,7 @@ fn draw_faker(
                 &mut f.param,
                 w_param,
                 false,
-                fk_param_hint(f.kind),
+                &fk_param_hint(f.kind),
                 has_param,
             );
             theme::checkbox(ui, &mut f.unique, "");
@@ -2188,7 +2288,7 @@ fn draw_faker(
             t.fields.remove(i);
         }
     }
-    if theme::button(ui, "+ 添加字段", theme::BtnKind::Secondary).clicked() {
+    if theme::button(ui, ui_kit::t!("+ Add field", "+ 添加字段"), theme::BtnKind::Secondary).clicked() {
         t.fields.push(FkField::default());
     }
     t.refresh();
@@ -2202,7 +2302,7 @@ fn draw_faker(
         Some(Ok(out)) => {
             let mut shown = out.clone();
             ui.add_space(6.0);
-            theme::form_row(ui, "预览", |ui| {
+            theme::form_row(ui, ui_kit::t!("Preview", "预览"), |ui| {
                 theme::code_box(
                     ui,
                     "fk-out",
@@ -2214,15 +2314,18 @@ fn draw_faker(
             });
             button_row(ui, |ui| {
                 let text = out.clone();
-                if theme::button(ui, "复制输出", theme::BtnKind::Secondary).clicked() {
-                    actions.push(TabAction::CopyToClipboard { text, toast: COPIED.into() });
+                if theme::button(ui, ui_kit::t!("Copy output", "复制输出"), theme::BtnKind::Secondary).clicked() {
+                    actions.push(TabAction::CopyToClipboard { text, toast: copied().into() });
                 }
             });
         }
     }
     ui.add_space(6.0);
     ui.label(
-        RichText::new("种子固定则输出逐字节一致,可复现;数据均为随机虚构、格式合法,仅供开发测试填充(身份证校验码符合 GB 11643)")
+        RichText::new(ui_kit::t!(
+            "Same seed gives byte-identical, reproducible output. All data is random and fictitious but format-valid, for dev/test filling only (ID numbers pass the GB 11643 checksum)",
+            "种子固定则输出逐字节一致,可复现;数据均为随机虚构、格式合法,仅供开发测试填充(身份证校验码符合 GB 11643)",
+        ))
             .size(theme::fs_px(11.0))
             .color(p.muted),
     );
@@ -2261,7 +2364,15 @@ pub fn toolbox_faker_field_for_test(
 // ---------------------------------------------------------------- HTTP 客户端
 
 const HTTP_METHODS: [&str; 7] = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
-const HTTP_BODY_MODES: [&str; 4] = ["无", "JSON", "表单", "原文"];
+/// 请求体模式(显示名;各处按下标分派)
+fn http_body_modes() -> [&'static str; 4] {
+    [
+        ui_kit::t!("None", "无"),
+        "JSON",
+        ui_kit::t!("Form", "表单"),
+        ui_kit::t!("Raw", "原文"),
+    ]
+}
 
 /// HTTP 客户端页状态:请求(方法/URL/头/体)+ 选项。发送走后台任务,
 /// 结果按代次回填(重复发送/关标签后的迟到消息丢弃)
@@ -2374,7 +2485,7 @@ fn draw_http(
     actions: &mut Vec<TabAction>,
 ) {
     let p = theme::c();
-    ui.heading(RichText::new("HTTP 客户端").size(theme::fs_px(15.0)));
+    ui.heading(RichText::new(ui_kit::t!("HTTP Client", "HTTP 客户端")).size(theme::fs_px(15.0)));
     ui.add_space(8.0);
     let avail = ui.available_width();
     let (w_method, w_send) = (96.0, 72.0);
@@ -2384,28 +2495,28 @@ fn draw_http(
         fmt_select(ui, "http-method", &HTTP_METHODS, &mut t.method);
         theme::field_hint(ui, "http-url", &mut t.url, w_url, false, "https://api.example.com/v1/…");
         let btn = if t.running {
-            theme::button(ui, "发送中…", theme::BtnKind::Secondary)
+            theme::button(ui, ui_kit::t!("Sending…", "发送中…"), theme::BtnKind::Secondary)
         } else {
-            theme::button(ui, "发送", theme::BtnKind::Primary)
+            theme::button(ui, ui_kit::t!("Send", "发送"), theme::BtnKind::Primary)
         };
         if btn.clicked() {
             actions.push(TabAction::HttpSend { tab_id: tab_id.to_string() });
         }
     });
     ui.add_space(4.0);
-    theme::form_row(ui, "选项", |ui| {
+    theme::form_row(ui, ui_kit::t!("Options", "选项"), |ui| {
         ui.horizontal(|ui| {
-            theme::checkbox(ui, &mut t.follow, "跟随重定向");
-            ui.label(RichText::new("超时").size(theme::fs_px(11.5)).color(p.muted));
+            theme::checkbox(ui, &mut t.follow, ui_kit::t!("Follow redirects", "跟随重定向"));
+            ui.label(RichText::new(ui_kit::t!("Timeout", "超时")).size(theme::fs_px(11.5)).color(p.muted));
             theme::field_hint(ui, "http-timeout", &mut t.timeout_s, 56.0, false, "30");
-            ui.label(RichText::new("秒").size(theme::fs_px(11.5)).color(p.muted));
+            ui.label(RichText::new(ui_kit::t!("s", "秒")).size(theme::fs_px(11.5)).color(p.muted));
         })
     });
 
     // 请求头:名/值/删;删除收集到行尾统一应用(避免同帧 id 复用)
     ui.add_space(6.0);
     ui.label(
-        RichText::new("请求头")
+        RichText::new(ui_kit::t!("Request headers", "请求头"))
             .size(theme::fs_px(12.0))
             .strong()
             .color(p.text),
@@ -2418,8 +2529,8 @@ fn draw_http(
     for (i, (k, v)) in t.headers.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            theme::field_hint(ui, &format!("http-hk-{i}"), k, w_hk, false, "名称");
-            theme::field_hint(ui, &format!("http-hv-{i}"), v, w_hv, false, "值");
+            theme::field_hint(ui, &format!("http-hk-{i}"), k, w_hk, false, ui_kit::t!("Name", "名称"));
+            theme::field_hint(ui, &format!("http-hv-{i}"), v, w_hv, false, ui_kit::t!("Value", "值"));
             if theme::button(ui, "✕", theme::BtnKind::Secondary).clicked() {
                 remove = Some(i);
             }
@@ -2428,22 +2539,25 @@ fn draw_http(
     if let Some(i) = remove {
         t.headers.remove(i);
     }
-    if theme::button(ui, "+ 添加头", theme::BtnKind::Secondary).clicked() {
+    if theme::button(ui, ui_kit::t!("+ Add header", "+ 添加头"), theme::BtnKind::Secondary).clicked() {
         t.headers.push((String::new(), String::new()));
     }
 
     // 请求体
     ui.add_space(6.0);
-    theme::form_tabs(ui, &HTTP_BODY_MODES, &mut t.body_mode);
+    theme::form_tabs(ui, &http_body_modes(), &mut t.body_mode);
     if t.body_mode > 0 {
-        theme::form_field_multiline(ui, "内容", "http-body", &mut t.body, wide, 3);
+        theme::form_field_multiline(ui, ui_kit::t!("Body", "内容"), "http-body", &mut t.body, wide, 3);
         let ct = match t.body_mode {
             1 => "application/json",
             2 => "application/x-www-form-urlencoded",
             _ => "text/plain",
         };
         ui.label(
-            RichText::new(format!("发送时自动带 Content-Type: {ct}(头表里写了则以头表为准)"))
+            RichText::new(ui_kit::tf!(
+                "Content-Type: {ct} is sent automatically (the header table wins if it sets one)",
+                "发送时自动带 Content-Type: {ct}(头表里写了则以头表为准)",
+            ))
                 .size(theme::fs_px(11.0))
                 .color(p.muted),
         );
@@ -2453,7 +2567,7 @@ fn draw_http(
     ui.add_space(10.0);
     if t.running {
         ui.label(
-            RichText::new("发送中…")
+            RichText::new(ui_kit::t!("Sending…", "发送中…"))
                 .size(theme::fs_px(12.5))
                 .color(p.accent),
         );
@@ -2484,14 +2598,14 @@ fn draw_http(
             });
             if r.redirected {
                 ui.label(
-                    RichText::new(format!("已重定向 → {}", r.final_url))
+                    RichText::new(ui_kit::tf!("Redirected to {}", "已重定向 → {}", r.final_url))
                         .size(theme::fs_px(11.5))
                         .color(p.muted),
                 );
             }
             ui.add_space(4.0);
             ui.label(
-                RichText::new(format!("响应头({})", r.headers.len()))
+                RichText::new(ui_kit::tf!("Headers ({})", "响应头({})", r.headers.len()))
                     .size(theme::fs_px(12.0))
                     .strong()
                     .color(p.text),
@@ -2505,7 +2619,7 @@ fn draw_http(
             }
             ui.add_space(4.0);
             let mut shown = r.body.clone();
-            theme::form_row(ui, "响应体", |ui| {
+            theme::form_row(ui, ui_kit::t!("Response body", "响应体"), |ui| {
                 theme::code_box(
                     ui,
                     "http-body-out",
@@ -2517,8 +2631,8 @@ fn draw_http(
             });
             if r.body_truncated {
                 ui.label(
-                    RichText::new(format!(
-                        "预览截断,共 {} 字节;完整内容请用「复制响应体」",
+                    RichText::new(ui_kit::tf!(
+                        "Preview truncated, {} bytes in total. Use Copy response body for the full content", "预览截断,共 {} 字节;完整内容请用「复制响应体」",
                         fmt_bytes(r.body_bytes)
                     ))
                     .size(theme::fs_px(11.0))
@@ -2527,19 +2641,22 @@ fn draw_http(
             }
             button_row(ui, |ui| {
                 let body_text = r.body.clone();
-                if theme::button(ui, "复制响应体", theme::BtnKind::Secondary).clicked() {
-                    actions.push(TabAction::CopyToClipboard { text: body_text, toast: COPIED.into() });
+                if theme::button(ui, ui_kit::t!("Copy response body", "复制响应体"), theme::BtnKind::Secondary).clicked() {
+                    actions.push(TabAction::CopyToClipboard { text: body_text, toast: copied().into() });
                 }
                 let curl = shujing_core::http_tool::to_curl(&t.build_request());
-                if theme::button(ui, "复制 cURL", theme::BtnKind::Secondary).clicked() {
-                    actions.push(TabAction::CopyToClipboard { text: curl, toast: COPIED.into() });
+                if theme::button(ui, ui_kit::t!("Copy cURL", "复制 cURL"), theme::BtnKind::Secondary).clicked() {
+                    actions.push(TabAction::CopyToClipboard { text: curl, toast: copied().into() });
                 }
             });
         }
     }
     ui.add_space(6.0);
     ui.label(
-        RichText::new("请求由后台线程发出,超时/连接失败如实报告;响应体超过 1 MB 只预览前 1 MB,原始大小如实报")
+        RichText::new(ui_kit::t!(
+            "Requests are sent from a background thread; timeouts and connection failures are reported as-is. Response bodies over 1 MB are previewed up to the first 1 MB, with the original size reported",
+            "请求由后台线程发出,超时/连接失败如实报告;响应体超过 1 MB 只预览前 1 MB,原始大小如实报",
+        ))
             .size(theme::fs_px(11.0))
             .color(p.muted),
     );
@@ -2547,11 +2664,21 @@ fn draw_http(
 
 // ---------------------------------------------------------------- RSA
 
-const RSA_OPS: [&str; 4] = ["加密", "解密", "签名", "验签"];
+/// RSA 操作页签(显示名;各处按下标分派)
+fn rsa_ops() -> [&'static str; 4] {
+    [
+        ui_kit::t!("Encrypt", "加密"),
+        ui_kit::t!("Decrypt", "解密"),
+        ui_kit::t!("Sign", "签名"),
+        ui_kit::t!("Verify", "验签"),
+    ]
+}
 const RSA_ENC_SCHEMES: [&str; 2] = ["PKCS#1 v1.5", "OAEP"];
 const RSA_SIG_SCHEMES: [&str; 2] = ["PKCS#1 v1.5", "PSS"];
 const RSA_HASH_NAMES: [&str; 4] = ["SHA-1", "SHA-256", "SHA-384", "SHA-512"];
-const RSA_MGF1S: [&str; 2] = ["跟随摘要", "SHA-1"];
+fn rsa_mgf1s() -> [&'static str; 2] {
+    [ui_kit::t!("Same as digest", "跟随摘要"), "SHA-1"]
+}
 const RSA_TEXT_FMTS: [&str; 3] = ["UTF-8", "Hex", "Base64"];
 const RSA_DATA_FMTS: [&str; 2] = ["Base64", "Hex"];
 /// 与 core 的 GEN_BITS 一一对应(测试锁住)
@@ -2710,7 +2837,7 @@ impl RsaTool {
         let p = theme::c();
         match parsed {
             Ok(i) if i.bits < 2048 => (
-                format!("RSA-{} · e={} · 低于 2048 位,已不安全", i.bits, i.exponent),
+                ui_kit::tf!("RSA-{} · e={} · below 2048 bits, no longer secure", "RSA-{} · e={} · 低于 2048 位,已不安全", i.bits, i.exponent),
                 p.orange,
             ),
             Ok(i) => (format!("RSA-{} · e={}", i.bits, i.exponent), p.green),
@@ -2766,9 +2893,9 @@ impl RsaTool {
         if let Some(e) = key_err {
             return fail(if e.is_empty() {
                 if needs_private {
-                    "这一步需要私钥:请先填写私钥".to_string()
+                    ui_kit::t!("This step needs a private key: fill in the private key first", "这一步需要私钥:请先填写私钥").to_string()
                 } else {
-                    "这一步需要公钥:请先填写公钥".to_string()
+                    ui_kit::t!("This step needs a public key: fill in the public key first", "这一步需要公钥:请先填写公钥").to_string()
                 }
             } else {
                 e.clone()
@@ -2779,7 +2906,7 @@ impl RsaTool {
         };
         // 密文/签名/明文的输出编码(Base64/Hex 不会失败;走 Result 是为了类型统一)
         let encode = |bytes: &[u8], fmt: shujing_core::sm4_tool::TextFmt| {
-            sm4::encode_text(fmt, bytes).map_err(|e| format!("输出编码:{e}"))
+            sm4::encode_text(fmt, bytes).map_err(|e| ui_kit::tf!("Output encoding: {e}", "输出编码:{e}"))
         };
         let text_fmt = Self::text_fmt(self.text_fmt);
         let data_fmt = Self::data_fmt(self.data_fmt);
@@ -2811,7 +2938,10 @@ impl RsaTool {
                 let to_text = |plain: Vec<u8>| {
                     if self.text_fmt == 0 {
                         String::from_utf8(plain).map_err(|_| {
-                            "解密结果不是合法 UTF-8:把文本格式切到 Hex 或 Base64 查看".to_string()
+                            ui_kit::t!(
+                                "Decrypted output is not valid UTF-8: switch the text format to Hex or Base64 to view it",
+                                "解密结果不是合法 UTF-8:把文本格式切到 Hex 或 Base64 查看",
+                            ).to_string()
                         })
                     } else {
                         encode(&plain, text_fmt)
@@ -2897,12 +3027,12 @@ fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions
     ui.add_space(8.0);
 
     // 生成:位数下拉 + 按钮(后台跑,期间按钮变"生成中…")
-    theme::form_row(ui, "生成", |ui| {
+    theme::form_row(ui, ui_kit::t!("Generate", "生成"), |ui| {
         ui.horizontal(|ui| {
             let mut idx = rsa::GEN_BITS.iter().position(|b| *b == t.bits).unwrap_or(1);
             fmt_select(ui, "rsa-bits", &RSA_GEN_BIT_NAMES, &mut idx);
             t.bits = rsa::GEN_BITS[idx.min(rsa::GEN_BITS.len() - 1)];
-            let label = if t.generating { "生成中…" } else { "生成密钥对" };
+            let label = if t.generating { ui_kit::t!("Generating…", "生成中…") } else { ui_kit::t!("Generate key pair", "生成密钥对") };
             let kind = if t.generating {
                 theme::BtnKind::Secondary
             } else {
@@ -2922,7 +3052,7 @@ fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions
 
     // 私钥
     let mut priv_shown = t.private_key.clone();
-    theme::form_row(ui, "私钥", |ui| {
+    theme::form_row(ui, ui_kit::t!("Private key", "私钥"), |ui| {
         theme::code_box(
             ui,
             "rsa-priv",
@@ -2941,7 +3071,7 @@ fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions
         (
             RsaTool::key_status(
                 parsed.as_ref().map(rsa::info_private).map_err(String::as_str),
-                "未填写私钥(解密/签名要用)",
+                ui_kit::t!("No private key (needed for decrypt/sign)", "未填写私钥(解密/签名要用)"),
             ),
             parsed.is_ok(),
         )
@@ -2949,17 +3079,17 @@ fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
         ui.label(RichText::new(priv_status.0).size(theme::fs_px(11.5)).color(priv_status.1));
-        if priv_ok && theme::button(ui, "复制私钥", theme::BtnKind::Secondary).clicked() {
+        if priv_ok && theme::button(ui, ui_kit::t!("Copy private key", "复制私钥"), theme::BtnKind::Secondary).clicked() {
             actions.push(TabAction::CopyToClipboard {
                 text: t.private_key.clone(),
-                toast: COPIED.into(),
+                toast: copied().into(),
             });
         }
     });
 
     // 公钥
     let mut pub_shown = t.public_key.clone();
-    theme::form_row(ui, "公钥", |ui| {
+    theme::form_row(ui, ui_kit::t!("Public key", "公钥"), |ui| {
         theme::code_box(
             ui,
             "rsa-pub",
@@ -2977,7 +3107,7 @@ fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions
         (
             RsaTool::key_status(
                 parsed.as_ref().map(rsa::info_public).map_err(String::as_str),
-                "未填写公钥(加密/验签要用)",
+                ui_kit::t!("No public key (needed for encrypt/verify)", "未填写公钥(加密/验签要用)"),
             ),
             parsed.is_ok(),
         )
@@ -2985,10 +3115,10 @@ fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
         ui.label(RichText::new(pub_status.0).size(theme::fs_px(11.5)).color(pub_status.1));
-        if pub_ok && theme::button(ui, "复制公钥", theme::BtnKind::Secondary).clicked() {
+        if pub_ok && theme::button(ui, ui_kit::t!("Copy public key", "复制公钥"), theme::BtnKind::Secondary).clicked() {
             actions.push(TabAction::CopyToClipboard {
                 text: t.public_key.clone(),
-                toast: COPIED.into(),
+                toast: copied().into(),
             });
         }
         // 从私钥导出:公钥框被填成与私钥配套的 SPKI PEM
@@ -2998,7 +3128,7 @@ fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions
             .ok()
             .map(rsa::public_pem_from_private)
             .unwrap_or(Err(String::new()));
-        if theme::button(ui, "从私钥导出公钥", theme::BtnKind::Secondary).clicked()
+        if theme::button(ui, ui_kit::t!("Derive public key from private key", "从私钥导出公钥"), theme::BtnKind::Secondary).clicked()
             && exported.is_ok()
         {
             t.public_key = exported.unwrap_or_default();
@@ -3007,11 +3137,11 @@ fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions
 
     // 操作与参数
     ui.add_space(6.0);
-    theme::form_tabs(ui, &RSA_OPS, &mut t.op);
+    theme::form_tabs(ui, &rsa_ops(), &mut t.op);
     let enc_op = t.op <= 1;
     // PKCS#1 v1.5 加密不用摘要
     let uses_hash = !(enc_op && t.enc_scheme == 0);
-    theme::form_row(ui, "方案", |ui| {
+    theme::form_row(ui, ui_kit::t!("Scheme", "方案"), |ui| {
         ui.horizontal(|ui| {
             if enc_op {
                 fmt_select(ui, "rsa-enc-scheme", &RSA_ENC_SCHEMES, &mut t.enc_scheme);
@@ -3019,30 +3149,35 @@ fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions
                 fmt_select(ui, "rsa-sig-scheme", &RSA_SIG_SCHEMES, &mut t.sig_scheme);
             }
             if uses_hash {
-                ui.label(RichText::new("摘要").size(theme::fs_px(11.5)).color(p.muted));
+                ui.label(RichText::new(ui_kit::t!("Digest", "摘要")).size(theme::fs_px(11.5)).color(p.muted));
                 fmt_select(ui, "rsa-hash", &RSA_HASH_NAMES, &mut t.hash);
             }
             // 只有 OAEP 用 MGF1
             if enc_op && t.enc_scheme == 1 {
                 ui.label(RichText::new("MGF1").size(theme::fs_px(11.5)).color(p.muted));
-                fmt_select(ui, "rsa-mgf", &RSA_MGF1S, &mut t.mgf);
+                fmt_select(ui, "rsa-mgf", &rsa_mgf1s(), &mut t.mgf);
             }
         })
     });
-    theme::form_row(ui, "格式", |ui| {
+    theme::form_row(ui, ui_kit::t!("Format", "格式"), |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("文本").size(theme::fs_px(11.5)).color(p.muted));
+            ui.label(RichText::new(ui_kit::t!("Text", "文本")).size(theme::fs_px(11.5)).color(p.muted));
             fmt_select(ui, "rsa-text-fmt", &RSA_TEXT_FMTS, &mut t.text_fmt);
-            ui.label(RichText::new("密文/签名").size(theme::fs_px(11.5)).color(p.muted));
+            ui.label(RichText::new(ui_kit::t!("Ciphertext / signature", "密文/签名")).size(theme::fs_px(11.5)).color(p.muted));
             fmt_select(ui, "rsa-data-fmt", &RSA_DATA_FMTS, &mut t.data_fmt);
         })
     });
 
     // 输入
-    let in_label = ["明文", "密文", "消息", "消息"][t.op.min(3)];
+    let in_label = [
+        ui_kit::t!("Plaintext", "明文"),
+        ui_kit::t!("Ciphertext", "密文"),
+        ui_kit::t!("Message", "消息"),
+        ui_kit::t!("Message", "消息"),
+    ][t.op.min(3)];
     theme::form_field_multiline(ui, in_label, "rsa-in", &mut t.input, wide, 3);
     if t.op == 3 {
-        theme::form_field_multiline(ui, "签名", "rsa-sig", &mut t.sig_input, wide, 2);
+        theme::form_field_multiline(ui, ui_kit::t!("Signature", "签名"), "rsa-sig", &mut t.sig_input, wide, 2);
     }
     t.refresh();
     let outcome = t.outcome.clone().unwrap_or_default();
@@ -3058,7 +3193,7 @@ fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions
             let scheme = if t.sig_scheme == 1 { "PSS" } else { "PKCS#1 v1.5" };
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(if valid { "签名有效" } else { "签名无效" })
+                    RichText::new(if valid { ui_kit::t!("Valid signature", "签名有效") } else { ui_kit::t!("Invalid signature", "签名无效") })
                         .size(theme::fs_px(13.5))
                         .strong()
                         .color(if valid { p.green } else { p.red }),
@@ -3071,7 +3206,11 @@ fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions
             });
         }
         None if !outcome.output.is_empty() => {
-            let out_label = ["密文", "明文", "签名"][t.op.min(2)];
+            let out_label = [
+                ui_kit::t!("Ciphertext", "密文"),
+                ui_kit::t!("Plaintext", "明文"),
+                ui_kit::t!("Signature", "签名"),
+            ][t.op.min(2)];
             let mut out_shown = outcome.output.clone();
             ui.add_space(6.0);
             theme::form_row(ui, out_label, |ui| {
@@ -3086,14 +3225,14 @@ fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions
             });
             button_row(ui, |ui| {
                 let text = outcome.output.clone();
-                if theme::button(ui, "复制输出", theme::BtnKind::Secondary).clicked() {
-                    actions.push(TabAction::CopyToClipboard { text, toast: COPIED.into() });
+                if theme::button(ui, ui_kit::t!("Copy output", "复制输出"), theme::BtnKind::Secondary).clicked() {
+                    actions.push(TabAction::CopyToClipboard { text, toast: copied().into() });
                 }
                 // 一键反向:加→解 / 解→加 / 签→验(输出编码与下一步的输入编码一致)
                 let next = match t.op {
-                    0 => Some((1, "拿去解密", false)),
-                    1 => Some((0, "拿去加密", false)),
-                    2 => Some((3, "拿去验签", true)),
+                    0 => Some((1, ui_kit::t!("Use for decryption", "拿去解密"), false)),
+                    1 => Some((0, ui_kit::t!("Use for encryption", "拿去加密"), false)),
+                    2 => Some((3, ui_kit::t!("Use for verification", "拿去验签"), true)),
                     _ => None,
                 };
                 if let Some((op, label, to_sig)) = next {
@@ -3117,28 +3256,37 @@ fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions
     if pkcs1_enc || pkcs1_sig {
         ui.add_space(6.0);
         ui.label(
-            RichText::new("PKCS#1 v1.5 仅为兼容保留:rsa 库自述仍有 Marvin 时序攻击面(rustcrypto/RSA#626),新系统请用 OAEP / PSS")
+            RichText::new(ui_kit::t!(
+                "PKCS#1 v1.5 is kept for compatibility only: the rsa crate documents a remaining Marvin timing-attack surface (rustcrypto/RSA#626). Use OAEP / PSS for new systems",
+                "PKCS#1 v1.5 仅为兼容保留:rsa 库自述仍有 Marvin 时序攻击面(rustcrypto/RSA#626),新系统请用 OAEP / PSS",
+            ))
                 .size(theme::fs_px(11.0))
                 .color(p.orange),
         );
     }
     if pkcs1_enc && t.op == 1 {
         ui.label(
-            RichText::new("PKCS#1 v1.5 解密不校验填充:密文或密钥不对时也会输出一串结果,请核对是否为原文")
+            RichText::new(ui_kit::t!(
+                "PKCS#1 v1.5 decryption does not verify padding: with a wrong ciphertext or key it still outputs something, so check that it is the original text",
+                "PKCS#1 v1.5 解密不校验填充:密文或密钥不对时也会输出一串结果,请核对是否为原文",
+            ))
                 .size(theme::fs_px(11.0))
                 .color(p.orange),
         );
     }
     if uses_hash && t.hash == 0 {
         ui.label(
-            RichText::new("SHA-1 已不安全,仅为兼容保留")
+            RichText::new(ui_kit::t!("SHA-1 is no longer secure, kept for compatibility only", "SHA-1 已不安全,仅为兼容保留"))
                 .size(theme::fs_px(11.0))
                 .color(p.orange),
         );
     }
     ui.add_space(6.0);
     ui.label(
-        RichText::new("RSA 只能处理很短的数据:明文上限 = 模长字节数 − 方案开销(2048 位 + OAEP-SHA-256 为 190 字节);大段数据请用对称加密后再用 RSA 封装密钥。密钥只在本地内存中使用,不写盘、不联网")
+        RichText::new(ui_kit::t!(
+            "RSA can only handle short data: plaintext limit = modulus bytes - scheme overhead (190 bytes for 2048-bit + OAEP-SHA-256). For larger data, encrypt with a symmetric cipher and wrap the key with RSA. Keys stay in local memory only, never written to disk or sent over the network",
+            "RSA 只能处理很短的数据:明文上限 = 模长字节数 − 方案开销(2048 位 + OAEP-SHA-256 为 190 字节);大段数据请用对称加密后再用 RSA 封装密钥。密钥只在本地内存中使用,不写盘、不联网",
+        ))
             .size(theme::fs_px(11.0))
             .color(p.muted),
     );
@@ -3165,7 +3313,9 @@ pub const WS_CLOSING: usize = 3;
 /// 已结束(正常关闭 / 裸断 / 失败);可以重新连接
 pub const WS_ENDED: usize = 4;
 
-const WS_SEND_KINDS: [&str; 2] = ["文本", "二进制(Hex)"];
+fn ws_send_kinds() -> [&'static str; 2] {
+    [ui_kit::t!("Text", "文本"), ui_kit::t!("Binary (Hex)", "二进制(Hex)")]
+}
 
 /// 时间线的一行
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3214,7 +3364,7 @@ impl Default for WsTool {
             send_kind: 0,
             input: String::new(),
             state: WS_IDLE,
-            note: "未连接".into(),
+            note: ui_kit::t!("Not connected", "未连接").into(),
             rows: Vec::new(),
             tx: None,
             gen: 0,
@@ -3263,7 +3413,7 @@ impl WsTool {
         self.gen += 1;
         self.tx = Some(tx);
         self.state = WS_CONNECTING;
-        self.note = "连接中…".into();
+        self.note = ui_kit::t!("Connecting…", "连接中…").into();
         self.gen
     }
 
@@ -3273,7 +3423,7 @@ impl WsTool {
         self.state = WS_ENDED;
         self.note = message.clone();
         self.rows.clear();
-        self.push("●", "失败", String::new(), message, false, true);
+        self.push("●", ui_kit::t!("Failed", "失败"), String::new(), message, false, true);
     }
 
     /// 后台会话回报。代次不对 = 上一场会话的迟到消息,丢弃
@@ -3285,8 +3435,8 @@ impl WsTool {
         match event {
             NetEvent::Connected { summary } => {
                 self.state = WS_CONNECTED;
-                self.note = format!("已连接 · {summary}");
-                self.push("●", "已连接", String::new(), summary, false, false);
+                self.note = ui_kit::tf!("Connected · {summary}", "已连接 · {summary}");
+                self.push("●", ui_kit::t!("Connected", "已连接"), String::new(), summary, false, false);
             }
             NetEvent::Frame { sent, kind, data, note } => {
                 let mut text = shujing_core::ws_tool::preview(&data, 160);
@@ -3298,24 +3448,24 @@ impl WsTool {
                 } else {
                     format!("{} B", data.len())
                 };
-                self.push(if sent { "→" } else { "←" }, kind.name(), size, text, sent, false);
+                self.push(if sent { "→" } else { "←" }, ws_frame_name(kind), size, text, sent, false);
             }
             NetEvent::Closed { code, reason, detail } => {
                 self.tx = None;
                 self.state = WS_ENDED;
                 let how = match (code, reason.as_str()) {
-                    (Some(c), "") => format!("关闭码 {c}"),
-                    (Some(c), r) => format!("关闭码 {c} {r}"),
-                    (None, _) => "无关闭帧".to_string(),
+                    (Some(c), "") => ui_kit::tf!("Close code {c}", "关闭码 {c}"),
+                    (Some(c), r) => ui_kit::tf!("Close code {c} {r}", "关闭码 {c} {r}"),
+                    (None, _) => ui_kit::t!("No close frame", "无关闭帧").to_string(),
                 };
-                self.note = format!("已结束 · {how} · {detail}");
-                self.push("●", "已关闭", String::new(), format!("{how} · {detail}"), false, false);
+                self.note = ui_kit::tf!("Ended · {how} · {detail}", "已结束 · {how} · {detail}");
+                self.push("●", ui_kit::t!("Closed", "已关闭"), String::new(), format!("{how} · {detail}"), false, false);
             }
             NetEvent::Failed { message } => {
                 self.tx = None;
                 self.state = WS_ENDED;
-                self.note = format!("失败 · {message}");
-                self.push("●", "失败", String::new(), message, false, true);
+                self.note = ui_kit::tf!("Failed · {message}", "失败 · {message}");
+                self.push("●", ui_kit::t!("Failed", "失败"), String::new(), message, false, true);
             }
         }
     }
@@ -3331,7 +3481,7 @@ impl WsTool {
         if self.state == WS_CONNECTED {
             self.command(shujing_core::ws_tool::Command::Close);
             self.state = WS_CLOSING;
-            self.note.push_str(" · 关闭中");
+            self.note.push_str(ui_kit::t!(" · closing", " · 关闭中"));
         }
     }
 
@@ -3340,7 +3490,10 @@ impl WsTool {
         if self.send_kind == 1 {
             match shujing_core::sm4_tool::decode_text(shujing_core::sm4_tool::TextFmt::Hex, &self.input) {
                 Ok(bytes) => self.command(shujing_core::ws_tool::Command::SendBinary(bytes)),
-                Err(e) => self.push("●", "失败", String::new(), format!("二进制(Hex)解析失败:{e}"), false, true),
+                Err(e) => self.push("●", ui_kit::t!("Failed", "失败"), String::new(), ui_kit::tf!(
+                    "Binary (Hex) parse failed: {e}",
+                    "二进制(Hex)解析失败:{e}",
+                ), false, true),
             }
         } else {
             self.command(shujing_core::ws_tool::Command::SendText(self.input.clone()));
@@ -3368,8 +3521,31 @@ impl WsTool {
 /// 地址的实时解读:协议、主机:端口、路径;不合法时给原因
 fn ws_endpoint_note(address: &str) -> (String, bool) {
     match shujing_core::ws_tool::parse_endpoint(address) {
-        Ok(ep) => (format!("{} · {}", ep.kind.name(), ep.url()), false),
+        Ok(ep) => (format!("{} · {}", ws_kind_name(ep.kind), ep.url()), false),
         Err(e) => (e, true),
+    }
+}
+
+/// 端点类型的界面显示名(core 的 name() 是中文;下拉之外的时间线等处也用它)。
+/// 地址非法时的错误句(主机名为空等)仍是 core 的中文,留给 core 层 i18n
+fn ws_kind_name(kind: shujing_core::ws_tool::EndpointKind) -> &'static str {
+    use shujing_core::ws_tool::EndpointKind;
+    match kind {
+        EndpointKind::Ws => ui_kit::t!("WebSocket (plain)", "WebSocket(明文)"),
+        EndpointKind::Wss => ui_kit::t!("WebSocket (TLS)", "WebSocket(TLS)"),
+        EndpointKind::Tcp => "TCP",
+    }
+}
+
+/// 帧类型的界面显示名(时间线每行的类型列;同 ws_kind_name)
+fn ws_frame_name(kind: shujing_core::ws_tool::FrameKind) -> &'static str {
+    use shujing_core::ws_tool::FrameKind;
+    match kind {
+        FrameKind::Text => ui_kit::t!("Text", "文本"),
+        FrameKind::Binary => ui_kit::t!("Binary", "二进制"),
+        FrameKind::Ping => "Ping",
+        FrameKind::Pong => "Pong",
+        FrameKind::Close => ui_kit::t!("Close", "关闭"),
     }
 }
 
@@ -3388,7 +3564,7 @@ fn draw_ws(ui: &mut egui::Ui, tab_id: &str, t: &mut WsTool, actions: &mut Vec<Ta
     );
 
     // 地址 + 超时 + 连接/断开
-    theme::form_row(ui, "地址", |ui| {
+    theme::form_row(ui, ui_kit::t!("Address", "地址"), |ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
@@ -3401,21 +3577,21 @@ fn draw_ws(ui: &mut egui::Ui, tab_id: &str, t: &mut WsTool, actions: &mut Vec<Ta
                     &mut t.address,
                     (ui.available_width() - rest).max(200.0),
                     false,
-                    "ws://127.0.0.1:8765/path 或 主机:端口(TCP)",
+                    ui_kit::t!("ws://127.0.0.1:8765/path or host:port (TCP)", "ws://127.0.0.1:8765/path 或 主机:端口(TCP)"),
                 );
-                ui.label(RichText::new("超时").size(theme::fs_px(11.5)).color(p.muted));
+                ui.label(RichText::new(ui_kit::t!("Timeout", "超时")).size(theme::fs_px(11.5)).color(p.muted));
                 theme::field_hint(ui, "ws-timeout", &mut t.timeout_s, 52.0, false, "10");
-                ui.label(RichText::new("秒").size(theme::fs_px(11.5)).color(p.muted));
+                ui.label(RichText::new(ui_kit::t!("s", "秒")).size(theme::fs_px(11.5)).color(p.muted));
                 if t.can_connect() {
-                    if theme::button(ui, "连接", theme::BtnKind::Primary).clicked() {
+                    if theme::button(ui, ui_kit::t!("Connect", "连接"), theme::BtnKind::Primary).clicked() {
                         actions.push(TabAction::WsConnect { tab_id: tab_id.to_string() });
                     }
                 } else if t.state == WS_CONNECTING {
                     // 可点但无事发生:连接结果由后台会话回报
-                    theme::button(ui, "连接中…", theme::BtnKind::Secondary);
+                    theme::button(ui, ui_kit::t!("Connecting…", "连接中…"), theme::BtnKind::Secondary);
                 } else if t.state == WS_CLOSING {
-                    theme::button(ui, "关闭中…", theme::BtnKind::Secondary);
-                } else if theme::button(ui, "断开", theme::BtnKind::Secondary).clicked() {
+                    theme::button(ui, ui_kit::t!("Closing…", "关闭中…"), theme::BtnKind::Secondary);
+                } else if theme::button(ui, ui_kit::t!("Disconnect", "断开"), theme::BtnKind::Secondary).clicked() {
                     actions.push(TabAction::WsDisconnect { tab_id: tab_id.to_string() });
                 }
             });
@@ -3430,7 +3606,7 @@ fn draw_ws(ui: &mut egui::Ui, tab_id: &str, t: &mut WsTool, actions: &mut Vec<Ta
 
     // 请求头(只对 WebSocket 有意义)
     if is_ws {
-        theme::form_row(ui, "请求头", |ui| {
+        theme::form_row(ui, ui_kit::t!("Request headers", "请求头"), |ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 let mut remove: Option<usize> = None;
@@ -3439,8 +3615,8 @@ fn draw_ws(ui: &mut egui::Ui, tab_id: &str, t: &mut WsTool, actions: &mut Vec<Ta
                 for (i, (k, v)) in t.headers.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        theme::field_hint(ui, &format!("ws-hk-{i}"), k, w_hk, false, "请求头名称");
-                        theme::field_hint(ui, &format!("ws-hv-{i}"), v, w_hv, false, "值");
+                        theme::field_hint(ui, &format!("ws-hk-{i}"), k, w_hk, false, ui_kit::t!("Header name", "请求头名称"));
+                        theme::field_hint(ui, &format!("ws-hv-{i}"), v, w_hv, false, ui_kit::t!("Value", "值"));
                         if theme::button(ui, "✕", theme::BtnKind::Secondary).clicked() {
                             remove = Some(i);
                         }
@@ -3449,7 +3625,7 @@ fn draw_ws(ui: &mut egui::Ui, tab_id: &str, t: &mut WsTool, actions: &mut Vec<Ta
                 if let Some(i) = remove {
                     t.headers.remove(i);
                 }
-                if theme::button(ui, "+ 添加请求头", theme::BtnKind::Secondary).clicked() {
+                if theme::button(ui, ui_kit::t!("+ Add header", "+ 添加请求头"), theme::BtnKind::Secondary).clicked() {
                     t.headers.push((String::new(), String::new()));
                 }
             })
@@ -3474,12 +3650,12 @@ fn draw_ws(ui: &mut egui::Ui, tab_id: &str, t: &mut WsTool, actions: &mut Vec<Ta
             }
         }
         if !t.rows.is_empty() {
-            if theme::button(ui, "清空时间线", theme::BtnKind::Secondary).clicked() {
+            if theme::button(ui, ui_kit::t!("Clear timeline", "清空时间线"), theme::BtnKind::Secondary).clicked() {
                 t.rows.clear();
             }
             let text = t.timeline_text();
-            if theme::button(ui, "复制时间线", theme::BtnKind::Secondary).clicked() {
-                actions.push(TabAction::CopyToClipboard { text, toast: COPIED.into() });
+            if theme::button(ui, ui_kit::t!("Copy timeline", "复制时间线"), theme::BtnKind::Secondary).clicked() {
+                actions.push(TabAction::CopyToClipboard { text, toast: copied().into() });
             }
         }
     });
@@ -3503,7 +3679,7 @@ fn draw_ws(ui: &mut egui::Ui, tab_id: &str, t: &mut WsTool, actions: &mut Vec<Ta
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
                     ui.label(
-                        RichText::new("还没有事件:点「连接」开始一场会话")
+                        RichText::new(ui_kit::t!("No events yet: click Connect to start a session", "还没有事件:点「连接」开始一场会话"))
                             .size(theme::fs_px(12.0))
                             .color(p.muted),
                     );
@@ -3560,30 +3736,30 @@ fn draw_ws(ui: &mut egui::Ui, tab_id: &str, t: &mut WsTool, actions: &mut Vec<Ta
     // 内容:多行代码框(多行 JSON 很常见);连接后才能发,⌘↵ 也能发
     let can_send = t.is_connected() && !t.input.trim().is_empty();
     ui.add_space(8.0);
-    theme::form_row(ui, "内容", |ui| {
+    theme::form_row(ui, ui_kit::t!("Content", "内容"), |ui| {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                fmt_select(ui, "ws-send-kind", &WS_SEND_KINDS, &mut t.send_kind);
+                fmt_select(ui, "ws-send-kind", &ws_send_kinds(), &mut t.send_kind);
                 // 按钮只画一次:别把绘制写进 if 条件(条件为真且没点中时会再画一个)
                 let send_kind = if can_send {
                     theme::BtnKind::Primary
                 } else {
                     theme::BtnKind::Secondary
                 };
-                if can_send && theme::button(ui, "发送", send_kind).clicked() {
+                if can_send && theme::button(ui, ui_kit::t!("Send", "发送"), send_kind).clicked() {
                     actions.push(TabAction::WsSend { tab_id: tab_id.to_string() });
                 }
                 if t.state == WS_IDLE {
-                    ui.label(RichText::new("连接后可发送").size(theme::fs_px(11.0)).color(p.muted));
+                    ui.label(RichText::new(ui_kit::t!("Connect to send", "连接后可发送")).size(theme::fs_px(11.0)).color(p.muted));
                 } else if can_send {
-                    ui.label(RichText::new("⌘↵ 发送").size(theme::fs_px(11.0)).color(p.muted));
+                    ui.label(RichText::new(ui_kit::t!("⌘↵ Send", "⌘↵ 发送")).size(theme::fs_px(11.0)).color(p.muted));
                 }
             });
             let hint = if t.send_kind == 1 {
-                "48 65 6c 6c 6f(字节间空白可有可无)"
+                ui_kit::t!("48 65 6c 6c 6f (whitespace between bytes is optional)", "48 65 6c 6c 6f(字节间空白可有可无)")
             } else {
-                "要发送的文本(JSON、消息…)"
+                ui_kit::t!("Text to send (JSON, message…)", "要发送的文本(JSON、消息…)")
             };
             let resp = theme::code_box(
                 ui,
@@ -3603,7 +3779,10 @@ fn draw_ws(ui: &mut egui::Ui, tab_id: &str, t: &mut WsTool, actions: &mut Vec<Ta
     });
     ui.add_space(6.0);
     ui.label(
-        RichText::new("WebSocket 按帧收发(文本/二进制/Ping),收到 Ping 会自动回 Pong;TCP 是原始字节流,每次读到的字节块记一行。会话在后台进行,关掉标签即断开")
+        RichText::new(ui_kit::t!(
+            "WebSocket sends and receives by frame (text/binary/Ping) and automatically replies to Ping with Pong; TCP is a raw byte stream, each chunk read is logged as a row. The session runs in the background; closing the tab disconnects",
+            "WebSocket 按帧收发(文本/二进制/Ping),收到 Ping 会自动回 Pong;TCP 是原始字节流,每次读到的字节块记一行。会话在后台进行,关掉标签即断开",
+        ))
             .size(theme::fs_px(11.0))
             .color(p.muted),
     );
@@ -3667,8 +3846,8 @@ impl QrTool {
         let ecc = shujing_core::qr_tool::ALL_ECC[self.ecc].1;
         match shujing_core::qr_tool::encode(input, ecc) {
             Ok(m) => {
-                self.info = format!(
-                    "版本 {}({}×{} 模块) · 纠错 {} · 掩码 {}",
+                self.info = ui_kit::tf!(
+                    "Version {} ({}×{} modules) · ECC {} · Mask {}", "版本 {}({}×{} 模块) · 纠错 {} · 掩码 {}",
                     m.version,
                     m.size,
                     m.size,
@@ -3694,21 +3873,21 @@ impl QrTool {
 /// 二维码:内容自动生成,预览所见即导出所得
 fn draw_qr(ui: &mut egui::Ui, tab_id: &str, t: &mut QrTool, wide: f32, actions: &mut Vec<TabAction>) {
     let p = theme::c();
-    ui.heading(RichText::new("二维码").size(theme::fs_px(15.0)));
+    ui.heading(RichText::new(ui_kit::t!("QR Code", "二维码")).size(theme::fs_px(15.0)));
     ui.add_space(8.0);
 
-    theme::form_row(ui, "纠错", |ui| {
+    theme::form_row(ui, ui_kit::t!("Error correction", "纠错"), |ui| {
         ui.horizontal(|ui| {
             let labels: Vec<&str> = shujing_core::qr_tool::ALL_ECC.iter().map(|(l, _)| *l).collect();
             fmt_select(ui, "qr-ecc", &labels, &mut t.ecc);
             ui.label(
-                RichText::new("等级越高抗污损能力越强,同内容码点越密")
+                RichText::new(ui_kit::t!("Higher levels resist more damage; the same content gets denser", "等级越高抗污损能力越强,同内容码点越密"))
                     .size(theme::fs_px(11.0))
                     .color(p.muted),
             );
         })
     });
-    theme::form_field_multiline(ui, "内容", "qr-input", &mut t.input, wide, 4);
+    theme::form_field_multiline(ui, ui_kit::t!("Content", "内容"), "qr-input", &mut t.input, wide, 4);
     t.refresh();
 
     if !t.error.is_empty() {
@@ -3762,8 +3941,8 @@ fn draw_qr(ui: &mut egui::Ui, tab_id: &str, t: &mut QrTool, wide: f32, actions: 
         ui.add_space(4.0);
         let out_px = (m.size as f32 + 2.0 * quiet as f32) * t.export_scale() as f32;
         ui.label(
-            RichText::new(format!(
-                "预览 {}×{} px(窗口内自动缩放;导出 {}×{} px,每模块 {} px,边距 {} 模块)",
+            RichText::new(ui_kit::tf!(
+                "Preview {}×{} px (auto-fit to window; export {}×{} px, {} px per module, {} module quiet zone)", "预览 {}×{} px(窗口内自动缩放;导出 {}×{} px,每模块 {} px,边距 {} 模块)",
                 side as i32,
                 side as i32,
                 out_px as i32,
@@ -3776,7 +3955,7 @@ fn draw_qr(ui: &mut egui::Ui, tab_id: &str, t: &mut QrTool, wide: f32, actions: 
         );
     } else if t.error.is_empty() {
         ui.label(
-            RichText::new("输入内容后自动生成二维码")
+            RichText::new(ui_kit::t!("The QR code is generated as you type", "输入内容后自动生成二维码"))
                 .size(theme::fs_px(12.0))
                 .color(p.muted),
         );
@@ -3785,23 +3964,26 @@ fn draw_qr(ui: &mut egui::Ui, tab_id: &str, t: &mut QrTool, wide: f32, actions: 
     // 导出:PNG(位图)与 SVG(矢量),尺寸/边距即预览所用参数
     ui.add_space(8.0);
     let can_save = t.matrix.is_some();
-    theme::form_row(ui, "导出", |ui| {
+    theme::form_row(ui, ui_kit::t!("Export", "导出"), |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("每模块").size(theme::fs_px(11.5)).color(p.muted));
+            ui.label(RichText::new(ui_kit::t!("Per module", "每模块")).size(theme::fs_px(11.5)).color(p.muted));
             fmt_select(ui, "qr-scale", &QR_SCALE_NAMES, &mut t.scale_idx);
-            ui.label(RichText::new("边距").size(theme::fs_px(11.5)).color(p.muted));
+            ui.label(RichText::new(ui_kit::t!("Quiet zone", "边距")).size(theme::fs_px(11.5)).color(p.muted));
             fmt_select(ui, "qr-quiet", &QR_QUIET_NAMES, &mut t.quiet_idx);
-            if theme::button(ui, "保存 PNG…", theme::BtnKind::Primary).clicked() {
+            if theme::button(ui, ui_kit::t!("Save PNG…", "保存 PNG…"), theme::BtnKind::Primary).clicked() {
                 actions.push(TabAction::QrSave { tab_id: tab_id.to_string(), fmt: 0 });
             }
-            if theme::button(ui, "保存 SVG…", theme::BtnKind::Secondary).clicked() {
+            if theme::button(ui, ui_kit::t!("Save SVG…", "保存 SVG…"), theme::BtnKind::Secondary).clicked() {
                 actions.push(TabAction::QrSave { tab_id: tab_id.to_string(), fmt: 1 });
             }
         })
     });
     ui.add_space(6.0);
     ui.label(
-        RichText::new("二维码按内容自动选择最小版本与最优掩码;PNG 是像素图、SVG 是矢量可无损缩放。纠错等级或内容一改,码点即重算")
+        RichText::new(ui_kit::t!(
+            "The smallest version and best mask are chosen automatically. PNG is a pixel image, SVG is vector and scales losslessly. Changing the error-correction level or content recalculates the code",
+            "二维码按内容自动选择最小版本与最优掩码;PNG 是像素图、SVG 是矢量可无损缩放。纠错等级或内容一改,码点即重算",
+        ))
             .size(theme::fs_px(11.0))
             .color(p.muted),
     );
@@ -3927,10 +4109,17 @@ impl ImpTool {
             self.quality
                 .trim()
                 .parse::<u8>()
-                .map_err(|_| format!("JPEG 质量应是 1-100 的整数,当前「{}」", self.quality.trim()))?
+                .map_err(|_| ui_kit::tf!(
+                    "JPEG quality must be an integer from 1 to 100, currently '{}'",
+                    "JPEG 质量应是 1-100 的整数,当前「{}」",
+                    self.quality.trim(),
+                ))?
         };
         if !(1..=100).contains(&quality) {
-            return Err(format!("JPEG 质量应是 1-100 的整数,当前 {quality}"));
+            return Err(ui_kit::tf!(
+                "JPEG quality must be an integer from 1 to 100, currently {quality}",
+                "JPEG 质量应是 1-100 的整数,当前 {quality}",
+            ));
         }
         let parse_side = |s: &str, name: &str| -> Result<u32, String> {
             let t = s.trim();
@@ -3938,10 +4127,10 @@ impl ImpTool {
                 return Ok(0);
             }
             t.parse::<u32>()
-                .map_err(|_| format!("缩放{name}应是非负整数,当前「{t}」"))
+                .map_err(|_| ui_kit::tf!("Resize {name} must be a non-negative integer, currently '{t}'", "缩放{name}应是非负整数,当前「{t}」"))
         };
-        let w = parse_side(&self.resize_w, "宽")?;
-        let h = parse_side(&self.resize_h, "高")?;
+        let w = parse_side(&self.resize_w, ui_kit::t!("width", "宽"))?;
+        let h = parse_side(&self.resize_h, ui_kit::t!("height", "高"))?;
         let resize = if w == 0 && h == 0 {
             None
         } else {
@@ -3983,16 +4172,16 @@ fn draw_img(ui: &mut egui::Ui, tab_id: &str, t: &mut ImpTool, wide: f32, actions
     eprintln!("DRAW_IMG start");
     let p = theme::c();
     let p = theme::c();
-    ui.heading(RichText::new("图片转换").size(theme::fs_px(15.0)));
+    ui.heading(RichText::new(ui_kit::t!("Image Converter", "图片转换")).size(theme::fs_px(15.0)));
     ui.add_space(8.0);
 
     // 文件行:选择 + 路径 + 信息
-    theme::form_row(ui, "文件", |ui| {
+    theme::form_row(ui, ui_kit::t!("File", "文件"), |ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if theme::button(ui, "选择图片…", theme::BtnKind::Primary).clicked() {
+                if theme::button(ui, ui_kit::t!("Choose image…", "选择图片…"), theme::BtnKind::Primary).clicked() {
                     actions.push(TabAction::ImgPickFile { tab_id: tab_id.to_string() });
                 }
                 if !t.path.is_empty() {
@@ -4018,7 +4207,7 @@ fn draw_img(ui: &mut egui::Ui, tab_id: &str, t: &mut ImpTool, wide: f32, actions
                     .color(p.muted),
                 );
             } else if !t.path.is_empty() && t.loading {
-                ui.label(RichText::new("解码中…").size(theme::fs_px(11.0)).color(p.muted));
+                ui.label(RichText::new(ui_kit::t!("Decoding…", "解码中…")).size(theme::fs_px(11.0)).color(p.muted));
             }
         })
     });
@@ -4041,7 +4230,7 @@ fn draw_img(ui: &mut egui::Ui, tab_id: &str, t: &mut ImpTool, wide: f32, actions
         );
         ui.add_space(4.0);
         ui.label(
-            RichText::new(format!("预览 {}×{} px", size.x as i32, size.y as i32))
+            RichText::new(ui_kit::tf!("Preview {}×{} px", "预览 {}×{} px", size.x as i32, size.y as i32))
                 .size(theme::fs_px(11.0))
                 .color(p.muted),
         );
@@ -4052,7 +4241,7 @@ fn draw_img(ui: &mut egui::Ui, tab_id: &str, t: &mut ImpTool, wide: f32, actions
     let out_fmt = shujing_core::img_tool::ALL_OUT_FORMATS
         .get(t.out_fmt)
         .map(|(_, f)| *f);
-    theme::form_row(ui, "输出", |ui| {
+    theme::form_row(ui, ui_kit::t!("Output", "输出"), |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let names: Vec<&str> = shujing_core::img_tool::ALL_OUT_FORMATS
@@ -4061,15 +4250,15 @@ fn draw_img(ui: &mut egui::Ui, tab_id: &str, t: &mut ImpTool, wide: f32, actions
                 .collect();
             fmt_select(ui, "img-out", &names, &mut t.out_fmt);
             if out_fmt == Some(shujing_core::img_tool::ImgFormat::Jpeg) {
-                ui.label(RichText::new("质量").size(theme::fs_px(11.5)).color(p.muted));
+                ui.label(RichText::new(ui_kit::t!("Quality", "质量")).size(theme::fs_px(11.5)).color(p.muted));
                 theme::field_hint(ui, "img-quality", &mut t.quality, 52.0, false, "85");
             }
-            ui.label(RichText::new("缩放宽").size(theme::fs_px(11.5)).color(p.muted));
-            theme::field_hint(ui, "img-w", &mut t.resize_w, 60.0, false, "原尺寸");
-            ui.label(RichText::new("高").size(theme::fs_px(11.5)).color(p.muted));
-            theme::field_hint(ui, "img-h", &mut t.resize_h, 60.0, false, "等比");
+            ui.label(RichText::new(ui_kit::t!("Width", "缩放宽")).size(theme::fs_px(11.5)).color(p.muted));
+            theme::field_hint(ui, "img-w", &mut t.resize_w, 60.0, false, ui_kit::t!("Original", "原尺寸"));
+            ui.label(RichText::new(ui_kit::t!("Height", "高")).size(theme::fs_px(11.5)).color(p.muted));
+            theme::field_hint(ui, "img-h", &mut t.resize_h, 60.0, false, ui_kit::t!("Auto", "等比"));
             let can = t.bytes.is_some() && !t.loading && !t.converting;
-            if theme::button(ui, "转换", theme::BtnKind::Primary).clicked() {
+            if theme::button(ui, ui_kit::t!("Convert", "转换"), theme::BtnKind::Primary).clicked() {
                 actions.push(TabAction::ImgConvert { tab_id: tab_id.to_string() });
             }
             let _ = can;
@@ -4077,7 +4266,7 @@ fn draw_img(ui: &mut egui::Ui, tab_id: &str, t: &mut ImpTool, wide: f32, actions
     });
     if t.converting {
         ui.add_space(4.0);
-        ui.label(RichText::new("转换中…").size(theme::fs_px(11.5)).color(p.muted));
+        ui.label(RichText::new(ui_kit::t!("Converting…", "转换中…")).size(theme::fs_px(11.5)).color(p.muted));
     }
     if !t.result_error.is_empty() {
         ui.add_space(6.0);
@@ -4094,8 +4283,8 @@ fn draw_img(ui: &mut egui::Ui, tab_id: &str, t: &mut ImpTool, wide: f32, actions
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             ui.label(
-                RichText::new(format!(
-                    "已转换:{} · {}×{} · {}",
+                RichText::new(ui_kit::tf!(
+                    "Converted: {} · {}×{} · {}", "已转换:{} · {}×{} · {}",
                     out.format.name(),
                     out.width,
                     out.height,
@@ -4104,7 +4293,7 @@ fn draw_img(ui: &mut egui::Ui, tab_id: &str, t: &mut ImpTool, wide: f32, actions
                 .size(theme::fs_px(12.0))
                 .color(p.green),
             );
-            if theme::button(ui, "保存…", theme::BtnKind::Secondary).clicked() {
+            if theme::button(ui, ui_kit::t!("Save…", "保存…"), theme::BtnKind::Secondary).clicked() {
                 actions.push(TabAction::ImgSave { tab_id: tab_id.to_string() });
             }
         });
@@ -4112,7 +4301,10 @@ fn draw_img(ui: &mut egui::Ui, tab_id: &str, t: &mut ImpTool, wide: f32, actions
 
     ui.add_space(6.0);
     ui.label(
-        RichText::new("支持 PNG / JPEG / BMP / GIF / WebP / TGA 读取;输出 PNG / JPEG / BMP / GIF 与 WebP(WebP 仅无损)。缩放留空=原尺寸,一边留空=按另一边等比;JPEG 的透明像素会合成到白底")
+        RichText::new(ui_kit::t!(
+            "Reads PNG / JPEG / BMP / GIF / WebP / TGA; outputs PNG / JPEG / BMP / GIF and WebP (lossless only). Leave resize empty for the original size; leave one side empty to scale proportionally. Transparent pixels are flattened onto white for JPEG",
+            "支持 PNG / JPEG / BMP / GIF / WebP / TGA 读取;输出 PNG / JPEG / BMP / GIF 与 WebP(WebP 仅无损)。缩放留空=原尺寸,一边留空=按另一边等比;JPEG 的透明像素会合成到白底",
+        ))
             .size(theme::fs_px(11.0))
             .color(p.muted),
     );
@@ -4320,5 +4512,117 @@ mod ws_tests {
         assert!(t.rows[0].error && t.rows[0].text == "主机名为空");
         assert_eq!(ws_endpoint_note("ws://"), ("主机名为空".to_string(), true));
         assert_eq!(ws_endpoint_note("127.0.0.1:9").1, false);
+    }
+}
+
+/// 文案表的英文模式断言。这些表(原 const 数组,现在是随语言走的函数)和
+/// 枚举显示名映射的返回值都喂给直绘/下拉显示,不进节点树——
+/// render_test::toolbox_english_pages_have_no_cjk 抓不到它们
+#[cfg(test)]
+mod i18n_tables {
+    use super::*;
+    use shujing_core::ws_tool::{EndpointKind, FrameKind};
+
+    fn has_cjk(s: &str) -> bool {
+        s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+    }
+
+    #[test]
+    fn tables_have_no_cjk_in_english_mode() {
+        let _scope = ui_kit::i18n::english_scope(true);
+        let mut zh = Vec::new();
+        let mut check = |what: &str, s: &str| {
+            if has_cjk(s) {
+                zh.push(format!("{what}: {s}"));
+            }
+        };
+        for (cat, name, _) in tools() {
+            check("tools 分类", cat);
+            check("tools 名称", name);
+        }
+        for s in codec_modes() {
+            check("codec_modes", s);
+        }
+        for s in hash_modes() {
+            check("hash_modes", s);
+        }
+        for (v, d) in hmac_fmts() {
+            check("hmac_fmts 值", v);
+            check("hmac_fmts 显示", d);
+        }
+        check("copied", copied());
+        for (n, e) in regex_presets() {
+            check("regex_presets 名", n);
+            check("regex_presets 表达式", e);
+        }
+        for s in http_body_modes() {
+            check("http_body_modes", s);
+        }
+        for s in rsa_ops() {
+            check("rsa_ops", s);
+        }
+        for s in rsa_mgf1s() {
+            check("rsa_mgf1s", s);
+        }
+        for s in ws_send_kinds() {
+            check("ws_send_kinds", s);
+        }
+        for i in 0..FK_PRESET_KEYS.len() {
+            check("fk_preset_name", fk_preset_name(i));
+            // 只查字段名:param 里的枚举/固定文本是生成的数据内容,故意保持中文
+            for f in fk_preset_fields(i) {
+                check("fk_preset_fields 字段名", &f.name);
+            }
+        }
+        for (k, _) in shujing_core::faker::ALL_KINDS {
+            check("fk_kind_name", fk_kind_name(k));
+            check("fk_param_hint", &fk_param_hint(match k {
+                shujing_core::faker::Kind::Name => 0,
+                shujing_core::faker::Kind::Mobile => 1,
+                shujing_core::faker::Kind::IdCard => 2,
+                shujing_core::faker::Kind::Email => 3,
+                shujing_core::faker::Kind::Uuid => 4,
+                shujing_core::faker::Kind::Int => 5,
+                shujing_core::faker::Kind::Decimal => 6,
+                shujing_core::faker::Kind::Date => 7,
+                shujing_core::faker::Kind::Timestamp => 8,
+                shujing_core::faker::Kind::Enum => 9,
+                shujing_core::faker::Kind::Ipv4 => 10,
+                shujing_core::faker::Kind::Fixed => 11,
+            }));
+        }
+        for k in [EndpointKind::Ws, EndpointKind::Wss, EndpointKind::Tcp] {
+            check("ws_kind_name", ws_kind_name(k));
+        }
+        for k in [
+            FrameKind::Text,
+            FrameKind::Binary,
+            FrameKind::Ping,
+            FrameKind::Pong,
+            FrameKind::Close,
+        ] {
+            check("ws_frame_name", ws_frame_name(k));
+        }
+        assert!(zh.is_empty(), "英文模式下文案表仍有中文:\n{}", zh.join("\n"));
+    }
+
+    /// 默认(中文)模式下文案表与迁移前逐字一致——const 改函数不许改默认值
+    #[test]
+    fn tables_keep_chinese_by_default() {
+        assert!(!ui_kit::i18n::is_english(), "测试线程不该是英文(其他测试的 english_scope 不该泄漏)");
+        assert_eq!(codec_modes()[0], "Base64 编码");
+        assert_eq!(hash_modes(), ["文本摘要", "HMAC", "文件"]);
+        assert_eq!(copied(), "已复制到剪贴板");
+        assert_eq!(rsa_ops(), ["加密", "解密", "签名", "验签"]);
+        assert_eq!(ws_send_kinds(), ["文本", "二进制(Hex)"]);
+        assert_eq!(http_body_modes(), ["无", "JSON", "表单", "原文"]);
+        assert_eq!(fk_preset_name(1), "订单表");
+        assert_eq!(fk_preset_fields(0)[2].name, "身份证号");
+        assert_eq!(fk_kind_name(shujing_core::faker::Kind::Name), "中文姓名");
+        assert_eq!(ws_kind_name(EndpointKind::Ws), "WebSocket(明文)");
+        assert_eq!(ws_frame_name(FrameKind::Binary), "二进制");
+        assert_eq!(fk_param_hint(9), "选项一,选项二,选项三");
+        let (_, name, _) = tools()[13];
+        assert_eq!(name, "二维码");
     }
 }

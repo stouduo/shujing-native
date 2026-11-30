@@ -697,14 +697,12 @@ fn render_data_table() {
 
 #[test]
 fn render_english_mode() {
-    // i18n 冒烟:英文开关下渲染同一数据表场景,输出 data_table_en.png 供比对;
-    // 结束复位中文(语言是进程级全局,切换全程在本测试持有的 RENDER_LOCK 内)
+    // i18n 冒烟:英文开关下渲染同一数据表场景,输出 data_table_en.png 供比对。
+    // 切语言只走线程级作用域(english_scope):进程级 set_english 的切换窗口会让
+    // 并行运行的其他测试(含不持 RENDER_LOCK 的单元测试)读到英文而随机失败
     assert_eq!(ui_kit::i18n::t("Tables", "表"), "表");
-    // 全程持 RENDER_LOCK:语言是进程级全局,切语言若在锁外,并行运行的其他渲染
-    // 测试会随机渲染成英文(同一次运行里前几张图英文、后几张中文),落盘的图
-    // 既不可复现也不可用于前后版本的像素对比
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    ui_kit::i18n::set_english(true);
+    let _scope = ui_kit::i18n::english_scope(true);
     assert_eq!(ui_kit::i18n::t("Tables", "表"), "Tables");
     let mut tab = role_tab();
     tab.changes
@@ -716,7 +714,7 @@ fn render_english_mode() {
         let tab = b.as_mut().unwrap();
         let _actions = table_view::draw_table_view(ctx, "t1", tab, &conns);
     });
-    ui_kit::i18n::set_english(false);
+    drop(_scope);
     assert_eq!(ui_kit::i18n::t("Tables", "表"), "表");
 }
 
@@ -11817,6 +11815,282 @@ fn toolbox_nav_hover_half_row_scrolls_in() {
     assert_eq!(tool(&h), want, "半行项「{name}」滚入后点击未生效");
 }
 
+/// 英文模式下渲染一个工具页,落盘 toolbox_en_<name>.png,返回 (导航英文名是否可达,
+/// 节点树里的中文残留)。调用方负责持 RENDER_LOCK 与 english_scope。
+/// 窗口拉高到 1700:右侧页面是滚动区,视口外的节点不进树(批次87 的教训)。
+/// 残留取 label 与输入框 value,长文本只取开头够定位。
+/// 边界:节点树只含进树的 widget,直绘的文案(页标题、表单行标签、下拉的显示文字)
+/// 不进树——那些由 toolbox::i18n_tables 的文案表断言与落盘快照目测兜底
+fn english_toolbox_page(
+    name: &str,
+    tool: crate::toolbox::Tool,
+    fill: impl FnOnce(&mut crate::app::ToolboxTab),
+    check_nav: bool,
+) -> (bool, Vec<String>) {
+    use egui_kittest::kittest::Queryable;
+    let mut app = test_app(vec![], 0);
+    app.open_toolbox();
+    let idx = app.tabs.len() - 1;
+    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+        tb.tool = tool;
+        fill(tb);
+    }
+    let app = std::cell::RefCell::new(app);
+    let setup = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1200.0, 1700.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup.get() {
+                    setup.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                ui_kit::scroll::feed_raw_wheel(ctx);
+                let mut b = app.borrow_mut();
+                draw_app(&mut b, ctx);
+            },
+            app,
+        );
+    h.run_steps(6);
+    h.render()
+        .expect("render 失败")
+        .save(format!("/tmp/shujing_ui/toolbox_en_{name}.png"))
+        .unwrap();
+    let nav_hit = check_nav
+        && h
+            .query_all_by_label(nav_name_of(tool))
+            .into_iter()
+            .any(|n| n.role() == egui::accesskit::Role::Button);
+    let is_cjk = |s: &str| s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+    let mut cjk = Vec::new();
+    for n in h.query_all(egui_kittest::kittest::by().recursive(true)) {
+        if let Some(l) = n.label() {
+            if is_cjk(&l) {
+                cjk.push(format!("label {}", l.chars().take(60).collect::<String>()));
+            }
+        }
+        if let Some(v) = n.value() {
+            if is_cjk(&v) {
+                cjk.push(format!("value {}", v.chars().take(60).collect::<String>()));
+            }
+        }
+    }
+    (nav_hit, cjk)
+}
+
+/// 工具在左侧导航里的英文名(与 toolbox::tools() 的第二列一致)
+fn nav_name_of(tool: crate::toolbox::Tool) -> &'static str {
+    use crate::toolbox::Tool;
+    match tool {
+        Tool::Codec => "Base64 / URL / Hex",
+        Tool::Timestamp => "Timestamp ⇄ Date",
+        Tool::Uuid => "UUID",
+        Tool::Faker => "Test Data",
+        Tool::Json => "JSON",
+        Tool::Hash => "Hash / HMAC",
+        Tool::Jwt => "JWT",
+        Tool::Cron => "Cron Expression",
+        Tool::Regex => "Regex Tester",
+        Tool::Sm4 => "SM4",
+        Tool::Rsa => "RSA",
+        Tool::Http => "HTTP Client",
+        Tool::Ws => "WebSocket / TCP",
+        Tool::Qr => "QR Code",
+        Tool::Img => "Image Converter",
+    }
+}
+
+/// 英文模式下 15 个工具页的默认状态:导航用英文名可达,节点树里不许残留任何中文
+/// (界面文案全走 t!/tf!),同时落盘 toolbox_en_<Tool>.png 供目测英文排版。
+/// 测试数据生成器的预览置为 rows=0:默认预览是生成的数据内容(中文姓名等),
+/// 不是界面文案;置 0 后预览区显示的是一条 t! 错误文案,正好也在检查范围内。
+/// 允许的残留只有一条 core 层错误句(见函数体),app 层文案必须零残留
+#[test]
+fn toolbox_english_pages_have_no_cjk() {
+    use crate::toolbox::Tool;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // 线程级切英文(不动进程级标志:并行的其他测试照常读中文)
+    let _scope = ui_kit::i18n::english_scope(true);
+    let all = [
+        Tool::Codec,
+        Tool::Timestamp,
+        Tool::Uuid,
+        Tool::Faker,
+        Tool::Json,
+        Tool::Hash,
+        Tool::Jwt,
+        Tool::Cron,
+        Tool::Regex,
+        Tool::Sm4,
+        Tool::Rsa,
+        Tool::Http,
+        Tool::Ws,
+        Tool::Qr,
+        Tool::Img,
+    ]
+    .into_iter()
+    .flat_map(|tool| {
+        let (nav_hit, cjk) =
+            english_toolbox_page(&format!("{tool:?}"), tool, |tb| tb.faker.rows = "0".into(), true);
+        assert!(nav_hit, "{tool:?}:英文模式下导航应有「{}」", nav_name_of(tool));
+        cjk
+    })
+    .collect::<Vec<_>>();
+    // 已知残留恰好一条,来自 core 层(core 不依赖 ui-kit,没有 t!):
+    // sm4_tool::parse_hex16 拼出的错误句。界面层能做的都做了(枚举显示名
+    // 按值映射 t!);core 拼的句子留给 core 层 i18n。
+    // 断言是精确相等:core 修好后这里要同步删;多出任何一条新中文都会失败
+    assert_eq!(
+        sorted_dedup(all),
+        sorted_dedup(vec!["value 密钥必须是 16 字节(32 个十六进制字符),实际 0 字节".to_string()]),
+        "默认状态的中文残留集合变了(新增=漏翻;减少=core 已修,更新白名单)"
+    );
+}
+
+fn sorted_dedup(mut v: Vec<String>) -> Vec<String> {
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// 带输入的状态:每个工具预填典型输入(合法 + 非法),触发输出/描述/错误各条
+/// 路径。输入一律 ASCII——出现的任何中文都只可能是程序生成的文案。
+/// 真机截图就是在带输入的 Cron 页才发现 core 的中文表达式描述漏着的
+#[test]
+fn toolbox_english_filled_and_error_states() {
+    use crate::app::ToolboxTab;
+    use crate::toolbox::Tool;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _scope = ui_kit::i18n::english_scope(true);
+    type Fill = fn(&mut ToolboxTab);
+    // payload 全 ASCII 的 HS256 令牌(签名段随便填,这里只看解码后的展示)
+    let ascii_jwt = |tb: &mut ToolboxTab| {
+        use base64::Engine as _;
+        let b64 = |s: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s);
+        tb.jwt.token = format!(
+            "{}.{}.c2ln",
+            b64(r#"{"alg":"HS256","typ":"JWT"}"#),
+            b64(r#"{"sub":"u1","role":"admin","iat":1700000000,"exp":4102444800}"#)
+        );
+    };
+    let cases: Vec<(&str, Tool, Fill)> = vec![
+        // ---- 合法输入:触发正常输出 / 描述
+        ("fill_codec", Tool::Codec, |tb| tb.codec.input = "hello world".into()),
+        ("fill_timestamp", Tool::Timestamp, |tb| {
+            tb.ts.stamp_in = "1700000000".into();
+            tb.ts.date_in = "2024-01-15".into();
+        }),
+        ("fill_uuid", Tool::Uuid, |tb| tb.uuid.count = "3".into()),
+        ("fill_json", Tool::Json, |tb| tb.json.input = r#"{"b":1,"a":[1,2]}"#.into()),
+        ("fill_hash", Tool::Hash, |tb| tb.hash.input = "hello".into()),
+        ("fill_hash_hmac", Tool::Hash, |tb| {
+            tb.hash.mode = 1;
+            tb.hash.hmac_key = "secret".into();
+            tb.hash.input = "hello".into();
+        }),
+        ("fill_jwt", Tool::Jwt, ascii_jwt),
+        ("fill_cron", Tool::Cron, |tb| tb.cron.expr = "0 9 * * 1-5".into()),
+        ("fill_regex", Tool::Regex, |tb| {
+            tb.regex.pattern = r"\b1[3-9]\d{9}\b".into();
+            tb.regex.text = "call 13800138000 or 19912345678".into();
+        }),
+        ("fill_sm4", Tool::Sm4, |tb| {
+            tb.sm4.key = "0123456789abcdeffedcba9876543210".into();
+            tb.sm4.iv = "000102030405060708090a0b0c0d0e0f".into();
+            tb.sm4.input = "hello".into();
+        }),
+        ("fill_rsa", Tool::Rsa, |tb| tb.rsa.input = "hello".into()),
+        // 变异验证补的用例:解密/签名缺私钥是另一条提示(加密缺公钥上面已覆盖)
+        ("err_rsa_no_priv", Tool::Rsa, |tb| {
+            tb.rsa.op = 1;
+            tb.rsa.input = "hello".into();
+        }),
+        ("err_rsa_bad_priv", Tool::Rsa, |tb| {
+            tb.rsa.op = 1;
+            tb.rsa.private_key = "not a pem".into();
+            tb.rsa.input = "hello".into();
+        }),
+        ("fill_http", Tool::Http, |tb| {
+            tb.http.method = 1;
+            tb.http.url = "https://api.example.com/v1/users".into();
+            tb.http.headers = vec![("Authorization".into(), "Bearer demo".into())];
+            tb.http.body_mode = 1;
+            tb.http.body = r#"{"name":"demo"}"#.into();
+        }),
+        ("fill_ws", Tool::Ws, |tb| {
+            tb.ws.address = "wss://echo.example.com/ws".into();
+            tb.ws.input = "hello".into();
+        }),
+        ("fill_qr", Tool::Qr, |tb| tb.qr.input = "https://example.com".into()),
+        ("fill_faker", Tool::Faker, |tb| tb.faker.rows = "5".into()),
+        // ---- 非法输入:触发错误提示
+        ("err_codec", Tool::Codec, |tb| {
+            tb.codec.mode = 1;
+            tb.codec.input = "!!! not base64 !!!".into();
+        }),
+        ("err_timestamp", Tool::Timestamp, |tb| tb.ts.stamp_in = "abc".into()),
+        ("err_uuid", Tool::Uuid, |tb| tb.uuid.count = "abc".into()),
+        ("err_json", Tool::Json, |tb| tb.json.input = "{\"a\":".into()),
+        ("err_jwt", Tool::Jwt, |tb| tb.jwt.token = "not.a.jwt".into()),
+        ("err_cron", Tool::Cron, |tb| tb.cron.expr = "99 * * * *".into()),
+        ("err_cron_field", Tool::Cron, |tb| tb.cron.expr = "* * 32 * *".into()),
+        ("err_regex", Tool::Regex, |tb| tb.regex.pattern = "(".into()),
+        ("err_sm4_key", Tool::Sm4, |tb| {
+            tb.sm4.key = "abc".into();
+            tb.sm4.input = "hello".into();
+        }),
+        ("err_sm4_iv", Tool::Sm4, |tb| {
+            tb.sm4.key = "0123456789abcdeffedcba9876543210".into();
+            tb.sm4.iv = "zz".into();
+            tb.sm4.input = "hello".into();
+        }),
+        ("err_http", Tool::Http, |tb| tb.http.url = "not a url".into()),
+        ("err_ws", Tool::Ws, |tb| tb.ws.address = "ws://".into()),
+        ("err_ws_port", Tool::Ws, |tb| tb.ws.address = "ws://host:99999/".into()),
+        ("err_faker_rows", Tool::Faker, |tb| tb.faker.rows = "-1".into()),
+        ("err_faker_param", Tool::Faker, |tb| {
+            tb.faker.fields[0].kind = 5;
+            tb.faker.fields[0].param = "x..9".into();
+        }),
+        ("err_faker_sql", Tool::Faker, |tb| {
+            tb.faker.fmt = 2;
+            tb.faker.table = "".into();
+        }),
+    ];
+    let mut all = Vec::new();
+    for (name, tool, fill) in cases {
+        let (_, cjk) = english_toolbox_page(name, tool, fill, false);
+        all.extend(cjk.into_iter().map(|c| format!("{name}: {c}")));
+    }
+    // 测试数据生成器的预览是生成的数据(中国区姓名/手机号),故意保持中文,不是文案
+    all.retain(|c| !c.starts_with("fill_faker: value "));
+    // 带输入/出错时才会出现的残留,全部来自 core 的工具模块(core 不依赖 ui-kit,
+    // 没有 t!):cron_tool 的表达式描述与解析错误、jwt_tool 的解码错误、
+    // sm4_tool 的 Hex 错误、ws_tool 的地址错误、rsa_tool 的密钥格式错误。
+    // 加上默认状态那条,就是
+    // "core 工具层文案 i18n"那一批的完整验收清单——core 用上 t! 后这里归空。
+    // 断言是精确相等:多出任何一条新中文都会失败,core 修好后提醒删白名单
+    assert_eq!(
+        sorted_dedup(all),
+        sorted_dedup(vec![
+            "err_cron: value 分(第 1 段): 99 超出范围 0-59".to_string(),
+            "err_cron_field: value 日(第 3 段): 32 超出范围 1-31".to_string(),
+            "err_jwt: value Base64URL 解码失败: Invalid last symbol 116, offset 2.".to_string(),
+            "err_rsa_bad_priv: value 私钥不是 PEM,也不是合法的 Base64 DER".to_string(),
+            "err_sm4_iv: value Hex 含非法字符 \"zz\"".to_string(),
+            "err_sm4_key: value Hex 长度必须为偶数(每字节两位)".to_string(),
+            "err_ws: value 主机名为空".to_string(),
+            "err_ws_port: value 端口应为 0..65535 的整数,实际 \"99999\"".to_string(),
+            "fill_cron: value 每周一-周五 09:00".to_string(),
+        ]),
+        "带输入状态的中文残留集合变了(新增=漏翻;减少=core 已修,更新白名单)"
+    );
+}
+
 /// 语言切换:英文模式下状态栏/表页文案应为英文(tf! 与 t! 的切换验证)
 #[test]
 fn i18n_english_statusbar_texts() {
@@ -11825,9 +12099,8 @@ fn i18n_english_statusbar_texts() {
     let mut app = shell_app("role");
     // 打开一张表页让它渲染状态栏
     app.auto_connect_done = true;
-    let saved = std::env::var("SHUJING_LANG_EN").is_ok();
-    let _ = saved;
-    i18n::set_english(true);
+    // 线程级切英文(不动进程级标志:并行的其他测试照常读中文)
+    let _scope = i18n::english_scope(true);
     let app = std::cell::RefCell::new(app);
     let setup = std::cell::Cell::new(false);
     let mut h = egui_kittest::Harness::builder()
@@ -11850,7 +12123,6 @@ fn i18n_english_statusbar_texts() {
         );
     h.run_steps(6);
     let img = h.render().expect("render 失败");
-    i18n::set_english(false);
     img.save("/tmp/shujing_ui/i18n_english.png").unwrap();
     // 英文切换生效:工具栏按钮节点(状态栏是 galley 直绘,不进节点树)
     assert!(
