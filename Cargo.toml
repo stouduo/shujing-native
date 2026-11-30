@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/app", "crates/ui-kit", "crates/mcp-server",
+members = ["crates/i18n", "crates/core", "crates/app", "crates/ui-kit", "crates/mcp-server",
         "crates/cli"]
 exclude = ["examples/plugins/rows-to-markdown"]
 

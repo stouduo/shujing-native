@@ -8,7 +8,7 @@
 //! 走 TokenStream 遍历而不是 AST)。
 //!
 //!     lit_scan scan  <file>               列清单(JSON)
-//!     lit_scan apply <file> <plan.json>   按清单回写
+//!     lit_scan apply <file> <plan.json> [prefix]  按清单回写(宏前缀,默认 ui_kit::)
 //!     lit_scan wrap  <file> [max_chars]   超长行上的 t!/tf! 参数逐行排开
 //!
 //! 清单每条: id / kind / mac(所在宏名) / line / text(字面量的值) / src(所在行)
@@ -202,7 +202,7 @@ fn collect(file: &str) -> Col {
     c
 }
 
-fn apply(file: &str, plan_path: &str) {
+fn apply(file: &str, plan_path: &str, prefix: &str) {
     let src = std::fs::read_to_string(file).expect("读文件");
     let plan: Plan =
         serde_json::from_str(&std::fs::read_to_string(plan_path).expect("读清单")).expect("清单不是合法 JSON");
@@ -236,13 +236,13 @@ fn apply(file: &str, plan_path: &str) {
         en_lit.push('"');
         match it.kind.as_str() {
             "lit" => {
-                out.replace_range(it.start..it.end, &format!("ui_kit::t!({en_lit}, {zh_lit})"));
+                out.replace_range(it.start..it.end, &format!("{prefix}t!({en_lit}, {zh_lit})"));
                 n_t += 1;
             }
             "fmt" => {
                 // 先改靠右的字面量位置,再改靠左的宏名位置,互不影响
                 out.replace_range(it.start..it.end, &format!("{en_lit}, {zh_lit}"));
-                out.replace_range(it.macro_start..it.macro_end, "ui_kit::tf");
+                out.replace_range(it.macro_start..it.macro_end, &format!("{prefix}tf"));
                 n_f += 1;
             }
             _ => unreachable!(),
@@ -350,7 +350,12 @@ fn main() {
     let file = args.get(2).expect("用法: lit_scan <scan|apply|wrap> <file> [..]");
     match args.get(1).map(|s| s.as_str()).unwrap_or("") {
         "scan" => println!("{}", serde_json::to_string_pretty(&collect(file).items).unwrap()),
-        "apply" => apply(file, args.get(3).expect("apply 需要 plan.json")),
+        // apply <file> <plan.json> [prefix]:宏前缀默认 ui_kit::,core 文件传 i18n::
+        "apply" => apply(
+            file,
+            args.get(3).expect("apply 需要 plan.json"),
+            args.get(4).map(|s| s.as_str()).unwrap_or("ui_kit::"),
+        ),
         "wrap" => wrap(file, args.get(3).and_then(|s| s.parse().ok()).unwrap_or(140)),
         other => panic!("未知命令 {other:?};用法见文件头"),
     }

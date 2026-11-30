@@ -3031,6 +3031,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "i18n"
+version = "0.1.0"
+
+[[package]]
 name = "iana-time-zone"
 version = "0.1.65"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6206,6 +6210,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "hmac 0.12.1",
+ "i18n",
  "image",
  "md-5 0.10.6",
  "mongodb",
@@ -7185,6 +7190,7 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "egui_kittest",
+ "i18n",
 ]
 
 [[package]]

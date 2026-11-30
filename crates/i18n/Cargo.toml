@@ -1,0 +1,9 @@
+[package]
+name = "i18n"
+version = "0.1.0"
+edition = "2021"
+description = "界面语言(中/英):语言状态与 t!/tf! 宏,core 与 ui-kit 共用(core 不依赖 ui-kit)"
+
+[lib]
+name = "i18n"
+path = "src/lib.rs"

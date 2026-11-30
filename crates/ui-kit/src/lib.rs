@@ -12,6 +12,8 @@
 //! 字体需宿主应用自行安装(中文字体/等宽字体等),本库只消费 FontId 族名。
 
 pub mod i18n;
+pub use ::i18n::{t, tf};
+
 pub mod icons;
 /// Lucide 线性图标的折线数据(由 assets/icons/gen_icons.py 生成)
 pub mod lucide;
