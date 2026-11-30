@@ -8824,6 +8824,7 @@ fn render_toolbox_jwt() {
 /// Cron 页:合法表达式出描述与触发列表;非法表达式出带字段定位的错误
 #[test]
 fn toolbox_cron_states() {
+    use chrono::{Datelike, Timelike};
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (mut app, idx) = hash_app(2);
     app.auto_connect_done = true;
@@ -8854,10 +8855,33 @@ fn toolbox_cron_states() {
     // 人话描述与触发列表都在页面上
     assert_label_contains(&h, "每周一-周五");
     assert_label_contains(&h, "接下来 6 次触发");
-    let fired = h.query_all_by(|n: &egui_kittest::kittest::Node| {
-        n.value().map_or(false, |v| v.contains(" 08:15") || v.contains(" 08:30"))
-    });
-    assert!(fired.count() >= 2, "触发列表没有 08:15/08:30 时刻行");
+    // 触发时刻逐个核对:分钟在 */15 上、小时在 8-18、落在周一到周五、相邻差是
+    // 15 分钟的整数倍。原断言写死"出现 08:15/08:30",只有工作日 08:16 之前才成立
+    // (依赖挂钟:周一 11:10 跑就红——以前全绿只是因为都跑在凌晨或周末)。
+    // 按时刻去重:同一个 Label 在节点树里是 Label + 内部 TextRun 两个节点
+    let clock = |v: &str| chrono::NaiveDateTime::parse_from_str(v, "%Y-%m-%d %H:%M").ok();
+    let fired: Vec<chrono::NaiveDateTime> = h
+        .query_all_by(|n: &egui_kittest::kittest::Node| n.value().and_then(|v| clock(&v)).is_some())
+        .filter_map(|n| clock(&n.value().unwrap()))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    assert!(fired.len() >= 6, "触发列表应有 6 个不同时刻,实际 {fired:?}");
+    for t in &fired {
+        assert!(matches!(t.minute(), 0 | 15 | 30 | 45), "分钟不在 */15 上: {t}");
+        assert!((8..=18).contains(&t.hour()), "小时不在 8-18 上: {t}");
+        assert!(
+            matches!(
+                t.weekday(),
+                chrono::Weekday::Mon | chrono::Weekday::Tue | chrono::Weekday::Wed | chrono::Weekday::Thu | chrono::Weekday::Fri
+            ),
+            "不在周一到周五: {t}"
+        );
+    }
+    for w in fired.windows(2) {
+        let gap = (w[1] - w[0]).num_minutes();
+        assert!(gap > 0 && gap % 15 == 0, "相邻触发时刻不是 15 分钟的整数倍: {} → {}", w[0], w[1]);
+    }
     // 改成非法:错误带字段定位(说明输入变化被重新解析)
     {
         let mut b = h.state().borrow_mut();
