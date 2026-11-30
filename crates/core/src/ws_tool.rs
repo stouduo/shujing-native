@@ -37,7 +37,7 @@ pub enum EndpointKind {
 impl EndpointKind {
     pub fn name(self) -> &'static str {
         match self {
-            EndpointKind::Ws => "WebSocket(明文)",
+            EndpointKind::Ws => i18n::t!("WebSocket (plain)", "WebSocket(明文)"),
             EndpointKind::Wss => "WebSocket(TLS)",
             EndpointKind::Tcp => "TCP",
         }
@@ -77,7 +77,7 @@ impl Endpoint {
 pub fn parse_endpoint(input: &str) -> Result<Endpoint, String> {
     let s = input.trim();
     if s.is_empty() {
-        return Err("地址为空".into());
+        return Err(i18n::t!("Address is empty", "地址为空").into());
     }
     let (kind, rest, default_port) = if let Some(r) = s.strip_prefix("ws://") {
         (EndpointKind::Ws, r, Some(80))
@@ -94,12 +94,12 @@ pub fn parse_endpoint(input: &str) -> Result<Endpoint, String> {
     };
     let (host, port_str): (String, Option<String>) = if let Some(r) = authority.strip_prefix('[') {
         // IPv6 字面量:[::1]:9000
-        let end = r.find(']').ok_or("IPv6 地址缺少右括号 ]")?;
+        let end = r.find(']').ok_or(i18n::t!("IPv6 address is missing the closing bracket ]", "IPv6 地址缺少右括号 ]"))?;
         let after = &r[end + 1..];
         let port = match after.strip_prefix(':') {
             Some(p) => Some(p.to_string()),
             None if after.is_empty() => None,
-            None => return Err(format!("IPv6 地址后面只能是 :端口,实际 {after:?}")),
+            None => return Err(i18n::tf!("Only :port may follow an IPv6 address, got {after:?}", "IPv6 地址后面只能是 :端口,实际 {after:?}")),
         };
         (r[..end].to_string(), port)
     } else {
@@ -109,19 +109,19 @@ pub fn parse_endpoint(input: &str) -> Result<Endpoint, String> {
         }
     };
     if host.is_empty() {
-        return Err("主机名为空".into());
+        return Err(i18n::t!("Hostname is empty", "主机名为空").into());
     }
     if host.chars().any(|c| c.is_whitespace() || "/\\@".contains(c)) {
-        return Err(format!("主机名里有非法字符:{host:?}"));
+        return Err(i18n::tf!("Hostname contains illegal characters: {host:?}", "主机名里有非法字符:{host:?}"));
     }
     let port = match port_str {
         Some(p) => match p.parse::<u16>() {
             Ok(n) => n,
-            Err(_) => return Err(format!("端口应为 0..65535 的整数,实际 {p:?}")),
+            Err(_) => return Err(i18n::tf!("Port must be an integer in 0..65535, got {p:?}", "端口应为 0..65535 的整数,实际 {p:?}")),
         },
         None => match default_port {
             Some(n) => n,
-            None => return Err("TCP 地址需要端口,写成 主机:端口(如 127.0.0.1:9000)".into()),
+            None => return Err(i18n::t!("TCP addresses need a port, as host:port (e.g. 127.0.0.1:9000)", "TCP 地址需要端口,写成 主机:端口(如 127.0.0.1:9000)").into()),
         },
     };
     Ok(Endpoint { kind, host, port, path })
@@ -139,11 +139,11 @@ pub enum FrameKind {
 impl FrameKind {
     pub fn name(self) -> &'static str {
         match self {
-            FrameKind::Text => "文本",
-            FrameKind::Binary => "二进制",
+            FrameKind::Text => i18n::t!("Text", "文本"),
+            FrameKind::Binary => i18n::t!("Binary", "二进制"),
             FrameKind::Ping => "Ping",
             FrameKind::Pong => "Pong",
-            FrameKind::Close => "关闭",
+            FrameKind::Close => i18n::t!("Close", "关闭"),
         }
     }
 }
@@ -182,19 +182,19 @@ pub enum Command {
 fn io_message(io: &std::io::Error) -> String {
     match io.kind() {
         std::io::ErrorKind::ConnectionRefused => {
-            "连接被拒绝:目标端口没有服务在监听,或防火墙拦截".to_string()
+            i18n::t!("Connection refused: nothing is listening on the target port, or a firewall blocked it", "连接被拒绝:目标端口没有服务在监听,或防火墙拦截").to_string()
         }
-        std::io::ErrorKind::TimedOut => "连接超时".to_string(),
-        std::io::ErrorKind::NotFound => "找不到主机(域名解析失败)".to_string(),
-        std::io::ErrorKind::PermissionDenied => "连接被系统拒绝(权限不足)".to_string(),
-        _ => format!("网络错误:{io}"),
+        std::io::ErrorKind::TimedOut => i18n::t!("Connection timed out", "连接超时").to_string(),
+        std::io::ErrorKind::NotFound => i18n::t!("Host not found (DNS resolution failed)", "找不到主机(域名解析失败)").to_string(),
+        std::io::ErrorKind::PermissionDenied => i18n::t!("Connection refused by the system (insufficient permissions)", "连接被系统拒绝(权限不足)").to_string(),
+        _ => i18n::tf!("Network error: {io}", "网络错误:{io}"),
     }
 }
 
 fn describe_error(e: &tokio_tungstenite::tungstenite::Error) -> String {
     use tokio_tungstenite::tungstenite::Error as E;
     match e {
-        E::ConnectionClosed => "连接已关闭".to_string(),
+        E::ConnectionClosed => i18n::t!("Connection closed", "连接已关闭").to_string(),
         E::Io(io) => io_message(io),
         E::Http(resp) => {
             let status = resp.status();
@@ -203,29 +203,29 @@ fn describe_error(e: &tokio_tungstenite::tungstenite::Error) -> String {
                 .as_ref()
                 .map(|b| String::from_utf8_lossy(b).trim().chars().take(200).collect::<String>())
                 .unwrap_or_default();
-            let mut msg = format!("握手被拒:HTTP {} {}", status.as_u16(), status.canonical_reason().unwrap_or(""));
+            let mut msg = i18n::tf!("Handshake rejected: HTTP {} {}", "握手被拒:HTTP {} {}", status.as_u16(), status.canonical_reason().unwrap_or(""));
             if !body.is_empty() {
                 msg.push_str(&format!(" · {body}"));
             }
             msg
         }
-        E::Tls(t) => format!("TLS 失败:{t}"),
+        E::Tls(t) => i18n::tf!("TLS failure: {t}", "TLS 失败:{t}"),
         E::Protocol(t) => {
             use tokio_tungstenite::tungstenite::error::ProtocolError as P;
             // 这些只可能出现在握手阶段:应答不像一个 WebSocket 服务端
             match t {
-                P::SecWebSocketAcceptKeyMismatch => "握手失败:Sec-WebSocket-Accept 与本地算出的不一致(对端不是 WebSocket 服务,或中间设备改写了应答)".to_string(),
-                P::MissingConnectionUpgradeHeader | P::MissingUpgradeWebSocketHeader => format!("握手失败:应答缺少 Upgrade 头({t})"),
-                _ => format!("协议错误:{t}"),
+                P::SecWebSocketAcceptKeyMismatch => i18n::t!("Handshake failed: Sec-WebSocket-Accept does not match the locally computed value (the peer is not a WebSocket service, or a middlebox altered the response)", "握手失败:Sec-WebSocket-Accept 与本地算出的不一致(对端不是 WebSocket 服务,或中间设备改写了应答)").to_string(),
+                P::MissingConnectionUpgradeHeader | P::MissingUpgradeWebSocketHeader => i18n::tf!("Handshake failed: the response is missing the Upgrade header ({t})", "握手失败:应答缺少 Upgrade 头({t})"),
+                _ => i18n::tf!("Protocol error: {t}", "协议错误:{t}"),
             }
         }
-        E::Utf8(_) => "协议错误:文本帧不是合法 UTF-8".to_string(),
-        E::Capacity(t) => format!("消息过大:{t}"),
-        E::Url(t) => format!("地址无效:{t}"),
-        E::HttpFormat(t) => format!("请求格式错误:{t}"),
-        E::WriteBufferFull(_) => "发送缓冲区已满(对端收得太慢)".to_string(),
-        E::AttackAttempt => "服务端判定为攻击并断开(掩码/帧长度不合规)".to_string(),
-        E::AlreadyClosed => "连接已关闭".to_string(),
+        E::Utf8(_) => i18n::t!("Protocol error: text frame is not valid UTF-8", "协议错误:文本帧不是合法 UTF-8").to_string(),
+        E::Capacity(t) => i18n::tf!("Message too large: {t}", "消息过大:{t}"),
+        E::Url(t) => i18n::tf!("Invalid address: {t}", "地址无效:{t}"),
+        E::HttpFormat(t) => i18n::tf!("Malformed request: {t}", "请求格式错误:{t}"),
+        E::WriteBufferFull(_) => i18n::t!("Send buffer full (the peer reads too slowly)", "发送缓冲区已满(对端收得太慢)").to_string(),
+        E::AttackAttempt => i18n::t!("The server deemed it an attack and disconnected (illegal masking/frame length)", "服务端判定为攻击并断开(掩码/帧长度不合规)").to_string(),
+        E::AlreadyClosed => i18n::t!("Connection closed", "连接已关闭").to_string(),
     }
 }
 
@@ -238,12 +238,12 @@ fn abnormal_end(e: &tokio_tungstenite::tungstenite::Error) -> NetEvent {
         E::ConnectionClosed => NetEvent::Closed {
             code: None,
             reason: String::new(),
-            detail: "连接已关闭".into(),
+            detail: i18n::t!("Connection closed", "连接已关闭").into(),
         },
         E::Protocol(P::ResetWithoutClosingHandshake) => NetEvent::Closed {
             code: None,
             reason: String::new(),
-            detail: "连接断开(对端没有发关闭帧就断了)".into(),
+            detail: i18n::t!("Disconnected (the peer went away without sending a close frame)", "连接断开(对端没有发关闭帧就断了)").into(),
         },
         E::Io(io)
             if matches!(
@@ -257,7 +257,7 @@ fn abnormal_end(e: &tokio_tungstenite::tungstenite::Error) -> NetEvent {
             NetEvent::Closed {
                 code: None,
                 reason: String::new(),
-                detail: format!("连接断开({}):对端没有发关闭帧", io_message(io)),
+                detail: i18n::tf!("Disconnected ({}): the peer never sent a close frame", "连接断开({}):对端没有发关闭帧", io_message(io)),
             }
         }
         _ => NetEvent::Failed { message: describe_error(e) },
@@ -271,15 +271,15 @@ fn build_request(
     let mut req = ep
         .url()
         .into_client_request()
-        .map_err(|e| format!("地址无效:{e}"))?;
+        .map_err(|e| i18n::tf!("Invalid address: {e}", "地址无效:{e}"))?;
     for (k, v) in headers {
         let k = k.trim();
         if k.is_empty() {
             continue;
         }
         let name = tokio_tungstenite::tungstenite::http::HeaderName::from_bytes(k.as_bytes())
-            .map_err(|_| format!("请求头名称不合法:{k:?}"))?;
-        let value = HeaderValue::from_str(v.trim()).map_err(|_| format!("请求头值不合法:{k}"))?;
+            .map_err(|_| i18n::tf!("Illegal header name: {k:?}", "请求头名称不合法:{k:?}"))?;
+        let value = HeaderValue::from_str(v.trim()).map_err(|_| i18n::tf!("Illegal value for header {k}", "请求头值不合法:{k}"))?;
         req.headers_mut().insert(name, value);
     }
     Ok(req)
@@ -290,7 +290,7 @@ fn build_request(
 pub fn preview(data: &[u8], max: usize) -> String {
     let note = |body: String| {
         if body_len_exceeds(data, max) {
-            format!("{body}…(共 {} 字节)", data.len())
+            i18n::tf!("{body}… ({} bytes in total)", "{body}…(共 {} 字节)", data.len())
         } else {
             body
         }
@@ -347,7 +347,7 @@ pub async fn run_ws(
     let (mut ws, response) = match connected {
         Err(_) => {
             return on_event(NetEvent::Failed {
-                message: format!("连接超时(超过 {} 秒)", timeout.as_secs()),
+                message: i18n::tf!("Connection timed out (over {} s)", "连接超时(超过 {} 秒)", timeout.as_secs()),
             })
         }
         Ok(Err(e)) => return on_event(NetEvent::Failed { message: describe_error(&e) }),
@@ -393,7 +393,7 @@ pub async fn run_ws(
                         sent: true,
                         kind,
                         data,
-                        note: if kind == FrameKind::Close { "本地发起关闭".into() } else { String::new() },
+                        note: if kind == FrameKind::Close { i18n::t!("Close sent locally", "本地发起关闭").into() } else { String::new() },
                     }),
                     Err(tokio_tungstenite::tungstenite::Error::AlreadyClosed) => {
                         // 本地已发过关闭帧、正在等对端确认:界面此时不该再发,忽略
@@ -420,7 +420,7 @@ pub async fn run_ws(
                             sent: false,
                             kind: FrameKind::Ping,
                             data: p.to_vec(),
-                            note: "已自动回复 Pong".into(),
+                            note: i18n::t!("Pong replied automatically", "已自动回复 Pong").into(),
                         });
                         // tungstenite 读到 Ping 时只是把 Pong 排进发送队列:主动刷出去,
                         // 免得对端要等到我们下一次发消息才收到
@@ -446,9 +446,9 @@ pub async fn run_ws(
                             code,
                             reason,
                             detail: if closing_by_us {
-                                "本地发起关闭,对端已确认".into()
+                                i18n::t!("Close sent locally; the peer acknowledged", "本地发起关闭,对端已确认").into()
                             } else {
-                                "对端发起关闭".to_string()
+                                i18n::t!("Close initiated by the peer", "对端发起关闭").to_string()
                             },
                         });
                     }
@@ -457,7 +457,7 @@ pub async fn run_ws(
                     None => return on_event(NetEvent::Closed {
                         code: None,
                         reason: String::new(),
-                        detail: "连接结束".into(),
+                        detail: i18n::t!("Connection ended", "连接结束").into(),
                     }),
                 }
             }
@@ -482,14 +482,14 @@ pub async fn run_tcp(
     let sock = match connected {
         Err(_) => {
             return on_event(NetEvent::Failed {
-                message: format!("连接超时(超过 {} 秒)", timeout.as_secs()),
+                message: i18n::tf!("Connection timed out (over {} s)", "连接超时(超过 {} 秒)", timeout.as_secs()),
             })
         }
         Ok(Err(e)) => return on_event(NetEvent::Failed { message: io_message(&e) }),
         Ok(Ok(s)) => s,
     };
     on_event(NetEvent::Connected {
-        summary: format!("TCP 已建立 · {} ms", started.elapsed().as_millis()),
+        summary: i18n::tf!("TCP established · {} ms", "TCP 已建立 · {} ms", started.elapsed().as_millis()),
     });
     let (mut rd, mut wr) = sock.into_split();
     let mut buf: Vec<u8> = Vec::with_capacity(64 * 1024);
@@ -511,7 +511,7 @@ pub async fn run_tcp(
                             sent: true,
                             kind: FrameKind::Close,
                             data: Vec::new(),
-                            note: "本地关闭(FIN)".into(),
+                            note: i18n::t!("Closed locally (FIN)", "本地关闭(FIN)").into(),
                         });
                         None
                     }
@@ -540,9 +540,9 @@ pub async fn run_tcp(
                             code: None,
                             reason: String::new(),
                             detail: if closing_since.is_some() {
-                                "本地关闭后对端断开(TCP EOF)".into()
+                                i18n::t!("Peer disconnected after local close (TCP EOF)", "本地关闭后对端断开(TCP EOF)").into()
                             } else {
-                                "对端关闭了连接(TCP EOF)".into()
+                                i18n::t!("The peer closed the connection (TCP EOF)", "对端关闭了连接(TCP EOF)").into()
                             },
                         })
                     }
@@ -563,7 +563,7 @@ pub async fn run_tcp(
                 return on_event(NetEvent::Closed {
                     code: None,
                     reason: String::new(),
-                    detail: "本地关闭后对端 3 秒内未断开,结束会话".into(),
+                    detail: i18n::t!("The peer did not disconnect within 3 s after local close; ending the session", "本地关闭后对端 3 秒内未断开,结束会话").into(),
                 })
             }
         }

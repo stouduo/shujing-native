@@ -50,7 +50,7 @@ pub async fn send(
 ) -> Result<HttpResponse, String> {
     let url = req.url.trim();
     if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err("URL 需以 http:// 或 https:// 开头".into());
+        return Err(i18n::t!("The URL must start with http:// or https://", "URL 需以 http:// 或 https:// 开头").into());
     }
     let method = if req.method.trim().is_empty() {
         "GET"
@@ -58,7 +58,7 @@ pub async fn send(
         req.method.trim()
     };
     let verb = reqwest::Method::from_bytes(method.to_uppercase().as_bytes())
-        .map_err(|_| format!("未知方法: {method}"))?;
+        .map_err(|_| i18n::tf!("Unknown method: {method}", "未知方法: {method}"))?;
     let mut builder = reqwest::Client::builder().timeout(timeout);
     if !follow_redirects {
         builder = builder.redirect(reqwest::redirect::Policy::none());
@@ -121,9 +121,9 @@ pub async fn send(
 /// reqwest 错误转人话:超时/连接失败是常见两类,点明而不是甩 error 链
 fn readable_err(e: reqwest::Error) -> String {
     if e.is_timeout() {
-        format!("请求超时(超过设定时限): {e}")
+        i18n::tf!("Request timed out (over the configured limit): {e}", "请求超时(超过设定时限): {e}")
     } else if e.is_connect() {
-        format!("连接失败: {e}")
+        i18n::tf!("Connection failed: {e}", "连接失败: {e}")
     } else {
         e.to_string()
     }

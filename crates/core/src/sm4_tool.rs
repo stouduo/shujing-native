@@ -121,7 +121,7 @@ pub fn parse_hex16(s: &str, what: &str) -> Result<[u8; BLOCK], String> {
     let bytes = decode_text(TextFmt::Hex, s)?;
     let len = bytes.len();
     bytes.try_into().map_err(|_| {
-        format!("{what}必须是 16 字节(32 个十六进制字符),实际 {len} 字节")
+        i18n::tf!("{what} must be 16 bytes (32 hex chars), got {len} bytes", "{what}必须是 16 字节(32 个十六进制字符),实际 {len} 字节")
     })
 }
 
@@ -157,7 +157,7 @@ pub fn decode_text(fmt: TextFmt, s: &str) -> Result<Vec<u8>, String> {
             // len() 是字节数:按字节两两分组,不去切字符串——输入里混进中文等
             // 多字节字符时按字符下标切片会 panic
             if cleaned.len() % 2 != 0 {
-                return Err("Hex 长度必须为偶数(每字节两位)".into());
+                return Err(i18n::t!("Hex length must be even (two digits per byte)", "Hex 长度必须为偶数(每字节两位)").into());
             }
             cleaned
                 .as_bytes()
@@ -167,7 +167,7 @@ pub fn decode_text(fmt: TextFmt, s: &str) -> Result<Vec<u8>, String> {
                     let (hi, lo) = ((pair[0] as char).to_digit(16), (pair[1] as char).to_digit(16));
                     match (hi, lo) {
                         (Some(h), Some(l)) => Ok((h * 16 + l) as u8),
-                        _ => Err(format!("Hex 含非法字符 {:?}", String::from_utf8_lossy(pair))),
+                        _ => Err(i18n::tf!("Hex contains an illegal character {:?}", "Hex 含非法字符 {:?}", String::from_utf8_lossy(pair))),
                     }
                 })
                 .collect()
@@ -184,7 +184,7 @@ pub fn decode_text(fmt: TextFmt, s: &str) -> Result<Vec<u8>, String> {
                     return Ok(v);
                 }
             }
-            Err("不是合法的 Base64".into())
+            Err(i18n::t!("Not valid Base64", "不是合法的 Base64").into())
         }
     }
 }
@@ -193,7 +193,7 @@ pub fn decode_text(fmt: TextFmt, s: &str) -> Result<Vec<u8>, String> {
 pub fn encode_text(fmt: TextFmt, bytes: &[u8]) -> Result<String, String> {
     match fmt {
         TextFmt::Utf8 => String::from_utf8(bytes.to_vec())
-            .map_err(|_| "结果不是合法的 UTF-8 文本(改用 Hex 或 Base64 输出)".to_string()),
+            .map_err(|_| i18n::t!("The result is not valid UTF-8 text (switch the output to Hex or Base64)", "结果不是合法的 UTF-8 文本(改用 Hex 或 Base64 输出)").to_string()),
         TextFmt::Hex => Ok(bytes.iter().map(|b| format!("{b:02x}")).collect()),
         TextFmt::Base64 => Ok(base64::engine::general_purpose::STANDARD.encode(bytes)),
     }
@@ -203,7 +203,7 @@ pub fn encode_text(fmt: TextFmt, bytes: &[u8]) -> Result<String, String> {
 
 fn need_iv<'a>(mode: Mode, iv: Option<&'a [u8; BLOCK]>) -> Result<&'a [u8; BLOCK], String> {
     match (mode.needs_iv(), iv) {
-        (true, None) => Err(format!("{} 模式需要 16 字节 IV", mode.name())),
+        (true, None) => Err(i18n::tf!("{} mode needs a 16-byte IV", "{} 模式需要 16 字节 IV", mode.name())),
         (_, Some(iv)) => Ok(iv),
         (false, None) => Ok(&[0u8; BLOCK]),
     }
@@ -238,8 +238,8 @@ fn xor_into(block: &mut [u8], mask: &[u8; BLOCK]) {
 
 fn check_blocks(mode: Mode, data: &[u8]) -> Result<(), String> {
     if data.is_empty() || data.len() % BLOCK != 0 {
-        return Err(format!(
-            "{} 密文长度必须是 16 字节的非零整数倍,实际 {} 字节",
+        return Err(i18n::tf!(
+            "{} ciphertext length must be a nonzero multiple of 16 bytes, got {} bytes", "{} 密文长度必须是 16 字节的非零整数倍,实际 {} 字节",
             mode.name(),
             data.len()
         ));
@@ -260,14 +260,14 @@ fn pkcs7_pad(data: &[u8]) -> Vec<u8> {
 /// 填充字节几乎必然对不上——这时要报错,不能把乱码当明文交出去
 fn pkcs7_unpad(mut data: Vec<u8>) -> Result<Vec<u8>, String> {
     let Some(&n) = data.last() else {
-        return Err("密文为空".into());
+        return Err(i18n::t!("Ciphertext is empty", "密文为空").into());
     };
     let n = n as usize;
     let ok = (1..=BLOCK).contains(&n)
         && n <= data.len()
         && data[data.len() - n..].iter().all(|&b| b as usize == n);
     if !ok {
-        return Err("去填充失败:密文损坏,或密钥/IV/模式不对".into());
+        return Err(i18n::t!("Unpadding failed: the ciphertext is corrupted, or the key/IV/mode is wrong", "去填充失败:密文损坏,或密钥/IV/模式不对").into());
     }
     data.truncate(data.len() - n);
     Ok(data)

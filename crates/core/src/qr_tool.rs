@@ -69,7 +69,7 @@ impl QrMatrix {
 /// 版本与掩码按规范自动选择。
 pub fn encode(text: &str, ecc: Ecc) -> Result<QrMatrix, String> {
     if text.trim().is_empty() {
-        return Err("内容为空".into());
+        return Err(i18n::t!("Content is empty", "内容为空").into());
     }
     let qr = qrcodegen::QrCode::encode_text(text, ecc.to_gen())
         .map_err(|e| to_message(e, text))?;
@@ -115,10 +115,10 @@ fn to_message(e: qrcodegen::DataTooLong, text: &str) -> String {
     let bytes = text.as_bytes().len();
     match e {
         qrcodegen::DataTooLong::SegmentTooLong => {
-            format!("内容太长:QR 码最大版本 40 也放不下 {bytes} 字节")
+            i18n::tf!("Content too long: even QR version 40 cannot hold {bytes} bytes", "内容太长:QR 码最大版本 40 也放不下 {bytes} 字节")
         }
         qrcodegen::DataTooLong::DataOverCapacity(used, cap) => {
-            format!("内容太长:需要 {used} 位数据,该纠错等级最大版本只有 {cap} 位")
+            i18n::tf!("Content too long: needs {used} data bits, but version 40 at this ECC level holds only {cap}", "内容太长:需要 {used} 位数据,该纠错等级最大版本只有 {cap} 位")
         }
     }
 }
@@ -127,10 +127,10 @@ fn to_message(e: qrcodegen::DataTooLong, text: &str) -> String {
 pub fn render_png(m: &QrMatrix, scale: u32, quiet: u32) -> Result<Vec<u8>, String> {
     use image::ImageEncoder;
     if !(1..=16).contains(&scale) {
-        return Err(format!("每模块像素应为 1~16,当前 {scale}"));
+        return Err(i18n::tf!("Pixels per module must be 1-16, got {scale}", "每模块像素应为 1~16,当前 {scale}"));
     }
     if quiet > 16 {
-        return Err(format!("边距模块数应为 0~16,当前 {quiet}"));
+        return Err(i18n::tf!("Quiet zone must be 0-16 modules, got {quiet}", "边距模块数应为 0~16,当前 {quiet}"));
     }
     let total = (m.size as u32 + 2 * quiet) * scale;
     let mut img = vec![255u8; (total as usize) * (total as usize)];
@@ -150,7 +150,7 @@ pub fn render_png(m: &QrMatrix, scale: u32, quiet: u32) -> Result<Vec<u8>, Strin
     let mut out = Vec::new();
     let enc = image::codecs::png::PngEncoder::new(&mut out);
     enc.write_image(&img, total, total, image::ExtendedColorType::L8)
-        .map_err(|e| format!("PNG 编码失败:{e}"))?;
+        .map_err(|e| i18n::tf!("PNG encoding failed: {e}", "PNG 编码失败:{e}"))?;
     Ok(out)
 }
 

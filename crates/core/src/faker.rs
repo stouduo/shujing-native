@@ -28,21 +28,29 @@ pub enum Kind {
     Fixed,
 }
 
-/// (类型, 中文名, 是否带参数)——UI 下拉用;带参数的还有独立的参数输入框
-pub const ALL_KINDS: [(Kind, &str); 12] = [
-    (Kind::Name, "中文姓名"),
-    (Kind::Mobile, "手机号"),
-    (Kind::IdCard, "身份证号"),
-    (Kind::Email, "邮箱"),
-    (Kind::Uuid, "UUID"),
-    (Kind::Int, "整数"),
-    (Kind::Decimal, "小数"),
-    (Kind::Date, "日期"),
-    (Kind::Timestamp, "时间戳"),
-    (Kind::Enum, "枚举"),
-    (Kind::Ipv4, "IPv4"),
-    (Kind::Fixed, "固定文本"),
-];
+/// (类型, 显示名, 是否带参数)——UI 下拉用;带参数的还有独立的参数输入框。
+/// 显示名随界面语言,所以是函数不是 const
+pub fn all_kinds() -> [(Kind, &'static str); 12] {
+    all_kinds_inner()
+}
+
+#[allow(non_snake_case)]
+fn all_kinds_inner() -> [(Kind, &'static str); 12] {
+    [
+        (Kind::Name, i18n::t!("Chinese name", "中文姓名")),
+        (Kind::Mobile, i18n::t!("CN mobile", "手机号")),
+        (Kind::IdCard, i18n::t!("ID number", "身份证号")),
+        (Kind::Email, i18n::t!("Email", "邮箱")),
+        (Kind::Uuid, "UUID"),
+        (Kind::Int, i18n::t!("Integer", "整数")),
+        (Kind::Decimal, i18n::t!("Decimal", "小数")),
+        (Kind::Date, i18n::t!("Date", "日期")),
+        (Kind::Timestamp, i18n::t!("Timestamp", "时间戳")),
+        (Kind::Enum, i18n::t!("Enum", "枚举")),
+        (Kind::Ipv4, "IPv4"),
+        (Kind::Fixed, i18n::t!("Fixed text", "固定文本")),
+    ]
+}
 
 /// 一个输出字段:列名 + 类型 + 各类型参数 + 唯一开关
 #[derive(Debug, Clone)]
@@ -109,14 +117,14 @@ pub struct Table {
 /// 逐字符迭代,不按字节切片(用户输入可能是任意文本,切片对多字节是 panic 源)
 pub fn id_check_digit(body17: &str) -> Result<char, String> {
     if body17.chars().count() != 17 {
-        return Err("身份证前 17 位应为 17 个数字".into());
+        return Err(i18n::t!("The first 17 characters of an ID number must be digits", "身份证前 17 位应为 17 个数字").into());
     }
     const W: [u32; 17] = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
     let mut s = 0u32;
     for (i, ch) in body17.chars().enumerate() {
         let d = ch
             .to_digit(10)
-            .ok_or_else(|| format!("第 {} 位不是数字: {ch}", i + 1))?;
+            .ok_or_else(|| i18n::tf!("Character at position {} is not a digit: {ch}", "第 {} 位不是数字: {ch}", i + 1))?;
         s += d * W[i];
     }
     const TAIL: &[u8; 11] = b"10X98765432";
@@ -126,34 +134,34 @@ pub fn id_check_digit(body17: &str) -> Result<char, String> {
 /// 参数整体校验:在生成前一次报完,不等到某一行才炸
 fn validate(fields: &[Field]) -> Result<(), String> {
     if fields.is_empty() {
-        return Err("至少要有一个字段".into());
+        return Err(i18n::t!("At least one field is required", "至少要有一个字段").into());
     }
     let mut seen = HashSet::new();
     for f in fields {
         if f.name.trim().is_empty() {
-            return Err("存在未命名的字段".into());
+            return Err(i18n::t!("There are unnamed fields", "存在未命名的字段").into());
         }
         if !seen.insert(&f.name) {
-            return Err(format!("字段名重复: {}", f.name));
+            return Err(i18n::tf!("Duplicate field name: {}", "字段名重复: {}", f.name));
         }
         match f.kind {
             Kind::Int if f.int_range.0 > f.int_range.1 => {
-                return Err(format!("字段「{}」整数范围起大于止", f.name))
+                return Err(i18n::tf!("Field \"{}\": integer range start exceeds end", "字段「{}」整数范围起大于止", f.name))
             }
             Kind::Decimal if f.dec_range.0 > f.dec_range.1 => {
-                return Err(format!("字段「{}」小数范围起大于止", f.name))
+                return Err(i18n::tf!("Field \"{}\": decimal range start exceeds end", "字段「{}」小数范围起大于止", f.name))
             }
             Kind::Date | Kind::Timestamp => {
                 let (a, b) = (parse_date(&f.date_from), parse_date(&f.date_to));
                 match (a, b) {
                     (Some(a), Some(b)) if a > b => {
-                        return Err(format!("字段「{}」日期起大于止", f.name))
+                        return Err(i18n::tf!("Field \"{}\": date range start exceeds end", "字段「{}」日期起大于止", f.name))
                     }
                     _ => {}
                 }
             }
             Kind::Enum if f.choices.is_empty() => {
-                return Err(format!("字段「{}」枚举选项为空", f.name))
+                return Err(i18n::tf!("Field \"{}\": enum has no choices", "字段「{}」枚举选项为空", f.name))
             }
             _ => {}
         }
@@ -187,7 +195,7 @@ pub fn generate(fields: &[Field], rows: usize, seed: u64) -> Result<Table, Strin
                 // 唯一值有限(比如两选项的枚举要 100 行唯一)时如实报错,不死循环
                 tries += 1;
                 if tries > 1000 {
-                    return Err(format!("字段「{}」生成不出足够的唯一值", f.name));
+                    return Err(i18n::tf!("Field \"{}\": cannot generate enough unique values", "字段「{}」生成不出足够的唯一值", f.name));
                 }
             };
             row.push(cell);
@@ -237,8 +245,8 @@ fn gen_date(rng: &mut StdRng, from: NaiveDate, to: NaiveDate) -> NaiveDate {
 }
 
 fn date_range(f: &Field) -> Result<(NaiveDate, NaiveDate), String> {
-    let a = parse_date(&f.date_from).ok_or_else(|| format!("字段「{}」起始日期无效", f.name))?;
-    let b = parse_date(&f.date_to).ok_or_else(|| format!("字段「{}」结束日期无效", f.name))?;
+    let a = parse_date(&f.date_from).ok_or_else(|| i18n::tf!("Field \"{}\": invalid start date", "字段「{}」起始日期无效", f.name))?;
+    let b = parse_date(&f.date_to).ok_or_else(|| i18n::tf!("Field \"{}\": invalid end date", "字段「{}」结束日期无效", f.name))?;
     Ok((a, b))
 }
 

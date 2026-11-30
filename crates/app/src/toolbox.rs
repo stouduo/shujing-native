@@ -1786,7 +1786,7 @@ impl Sm4Tool {
         self.last = key;
         let mode = Self::mode_of(self.mode);
         let run = || -> Result<String, String> {
-            let key = sm4::parse_hex16(&self.key, "密钥")?;
+            let key = sm4::parse_hex16(&self.key, ui_kit::t!("Key", "密钥"))?;
             let iv_buf = if mode.needs_iv() {
                 Some(sm4::parse_hex16(&self.iv, "IV")?)
             } else {
@@ -2029,7 +2029,7 @@ fn fk_parse_num_range(s: &str, what: &str) -> Result<(String, String), String> {
 /// UI 字段行 → core Field。参数文本按类型解析;语法错误点名字段行号
 fn fk_field_core(idx: usize, f: &FkField) -> Result<shujing_core::faker::Field, String> {
     use shujing_core::faker::Kind;
-    let kind = shujing_core::faker::ALL_KINDS[f.kind].0;
+    let kind = shujing_core::faker::all_kinds()[f.kind].0;
     let mut cf = shujing_core::faker::Field {
         name: f.name.trim().to_string(),
         kind,
@@ -2147,27 +2147,6 @@ impl FakerTool {
     }
 }
 
-/// 各类型的参数占位提示
-/// 字段类型的界面显示名。core 的 ALL_KINDS 给的是中文名(给 CLI 等非界面
-/// 路径用);下拉显示文案归界面层,随语言走。core 新增类型时这里的 match 会漏编译
-fn fk_kind_name(kind: shujing_core::faker::Kind) -> &'static str {
-    use shujing_core::faker::Kind;
-    match kind {
-        Kind::Name => ui_kit::t!("Chinese name", "中文姓名"),
-        Kind::Mobile => ui_kit::t!("CN mobile", "手机号"),
-        Kind::IdCard => ui_kit::t!("ID number", "身份证号"),
-        Kind::Email => ui_kit::t!("Email", "邮箱"),
-        Kind::Uuid => "UUID",
-        Kind::Int => ui_kit::t!("Integer", "整数"),
-        Kind::Decimal => ui_kit::t!("Decimal", "小数"),
-        Kind::Date => ui_kit::t!("Date", "日期"),
-        Kind::Timestamp => ui_kit::t!("Timestamp", "时间戳"),
-        Kind::Enum => ui_kit::t!("Enum", "枚举"),
-        Kind::Ipv4 => "IPv4",
-        Kind::Fixed => ui_kit::t!("Fixed text", "固定文本"),
-    }
-}
-
 /// 参数框的占位提示(随语言走,所以返回 String)
 fn fk_param_hint(kind: usize) -> String {
     match kind {
@@ -2259,7 +2238,7 @@ fn draw_faker(
     ui.add_space(2.0);
     ui.spacing_mut().item_spacing.y = 4.0;
     let kind_names: Vec<&str> =
-        shujing_core::faker::ALL_KINDS.iter().map(|(k, _)| fk_kind_name(*k)).collect();
+        shujing_core::faker::all_kinds().iter().map(|(_, n)| *n).collect();
     let mut remove: Option<usize> = None;
     for (i, f) in t.fields.iter_mut().enumerate() {
         ui.horizontal(|ui| {
@@ -2916,7 +2895,7 @@ impl RsaTool {
         };
         match self.op {
             0 => {
-                let plain = match decode(&self.input, text_fmt, "明文") {
+                let plain = match decode(&self.input, text_fmt, &ui_kit::t!("plaintext", "明文")) {
                     Ok(b) => b,
                     Err(e) => return fail(e),
                 };
@@ -2929,7 +2908,7 @@ impl RsaTool {
                 }
             }
             1 => {
-                let ct = match decode(&self.input, data_fmt, "密文") {
+                let ct = match decode(&self.input, data_fmt, &ui_kit::t!("ciphertext", "密文")) {
                     Ok(b) => b,
                     Err(e) => return fail(e),
                 };
@@ -2953,7 +2932,7 @@ impl RsaTool {
                 }
             }
             2 => {
-                let msg = match decode(&self.input, text_fmt, "消息") {
+                let msg = match decode(&self.input, text_fmt, &ui_kit::t!("message", "消息")) {
                     Ok(b) => b,
                     Err(e) => return fail(e),
                 };
@@ -2966,11 +2945,11 @@ impl RsaTool {
                 }
             }
             _ => {
-                let msg = match decode(&self.input, text_fmt, "消息") {
+                let msg = match decode(&self.input, text_fmt, &ui_kit::t!("message", "消息")) {
                     Ok(b) => b,
                     Err(e) => return fail(e),
                 };
-                let sig = match decode(&self.sig_input, data_fmt, "签名") {
+                let sig = match decode(&self.sig_input, data_fmt, &ui_kit::t!("signature", "签名")) {
                     Ok(b) => b,
                     Err(e) => return fail(e),
                 };
@@ -3448,7 +3427,7 @@ impl WsTool {
                 } else {
                     format!("{} B", data.len())
                 };
-                self.push(if sent { "→" } else { "←" }, ws_frame_name(kind), size, text, sent, false);
+                self.push(if sent { "→" } else { "←" }, kind.name(), size, text, sent, false);
             }
             NetEvent::Closed { code, reason, detail } => {
                 self.tx = None;
@@ -3521,33 +3500,11 @@ impl WsTool {
 /// 地址的实时解读:协议、主机:端口、路径;不合法时给原因
 fn ws_endpoint_note(address: &str) -> (String, bool) {
     match shujing_core::ws_tool::parse_endpoint(address) {
-        Ok(ep) => (format!("{} · {}", ws_kind_name(ep.kind), ep.url()), false),
+        Ok(ep) => (format!("{} · {}", ep.kind.name(), ep.url()), false),
         Err(e) => (e, true),
     }
 }
 
-/// 端点类型的界面显示名(core 的 name() 是中文;下拉之外的时间线等处也用它)。
-/// 地址非法时的错误句(主机名为空等)仍是 core 的中文,留给 core 层 i18n
-fn ws_kind_name(kind: shujing_core::ws_tool::EndpointKind) -> &'static str {
-    use shujing_core::ws_tool::EndpointKind;
-    match kind {
-        EndpointKind::Ws => ui_kit::t!("WebSocket (plain)", "WebSocket(明文)"),
-        EndpointKind::Wss => ui_kit::t!("WebSocket (TLS)", "WebSocket(TLS)"),
-        EndpointKind::Tcp => "TCP",
-    }
-}
-
-/// 帧类型的界面显示名(时间线每行的类型列;同 ws_kind_name)
-fn ws_frame_name(kind: shujing_core::ws_tool::FrameKind) -> &'static str {
-    use shujing_core::ws_tool::FrameKind;
-    match kind {
-        FrameKind::Text => ui_kit::t!("Text", "文本"),
-        FrameKind::Binary => ui_kit::t!("Binary", "二进制"),
-        FrameKind::Ping => "Ping",
-        FrameKind::Pong => "Pong",
-        FrameKind::Close => ui_kit::t!("Close", "关闭"),
-    }
-}
 
 /// WebSocket / TCP 调试:连接、收发、事件时间线
 fn draw_ws(ui: &mut egui::Ui, tab_id: &str, t: &mut WsTool, actions: &mut Vec<TabAction>) {
@@ -3999,7 +3956,7 @@ pub struct ImpTool {
     pub info: Option<shujing_core::img_tool::ImgInfo>,
     /// 加载/解码错误
     pub error: String,
-    /// shujing_core::img_tool::ALL_OUT_FORMATS 的下标
+    /// shujing_core::img_tool::all_out_formats() 的下标
     pub out_fmt: usize,
     /// JPEG 质量(1-100 的十进制文本)
     pub quality: String,
@@ -4096,7 +4053,7 @@ impl ImpTool {
     pub fn parse_params(
         &self,
     ) -> Result<(shujing_core::img_tool::ImgFormat, u8, Option<(u32, u32)>), String> {
-        let fmt = shujing_core::img_tool::ALL_OUT_FORMATS[self.out_fmt].1;
+        let fmt = shujing_core::img_tool::all_out_formats()[self.out_fmt].1;
         let quality: u8 = if self.quality.trim().is_empty() {
             IMG_QUALITY_DEFAULT.parse().unwrap()
         } else {
@@ -4230,13 +4187,13 @@ fn draw_img(ui: &mut egui::Ui, tab_id: &str, t: &mut ImpTool, actions: &mut Vec<
 
     // 输出参数
     ui.add_space(8.0);
-    let out_fmt = shujing_core::img_tool::ALL_OUT_FORMATS
+    let out_fmt = shujing_core::img_tool::all_out_formats()
         .get(t.out_fmt)
         .map(|(_, f)| *f);
     theme::form_row(ui, ui_kit::t!("Output", "输出"), |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let names: Vec<&str> = shujing_core::img_tool::ALL_OUT_FORMATS
+            let names: Vec<&str> = shujing_core::img_tool::all_out_formats()
                 .iter()
                 .map(|(l, _)| *l)
                 .collect();
@@ -4566,8 +4523,8 @@ mod i18n_tables {
                 check("fk_preset_fields 字段名", &f.name);
             }
         }
-        for (k, _) in shujing_core::faker::ALL_KINDS {
-            check("fk_kind_name", fk_kind_name(k));
+        for (k, n) in shujing_core::faker::all_kinds() {
+            check("faker 类型名(core)", n);
             check("fk_param_hint", &fk_param_hint(match k {
                 shujing_core::faker::Kind::Name => 0,
                 shujing_core::faker::Kind::Mobile => 1,
@@ -4584,7 +4541,7 @@ mod i18n_tables {
             }));
         }
         for k in [EndpointKind::Ws, EndpointKind::Wss, EndpointKind::Tcp] {
-            check("ws_kind_name", ws_kind_name(k));
+            check("ws 端点名(core)", k.name());
         }
         for k in [
             FrameKind::Text,
@@ -4593,7 +4550,7 @@ mod i18n_tables {
             FrameKind::Pong,
             FrameKind::Close,
         ] {
-            check("ws_frame_name", ws_frame_name(k));
+            check("ws 帧名(core)", k.name());
         }
         assert!(zh.is_empty(), "英文模式下文案表仍有中文:\n{}", zh.join("\n"));
     }
@@ -4610,9 +4567,9 @@ mod i18n_tables {
         assert_eq!(http_body_modes(), ["无", "JSON", "表单", "原文"]);
         assert_eq!(fk_preset_name(1), "订单表");
         assert_eq!(fk_preset_fields(0)[2].name, "身份证号");
-        assert_eq!(fk_kind_name(shujing_core::faker::Kind::Name), "中文姓名");
-        assert_eq!(ws_kind_name(EndpointKind::Ws), "WebSocket(明文)");
-        assert_eq!(ws_frame_name(FrameKind::Binary), "二进制");
+        assert_eq!(shujing_core::faker::all_kinds()[0].1, "中文姓名");
+        assert_eq!(EndpointKind::Ws.name(), "WebSocket(明文)");
+        assert_eq!(FrameKind::Binary.name(), "二进制");
         assert_eq!(fk_param_hint(9), "选项一,选项二,选项三");
         let (_, name, _) = tools()[13];
         assert_eq!(name, "二维码");

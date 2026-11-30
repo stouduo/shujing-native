@@ -20,13 +20,17 @@ pub enum ImgFormat {
     Webp,
 }
 
-pub const ALL_OUT_FORMATS: [(&str, ImgFormat); 5] = [
-    ("PNG", ImgFormat::Png),
-    ("JPEG", ImgFormat::Jpeg),
-    ("BMP", ImgFormat::Bmp),
-    ("GIF", ImgFormat::Gif),
-    ("WebP(无损)", ImgFormat::Webp),
-];
+/// 输出格式表:(显示名, 格式),WebP 的名字带"仅无损"提示。显示名随界面
+/// 语言,所以是函数不是 const
+pub fn all_out_formats() -> [(&'static str, ImgFormat); 5] {
+    [
+        ("PNG", ImgFormat::Png),
+        ("JPEG", ImgFormat::Jpeg),
+        ("BMP", ImgFormat::Bmp),
+        ("GIF", ImgFormat::Gif),
+        (i18n::t!("WebP (lossless)", "WebP(无损)"), ImgFormat::Webp),
+    ]
+}
 
 impl ImgFormat {
     pub fn name(self) -> &'static str {
@@ -88,18 +92,18 @@ pub struct ImgOut {
 pub fn inspect(data: &[u8]) -> Result<ImgInfo, String> {
     let reader = image::ImageReader::new(std::io::Cursor::new(data))
         .with_guessed_format()
-        .map_err(|e| format!("读取失败:{e}"))?;
+        .map_err(|e| i18n::tf!("Read failed: {e}", "读取失败:{e}"))?;
     let format = reader
         .format()
         .and_then(ImgFormat::from_image_format)
         .ok_or_else(|| {
-            format!("不是支持的图片格式({READ_FORMATS}),或文件损坏")
+            i18n::tf!("Unsupported image format ({READ_FORMATS}), or the file is corrupted", "不是支持的图片格式({READ_FORMATS}),或文件损坏")
         })?;
     let (w, h) = reader
         .into_dimensions()
-        .map_err(|e| format!("图片损坏或格式不完整:{e}"))?;
+        .map_err(|e| i18n::tf!("The image is corrupted or truncated: {e}", "图片损坏或格式不完整:{e}"))?;
     if w == 0 || h == 0 {
-        return Err(format!("图片尺寸无效:{w}×{h}"));
+        return Err(i18n::tf!("Invalid image size: {w}×{h}", "图片尺寸无效:{w}×{h}"));
     }
     Ok(ImgInfo {
         format,
@@ -114,9 +118,9 @@ fn decode_rgba(data: &[u8]) -> Result<image::RgbaImage, String> {
     // Limits::default 自带 512MB max_alloc(防解压炸弹)
     image::ImageReader::new(std::io::Cursor::new(data))
         .with_guessed_format()
-        .map_err(|e| format!("读取失败:{e}"))?
+        .map_err(|e| i18n::tf!("Read failed: {e}", "读取失败:{e}"))?
         .decode()
-        .map_err(|_| format!("不是支持的图片格式({READ_FORMATS}),或文件损坏"))
+        .map_err(|_| i18n::tf!("Unsupported image format ({READ_FORMATS}), or the file is corrupted", "不是支持的图片格式({READ_FORMATS}),或文件损坏"))
         .map(|img| img.to_rgba8())
 }
 
@@ -128,14 +132,14 @@ pub fn resize_dims(w: u32, h: u32, size: (u32, u32)) -> Result<(u32, u32), Strin
         (0, 0) => (w, h),
         (w2, 0) => {
             if w == 0 {
-                return Err("原图宽度为 0,无法按宽度等比推算".into());
+                return Err(i18n::t!("Source width is 0; cannot scale proportionally from width", "原图宽度为 0,无法按宽度等比推算").into());
             }
             let h2 = ((u64::from(h) * u64::from(w2)) / u64::from(w)).max(1) as u32;
             (w2, h2)
         }
         (0, h2) => {
             if h == 0 {
-                return Err("原图高度为 0,无法按高度等比推算".into());
+                return Err(i18n::t!("Source height is 0; cannot scale proportionally from height", "原图高度为 0,无法按高度等比推算").into());
             }
             let w2 = ((u64::from(w) * u64::from(h2)) / u64::from(h)).max(1) as u32;
             (w2, h2)
@@ -143,11 +147,11 @@ pub fn resize_dims(w: u32, h: u32, size: (u32, u32)) -> Result<(u32, u32), Strin
         (w2, h2) => (w2, h2),
     };
     if out_w == 0 || out_h == 0 {
-        return Err(format!("缩放尺寸无效:{out_w}×{out_h}"));
+        return Err(i18n::tf!("Invalid resize size: {out_w}×{out_h}", "缩放尺寸无效:{out_w}×{out_h}"));
     }
     if u64::from(out_w) * u64::from(out_h) > MAX_OUT_PIXELS {
-        return Err(format!(
-            "缩放尺寸过大:{out_w}×{out_h} 超过 {} 万像素上限",
+        return Err(i18n::tf!(
+            "Resize too large: {out_w}×{out_h} exceeds the {}-megapixel limit", "缩放尺寸过大:{out_w}×{out_h} 超过 {} 万像素上限",
             MAX_OUT_PIXELS / 10_000
         ));
     }
@@ -196,7 +200,7 @@ pub fn encode(img: &image::RgbaImage, out: ImgFormat, quality: u8) -> Result<Vec
             let enc = image::codecs::png::PngEncoder::new(&mut buf);
             use image::ImageEncoder as _;
             enc.write_image(img.as_raw(), w, h, image::ExtendedColorType::Rgba8)
-                .map_err(|e| format!("PNG 编码失败:{e}"))?;
+                .map_err(|e| i18n::tf!("PNG encoding failed: {e}", "PNG 编码失败:{e}"))?;
         }
         ImgFormat::Jpeg => {
             // JPEG 无 alpha:透明像素合成到白底
@@ -204,23 +208,23 @@ pub fn encode(img: &image::RgbaImage, out: ImgFormat, quality: u8) -> Result<Vec
             let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
             use image::ImageEncoder as _;
             enc.write_image(rgb.as_raw(), w, h, image::ExtendedColorType::Rgb8)
-                .map_err(|e| format!("JPEG 编码失败:{e}"))?;
+                .map_err(|e| i18n::tf!("JPEG encoding failed: {e}", "JPEG 编码失败:{e}"))?;
         }
         ImgFormat::Bmp => {
             let mut enc = image::codecs::bmp::BmpEncoder::new(&mut buf);
             enc.encode(img.as_raw(), w, h, image::ExtendedColorType::Rgba8)
-                .map_err(|e| format!("BMP 编码失败:{e}"))?;
+                .map_err(|e| i18n::tf!("BMP encoding failed: {e}", "BMP 编码失败:{e}"))?;
         }
         ImgFormat::Gif => {
             let mut enc = image::codecs::gif::GifEncoder::new(&mut buf);
             enc.encode_frame(image::Frame::new(img.clone()))
-                .map_err(|e| format!("GIF 编码失败:{e}"))?;
+                .map_err(|e| i18n::tf!("GIF encoding failed: {e}", "GIF 编码失败:{e}"))?;
         }
         ImgFormat::Webp => {
             let enc = image::codecs::webp::WebPEncoder::new_lossless(&mut buf);
             use image::ImageEncoder as _;
             enc.write_image(img.as_raw(), w, h, image::ExtendedColorType::Rgba8)
-                .map_err(|e| format!("WebP 编码失败:{e}"))?;
+                .map_err(|e| i18n::tf!("WebP encoding failed: {e}", "WebP 编码失败:{e}"))?;
         }
     }
     Ok(buf)

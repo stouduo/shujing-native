@@ -10494,8 +10494,8 @@ fn toolbox_faker_field_parsing() {
     let err = crate::toolbox::toolbox_faker_field_for_test("日期", 7, "2024", false).unwrap_err();
     assert!(err.contains("日期") && err.contains("起..止"), "{err}");
     // ALL_KINDS 下标与 Kind 对应没错位(用首尾抽样锁)
-    assert_eq!(shujing_core::faker::ALL_KINDS[0].0, Kind::Name);
-    assert_eq!(shujing_core::faker::ALL_KINDS[11].0, Kind::Fixed);
+    assert_eq!(shujing_core::faker::all_kinds()[0].0, Kind::Name);
+    assert_eq!(shujing_core::faker::all_kinds()[11].0, Kind::Fixed);
 }
 
 
@@ -11944,10 +11944,10 @@ fn toolbox_english_pages_have_no_cjk() {
     // sm4_tool::parse_hex16 拼出的错误句。界面层能做的都做了(枚举显示名
     // 按值映射 t!);core 拼的句子留给 core 层 i18n。
     // 断言是精确相等:core 修好后这里要同步删;多出任何一条新中文都会失败
-    assert_eq!(
-        sorted_dedup(all),
-        sorted_dedup(vec!["value 密钥必须是 16 字节(32 个十六进制字符),实际 0 字节".to_string()]),
-        "默认状态的中文残留集合变了(新增=漏翻;减少=core 已修,更新白名单)"
+    // core 工具层 i18n(批次118)落地后白名单归空:任何中文残留都该报错
+    assert!(
+        all.is_empty(),
+        "英文模式默认状态仍有中文残留: {all:#?}"
     );
 }
 
@@ -12074,20 +12074,11 @@ fn toolbox_english_filled_and_error_states() {
     // 加上默认状态那条,就是
     // "core 工具层文案 i18n"那一批的完整验收清单——core 用上 t! 后这里归空。
     // 断言是精确相等:多出任何一条新中文都会失败,core 修好后提醒删白名单
-    assert_eq!(
-        sorted_dedup(all),
-        sorted_dedup(vec![
-            "err_cron: value 分(第 1 段): 99 超出范围 0-59".to_string(),
-            "err_cron_field: value 日(第 3 段): 32 超出范围 1-31".to_string(),
-            "err_jwt: value Base64URL 解码失败: Invalid last symbol 116, offset 2.".to_string(),
-            "err_rsa_bad_priv: value 私钥不是 PEM,也不是合法的 Base64 DER".to_string(),
-            "err_sm4_iv: value Hex 含非法字符 \"zz\"".to_string(),
-            "err_sm4_key: value Hex 长度必须为偶数(每字节两位)".to_string(),
-            "err_ws: value 主机名为空".to_string(),
-            "err_ws_port: value 端口应为 0..65535 的整数,实际 \"99999\"".to_string(),
-            "fill_cron: value 每周一-周五 09:00".to_string(),
-        ]),
-        "带输入状态的中文残留集合变了(新增=漏翻;减少=core 已修,更新白名单)"
+    // core 工具层 i18n(批次118)落地后白名单归空;fill_faker 的数据内容
+    // (中文姓名等)已在上面 retain 排除,出现的任何中文都是漏翻
+    assert!(
+        all.is_empty(),
+        "英文模式带输入状态仍有中文残留: {all:#?}"
     );
 }
 

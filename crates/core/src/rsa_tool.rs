@@ -195,17 +195,17 @@ fn pem_parts(text: &str) -> Option<(String, &str)> {
 fn key_der(text: &str, what: &str) -> Result<(String, Vec<u8>), String> {
     let t = text.trim();
     if t.is_empty() {
-        return Err(format!("{what}为空"));
+        return Err(i18n::tf!("{what} is empty", "{what}为空"));
     }
     match pem_parts(t) {
         Some((label, body)) => {
             let der = decode_text(TextFmt::Base64, body)
-                .map_err(|_| format!("{what}的 PEM 内容不是合法 Base64"))?;
+                .map_err(|_| i18n::tf!("The PEM body of {what} is not valid Base64", "{what}的 PEM 内容不是合法 Base64"))?;
             Ok((label, der))
         }
         None => {
             let der = decode_text(TextFmt::Base64, t)
-                .map_err(|_| format!("{what}不是 PEM,也不是合法的 Base64 DER"))?;
+                .map_err(|_| i18n::tf!("{what} is not PEM, nor valid Base64 DER", "{what}不是 PEM,也不是合法的 Base64 DER"))?;
             Ok((String::new(), der))
         }
     }
@@ -214,9 +214,9 @@ fn key_der(text: &str, what: &str) -> Result<(String, Vec<u8>), String> {
 /// 标签点明"贴错了东西"时的提示(两条命令都在 OpenSSL 4.1 上验证过)
 fn label_hint(label: &str) -> Option<&'static str> {
     if label.contains("ENCRYPTED") {
-        Some("这是带口令保护的私钥,请先解除口令再贴入(openssl pkcs8 -in 私钥 -topk8 -nocrypt)")
+        Some(i18n::t!("This private key is passphrase-protected; remove the passphrase first (openssl pkcs8 -in key -topk8 -nocrypt)", "这是带口令保护的私钥,请先解除口令再贴入(openssl pkcs8 -in 私钥 -topk8 -nocrypt)"))
     } else if label.contains("CERTIFICATE") {
-        Some("这是证书:用 openssl x509 -in 证书 -pubkey -noout 提取公钥")
+        Some(i18n::t!("This is a certificate: extract the public key with openssl x509 -in cert -pubkey -noout", "这是证书:用 openssl x509 -in 证书 -pubkey -noout 提取公钥"))
     } else {
         None
     }
@@ -225,9 +225,9 @@ fn label_hint(label: &str) -> Option<&'static str> {
 /// 解析 RSA 私钥:PKCS#8(BEGIN PRIVATE KEY)或 PKCS#1(BEGIN RSA PRIVATE KEY),
 /// PEM 或裸 Base64 DER 都收
 pub fn parse_private(text: &str) -> Result<PrivateKey, String> {
-    let (label, der) = key_der(text, "私钥")?;
+    let (label, der) = key_der(text, i18n::t!("private key", "私钥"))?;
     if label.contains("PUBLIC") {
-        return Err(format!("这是公钥({label}),不是私钥:请填到公钥框"));
+        return Err(i18n::tf!("This is a public key ({label}), not a private key: put it in the public-key box", "这是公钥({label}),不是私钥:请填到公钥框"));
     }
     if let Some(h) = label_hint(&label) {
         return Err(h.to_string());
@@ -235,16 +235,16 @@ pub fn parse_private(text: &str) -> Result<PrivateKey, String> {
     PrivateKey::from_pkcs8_der(&der)
         .or_else(|_| PrivateKey::from_pkcs1_der(&der))
         .map_err(|_| {
-            "无法解析私钥:只支持 RSA——PKCS#8(BEGIN PRIVATE KEY)或 PKCS#1(BEGIN RSA PRIVATE KEY),也可以是它们的 Base64 DER;EC/Ed25519 等非 RSA 密钥不支持".to_string()
+            i18n::t!("Cannot parse the private key: only RSA is supported — PKCS#8 (BEGIN PRIVATE KEY) or PKCS#1 (BEGIN RSA PRIVATE KEY), also as Base64 DER; non-RSA keys such as EC/Ed25519 are not supported", "无法解析私钥:只支持 RSA——PKCS#8(BEGIN PRIVATE KEY)或 PKCS#1(BEGIN RSA PRIVATE KEY),也可以是它们的 Base64 DER;EC/Ed25519 等非 RSA 密钥不支持").to_string()
         })
 }
 
 /// 解析 RSA 公钥:SPKI(BEGIN PUBLIC KEY)或 PKCS#1(BEGIN RSA PUBLIC KEY),
 /// PEM 或裸 Base64 DER 都收。贴进来的是私钥时明确拒绝(免得把私钥当公钥复制出去)
 pub fn parse_public(text: &str) -> Result<PublicKey, String> {
-    let (label, der) = key_der(text, "公钥")?;
+    let (label, der) = key_der(text, i18n::t!("public key", "公钥"))?;
     if label.contains("PRIVATE") {
-        return Err("这是私钥:请填到私钥框,或点「从私钥导出公钥」".to_string());
+        return Err(i18n::t!("This is a private key: put it in the private-key box, or click \"Derive public key from private key\"", "这是私钥:请填到私钥框,或点「从私钥导出公钥」").to_string());
     }
     if let Some(h) = label_hint(&label) {
         return Err(h.to_string());
@@ -252,7 +252,7 @@ pub fn parse_public(text: &str) -> Result<PublicKey, String> {
     PublicKey::from_public_key_der(&der)
         .or_else(|_| PublicKey::from_pkcs1_der(&der))
         .map_err(|_| {
-            "无法解析公钥:只支持 RSA——SPKI(BEGIN PUBLIC KEY)或 PKCS#1(BEGIN RSA PUBLIC KEY),也可以是它们的 Base64 DER;EC/Ed25519 等非 RSA 公钥不支持".to_string()
+            i18n::t!("Cannot parse the public key: only RSA is supported — SPKI (BEGIN PUBLIC KEY) or PKCS#1 (BEGIN RSA PUBLIC KEY), also as Base64 DER; non-RSA public keys such as EC/Ed25519 are not supported", "无法解析公钥:只支持 RSA——SPKI(BEGIN PUBLIC KEY)或 PKCS#1(BEGIN RSA PUBLIC KEY),也可以是它们的 Base64 DER;EC/Ed25519 等非 RSA 公钥不支持").to_string()
         })
 }
 
@@ -303,22 +303,22 @@ pub fn info_public(key: &PublicKey) -> KeyInfo {
 pub fn public_pem_from_private(key: &PrivateKey) -> Result<String, String> {
     key.to_public_key()
         .to_public_key_pem(LineEnding::LF)
-        .map_err(|e| format!("导出公钥失败:{e}"))
+        .map_err(|e| i18n::tf!("Failed to derive the public key: {e}", "导出公钥失败:{e}"))
 }
 
 /// 生成密钥对:PKCS#8 私钥 + SPKI 公钥,指数 65537。4096 位可能要几秒,
 /// 调用方放后台跑
 pub fn generate(bits: usize) -> Result<Generated, String> {
     if !GEN_BITS.contains(&bits) {
-        return Err(format!(
-            "密钥位数应为 {} 之一,实际 {bits}",
+        return Err(i18n::tf!(
+            "Key size must be one of {}, got {bits}", "密钥位数应为 {} 之一,实际 {bits}",
             GEN_BITS.iter().map(|b| b.to_string()).collect::<Vec<_>>().join("/")
         ));
     }
-    let key = PrivateKey::new(&mut SysRng, bits).map_err(|e| format!("生成密钥失败:{e}"))?;
+    let key = PrivateKey::new(&mut SysRng, bits).map_err(|e| i18n::tf!("Key generation failed: {e}", "生成密钥失败:{e}"))?;
     let private_pem = key
         .to_pkcs8_pem(LineEnding::LF)
-        .map_err(|e| format!("序列化私钥失败:{e}"))?
+        .map_err(|e| i18n::tf!("Failed to serialize the private key: {e}", "序列化私钥失败:{e}"))?
         .to_string();
     let public_pem = public_pem_from_private(&key)?;
     Ok(Generated {
@@ -355,12 +355,12 @@ fn check_plaintext_len(
     let name = key_name(key);
     match max_plaintext(key, scheme, hash) {
         Some(max) if len <= max => Ok(()),
-        Some(max) => Err(format!(
-            "明文过长:{name} + {} 最多 {max} 字节,实际 {len} 字节",
+        Some(max) => Err(i18n::tf!(
+            "Plaintext too long: {name} + {} allows at most {max} bytes, got {len} bytes", "明文过长:{name} + {} 最多 {max} 字节,实际 {len} 字节",
             scheme_name(scheme, hash)
         )),
-        None => Err(format!(
-            "密钥太小:{name}(模长 {} 字节)放不下 {},至少需要 {} 字节",
+        None => Err(i18n::tf!(
+            "Key too small: {name} (modulus {} bytes) cannot fit {}, needs at least {} bytes", "密钥太小:{name}(模长 {} 字节)放不下 {},至少需要 {} 字节",
             key.size(),
             scheme_name(scheme, hash),
             2 * hash.output_size() + 2
@@ -380,7 +380,7 @@ pub fn encrypt(
     match scheme {
         EncScheme::Pkcs1 => key
             .pkcs1v15_encrypt(plaintext)
-            .map_err(|e| format!("加密失败:{e}")),
+            .map_err(|e| i18n::tf!("Encryption failed: {e}", "加密失败:{e}")),
         EncScheme::Oaep => oaep!(hash, mgf, |D, M| {
             key.encrypt(
                 &mut SysRng,
@@ -388,7 +388,7 @@ pub fn encrypt(
                 plaintext,
             )
         })
-        .map_err(|e| format!("加密失败:{e}")),
+        .map_err(|e| i18n::tf!("Encryption failed: {e}", "加密失败:{e}")),
     }
 }
 
@@ -404,8 +404,8 @@ pub fn decrypt(
 ) -> Result<Vec<u8>, String> {
     let k = key.size();
     if ciphertext.len() != k {
-        return Err(format!(
-            "密文长度应为 {k} 字节({}),实际 {} 字节:检查编码(Base64/Hex)与密钥是否选对",
+        return Err(i18n::tf!(
+            "Ciphertext length must be {k} bytes ({}), got {} bytes: check the encoding (Base64/Hex) and that the right key was used", "密文长度应为 {k} 字节({}),实际 {} 字节:检查编码(Base64/Hex)与密钥是否选对",
             key_name(key),
             ciphertext.len()
         ));
@@ -416,7 +416,7 @@ pub fn decrypt(
             key.decrypt(rsa::Oaep::<D, M>::new_with_mgf_hash(), ciphertext)
         }),
     }
-    .map_err(|_| "解密失败:密文与密钥/填充参数不匹配(核对密钥、方案、摘要与 MGF1)".to_string())
+    .map_err(|_| i18n::t!("Decryption failed: the ciphertext does not match the key/padding parameters (check the key, scheme, digest and MGF1)", "解密失败:密文与密钥/填充参数不匹配(核对密钥、方案、摘要与 MGF1)").to_string())
 }
 
 // ---------------------------------------------------------------- 签名验签
@@ -424,8 +424,8 @@ pub fn decrypt(
 /// 私钥签名(先对消息做摘要)。PSS 的盐长取摘要长度(OpenSSL/Java 的默认)
 pub fn sign(key: &PrivateKey, scheme: SigScheme, hash: Hash, msg: &[u8]) -> Result<Vec<u8>, String> {
     if scheme == SigScheme::Pss && key.size() < 2 * hash.output_size() + 2 {
-        return Err(format!(
-            "密钥太小:{}(模长 {} 字节)放不下 PSS + {},至少需要 {} 字节",
+        return Err(i18n::tf!(
+            "Key too small: {} (modulus {} bytes) cannot fit PSS + {}, needs at least {} bytes", "密钥太小:{}(模长 {} 字节)放不下 PSS + {},至少需要 {} 字节",
             key_name(key),
             key.size(),
             hash.name(),
@@ -436,7 +436,7 @@ pub fn sign(key: &PrivateKey, scheme: SigScheme, hash: Hash, msg: &[u8]) -> Resu
         SigScheme::Pkcs1 => with_hash!(hash, |D| key.pkcs1v15_sign::<D>(msg)),
         SigScheme::Pss => with_hash!(hash, |D| key.pss_sign::<D>(msg)),
     };
-    r.map_err(|e| format!("签名失败:{e}"))
+    r.map_err(|e| i18n::tf!("Signing failed: {e}", "签名失败:{e}"))
 }
 
 /// 公钥验签。签名长度必须等于模长字节数。
@@ -452,8 +452,8 @@ pub fn verify(
 ) -> Result<bool, String> {
     let k = key.size();
     if sig.len() != k {
-        return Err(format!(
-            "签名长度应为 {k} 字节({}),实际 {} 字节:检查编码(Base64/Hex)是否选对",
+        return Err(i18n::tf!(
+            "Signature length must be {k} bytes ({}), got {} bytes: check that the encoding (Base64/Hex) was chosen correctly", "签名长度应为 {k} 字节({}),实际 {} 字节:检查编码(Base64/Hex)是否选对",
             key_name(key),
             sig.len()
         ));
@@ -462,7 +462,7 @@ pub fn verify(
         SigScheme::Pkcs1 => match with_hash!(hash, |D| key.pkcs1v15_verify::<D>(msg, sig)) {
             Ok(()) => Ok(true),
             Err(rsa::Error::Verification) => Ok(false),
-            Err(e) => Err(format!("无法验证:{e}")),
+            Err(e) => Err(i18n::tf!("Verification failed: {e}", "无法验证:{e}")),
         },
         SigScheme::Pss => Ok(with_hash!(hash, |D| {
             let vk = rsa::pss::VerifyingKey::<D>::new_with_auto_salt_len(key.clone());

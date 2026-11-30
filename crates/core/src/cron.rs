@@ -39,7 +39,7 @@ const MACROS: [(&str, &str); 7] = [
 pub fn parse(expr: &str) -> Result<Cron, String> {
     let trimmed = expr.trim();
     if trimmed.is_empty() {
-        return Err("表达式为空".into());
+        return Err(i18n::t!("Expression is empty", "表达式为空").into());
     }
     let expanded = MACROS
         .iter()
@@ -48,7 +48,8 @@ pub fn parse(expr: &str) -> Result<Cron, String> {
         .unwrap_or_else(|| trimmed.to_string());
     let parts: Vec<String> = expanded.split_whitespace().map(str::to_string).collect();
     if parts.len() != 5 {
-        return Err(format!(
+        return Err(i18n::tf!(
+            "Expected 5 fields (min hour dom month dow), got {}; macros (@daily etc.) and 6-field Quartz seconds are not supported",
             "应为 5 段(分 时 日 月 周),实际 {} 段;宏(@daily 等)或 6 段 Quartz 秒级暂不支持",
             parts.len()
         ));
@@ -64,13 +65,15 @@ pub fn parse(expr: &str) -> Result<Cron, String> {
         dow_all: false,
     };
     c.dom_all = parse_field(&parts[2], 1, 31, None, 0, &mut c.dom[1..])
-        .map_err(|e| format!("日(第 3 段): {e}"))?;
+        .map_err(|e| i18n::tf!("dom (field 3): {e}", "日(第 3 段): {e}"))?;
     c.dow_all = parse_field(&parts[4], 0, 7, Some(&DOW_NAMES), 0, &mut c.dow)
-        .map_err(|e| format!("周(第 5 段): {e}"))?;
-    parse_field(&parts[0], 0, 59, None, 0, &mut c.minute).map_err(|e| format!("分(第 1 段): {e}"))?;
-    parse_field(&parts[1], 0, 23, None, 0, &mut c.hour).map_err(|e| format!("时(第 2 段): {e}"))?;
+        .map_err(|e| i18n::tf!("dow (field 5): {e}", "周(第 5 段): {e}"))?;
+    parse_field(&parts[0], 0, 59, None, 0, &mut c.minute)
+        .map_err(|e| i18n::tf!("min (field 1): {e}", "分(第 1 段): {e}"))?;
+    parse_field(&parts[1], 0, 23, None, 0, &mut c.hour)
+        .map_err(|e| i18n::tf!("hour (field 2): {e}", "时(第 2 段): {e}"))?;
     parse_field(&parts[3], 1, 12, Some(&MONTH_NAMES), 1, &mut c.month[1..])
-        .map_err(|e| format!("月(第 4 段): {e}"))?;
+        .map_err(|e| i18n::tf!("month (field 4): {e}", "月(第 4 段): {e}"))?;
     Ok(c)
 }
 
@@ -85,20 +88,20 @@ fn parse_field(
     out: &mut [bool],
 ) -> Result<bool, String> {
     if spec.is_empty() {
-        return Err("字段为空".into());
+        return Err(i18n::t!("Field is empty", "字段为空").into());
     }
     let mut hit = 0u32;
     for part in spec.split(',') {
         if part.is_empty() {
-            return Err("出现连续逗号".into());
+            return Err(i18n::t!("Consecutive commas", "出现连续逗号").into());
         }
         let (range_part, step) = match part.split_once('/') {
             Some((r, s)) => {
                 let n: u32 = s
                     .parse()
-                    .map_err(|_| format!("步进 {s:?} 不是正整数"))?;
+                    .map_err(|_| i18n::tf!("Step {s:?} is not a positive integer", "步进 {s:?} 不是正整数"))?;
                 if n == 0 {
-                    return Err("步进不能为 0".into());
+                    return Err(i18n::t!("Step cannot be 0", "步进不能为 0").into());
                 }
                 (r, n)
             }
@@ -111,7 +114,10 @@ fn parse_field(
             let a = word_or_num(a, names, name_base, lo, hi)?;
             let b = word_or_num(b, names, name_base, lo, hi)?;
             if a > b {
-                return Err(format!("区间 {a}-{b} 起点大于终点(不支持回绕)"));
+                return Err(i18n::tf!(
+                    "Range {a}-{b}: start exceeds end (wrap-around not supported)",
+                    "区间 {a}-{b} 起点大于终点(不支持回绕)"
+                ));
             }
             (a, b)
         } else {
@@ -150,9 +156,9 @@ fn word_or_num(
     }
     let v: u32 = w
         .parse()
-        .map_err(|_| format!("{w:?} 不是合法的数字或名称"))?;
+        .map_err(|_| i18n::tf!("{w:?} is not a valid number or name", "{w:?} 不是合法的数字或名称"))?;
     if !(lo..=hi).contains(&v) {
-        return Err(format!("{v} 超出范围 {lo}-{hi}"));
+        return Err(i18n::tf!("{v} out of range {lo}-{hi}", "{v} 超出范围 {lo}-{hi}"));
     }
     Ok(v)
 }
@@ -236,12 +242,15 @@ impl Cron {
         }
     }
 
-    /// 人话描述(中文):"{日期} {时间}",如"每天 02:30"、"每 5 分钟"
+    /// 人话描述:"{日期} {时间}",如"每天 02:30"、"每 5 分钟"。
+    /// 英文的频率型描述统一以 "every " 开头,供下面判断日期前缀是否冗余
     pub fn describe(&self) -> String {
         let time = self.describe_time();
         let date = self.describe_date();
         // "每天" + 频率型描述("每 N 分钟"/"每小时")时,日期前缀是冗余
-        if date.is_empty() || (date == "每天" && time.starts_with("每")) {
+        if date.is_empty()
+            || (date == i18n::t!("every day", "每天") && time.starts_with(i18n::t!("every ", "每")))
+        {
             time
         } else {
             format!("{date} {time}")
@@ -254,31 +263,31 @@ impl Cron {
         let hour_step = step_of(&hours, 24);
         let min_step = step_of(&mins, 60);
         if mins.len() == 60 && hours.len() == 24 {
-            return "每分钟".into();
+            return i18n::t!("every minute", "每分钟").into();
         }
         let hour_text = if hours.len() == 24 {
             String::new()
         } else if let Some(d) = hour_step {
-            format!("每 {d} 小时")
+            i18n::tf!("every {d} h", "每 {d} 小时")
         } else {
-            format!("{} 点", values_text(&hours, None))
+            i18n::tf!("hours {}", "{} 点", values_text(&hours, None))
         };
         if mins.len() == 60 {
             if hour_text.is_empty() {
-                "每小时".into()
+                i18n::t!("every hour", "每小时").into()
             } else {
-                format!("{hour_text}的每小时")
+                i18n::tf!("every hour of {hour_text}", "{hour_text}的每小时")
             }
         } else if hour_text.is_empty() && mins.len() == 1 && mins[0] == 0 {
             // "0 * * * *":整点触发,习惯就叫每小时
-            "每小时".into()
+            i18n::t!("every hour", "每小时").into()
         } else if hour_text.is_empty() && min_step.is_none() {
-            format!("每小时第 {} 分", values_text(&mins, None))
+            i18n::tf!("every hour at minute {}", "每小时第 {} 分", values_text(&mins, None))
         } else if let Some(d) = min_step {
             if hour_text.is_empty() {
-                format!("每 {d} 分钟")
+                i18n::tf!("every {d} min", "每 {d} 分钟")
             } else {
-                format!("{hour_text}的每 {d} 分钟")
+                i18n::tf!("every {d} min of {hour_text}", "{hour_text}的每 {d} 分钟")
             }
         } else {
             // 时:分 点列(同一小时内的多个分合并为 hh:mm1、mm2)
@@ -297,7 +306,7 @@ impl Cron {
             if parts.len() == 1 {
                 parts.remove(0)
             } else {
-                parts.join("、")
+                parts.join(i18n::t!(", ", "、"))
             }
         }
     }
@@ -314,46 +323,63 @@ impl Cron {
                 .iter()
                 .map(|(a, b)| {
                     if a == b {
-                        format!("每周{}", DOW_CN[*a as usize])
+                        i18n::tf!("every {}", "每周{}", dow_name(*a))
                     } else {
-                        format!("每周{}-周{}", DOW_CN[*a as usize], DOW_CN[*b as usize])
+                        i18n::tf!("every {}-{}", "每周{}-周{}", dow_name(*a), dow_name(*b))
                     }
                 })
                 .collect::<Vec<_>>()
-                .join("、")
+                .join(i18n::t!(", ", "、"))
         };
         let dom_text = || -> String {
-            format!("每月{}日", values_text(&doms, None))
+            i18n::tf!("on day {}", "每月{}日", values_text(&doms, None))
         };
         let mon_text = |s: &str| -> String {
-            format!("{}月{}", values_text(&months, None), s)
+            i18n::tf!("in month(s) {}: {}", "{}月{}", values_text(&months, None), s)
         };
         if mon_all && dom_all && dow_all {
-            return "每天".into();
+            return i18n::t!("every day", "每天").into();
         }
         if mon_all {
             if dom_all && dow_all {
-                "每天".into()
+                i18n::t!("every day", "每天").into()
             } else if dom_all {
                 dow_text()
             } else if dow_all {
                 dom_text()
             } else {
-                format!("{} 或 {}", dom_text(), dow_text())
+                i18n::tf!("{} or {}", "{} 或 {}", dom_text(), dow_text())
             }
         } else if dom_all && dow_all {
-            mon_text("每天")
+            mon_text(&i18n::t!("every day", "每天").to_string())
         } else if dom_all {
-            mon_text(&format!("每周{}", DOW_CN[dows[0] as usize])) // 月份受限+dow:逐月逐周太啰嗦,取首个;完整集合由 next 列表兜底
+            // 月份受限+dow:逐月逐周太啰嗦,取首个;完整集合由 next 列表兜底
+            mon_text(&i18n::tf!("every {}", "每周{}", dow_name(dows[0])))
         } else if dow_all {
-            mon_text(&format!("{}日", values_text(&doms, None)))
+            mon_text(&i18n::tf!("on day {}", "{}日", values_text(&doms, None)))
         } else {
-            mon_text(&format!("{}日 或 每周{}", values_text(&doms, None), DOW_CN[dows[0] as usize]))
+            mon_text(&i18n::tf!(
+                "on day {} or every {}",
+                "{}日 或 每周{}",
+                values_text(&doms, None),
+                dow_name(dows[0])
+            ))
         }
     }
 }
 
-const DOW_CN: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
+/// 周几的名字(0=周日;描述文本用,随界面语言)
+fn dow_name(v: u32) -> &'static str {
+    match v {
+        0 => i18n::t!("Sun", "日"),
+        1 => i18n::t!("Mon", "一"),
+        2 => i18n::t!("Tue", "二"),
+        3 => i18n::t!("Wed", "三"),
+        4 => i18n::t!("Thu", "四"),
+        5 => i18n::t!("Fri", "五"),
+        _ => i18n::t!("Sat", "六"),
+    }
+}
 
 /// 排序值压成连续区间段 [(a,b)]
 fn ranges_of(v: &[u32]) -> Vec<(u32, u32)> {
@@ -392,9 +418,10 @@ fn step_of(v: &[u32], max_n: usize) -> Option<u32> {
 /// 排序后的值压成 "1-5、15" 形式
 fn values_text(v: &[u32], names: Option<&[&str]>) -> String {
     let txt = compress_text(&v.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+    let sep = i18n::t!(", ", "、");
     match names {
         Some(names) => txt
-            .split("、")
+            .split(sep)
             .map(|seg| {
                 seg.split('-')
                     .map(|x| match x.parse::<usize>() {
@@ -405,7 +432,7 @@ fn values_text(v: &[u32], names: Option<&[&str]>) -> String {
                     .join("-")
             })
             .collect::<Vec<_>>()
-            .join("、"),
+            .join(i18n::t!(", ", "、")),
         None => txt,
     }
 }
@@ -433,7 +460,7 @@ fn compress_text(items: &[String]) -> String {
             i += 1;
         }
         if i < nums.len() {
-            out.push_str("、");
+            out.push_str(i18n::t!(", ", "、"));
         }
     }
     out
@@ -465,6 +492,34 @@ mod tests {
                 .collect();
             let want: Vec<String> = want.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect();
             assert_eq!(got, want, "{expr}");
+        }
+    }
+
+    /// describe 随界面语言:英文的频率型描述统一以 "every " 开头(与
+    /// describe() 的日期前缀冗余判断耦合,这里锁住形态)
+    #[test]
+    fn describe_bilingual() {
+        let cases = [
+            ("0 9 * * 1-5", "每周一-周五 09:00", "every Mon-Fri 09:00"),
+            ("*/5 * * * *", "每 5 分钟", "every 5 min"),
+            ("0 * * * *", "每小时", "every hour"),
+            ("10-40/10 8-18/3 * * *", "每 3 小时的每 10 分钟", "every 10 min of every 3 h"),
+            (
+                "0 */3 * * *",
+                "每天 00:00、03:00、06:00、09:00、12:00、15:00、18:00、21:00",
+                "every day 00:00, 03:00, 06:00, 09:00, 12:00, 15:00, 18:00, 21:00",
+            ),
+            ("* * * * *", "每分钟", "every minute"),
+            ("30 2 * * *", "每天 02:30", "every day 02:30"),
+            ("0 9 * * 1-5", "每周一-周五 09:00", "every Mon-Fri 09:00"),
+            ("0 0 1 * *", "每月1日 00:00", "on day 1 00:00"),
+        ];
+        for (expr, zh, en) in cases {
+            let c = parse(expr).unwrap();
+            assert_eq!(c.describe(), zh, "{expr} 中文");
+            let _s = i18n::english_scope(true);
+            assert_eq!(c.describe(), en, "{expr} 英文");
+            drop(_s);
         }
     }
 

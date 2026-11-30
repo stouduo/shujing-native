@@ -39,7 +39,7 @@ fn b64url_decode(s: &str) -> Result<Vec<u8>, String> {
     }
     base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(trimmed.as_bytes())
-        .map_err(|e| format!("Base64URL 解码失败: {e}"))
+        .map_err(|e| i18n::tf!("Base64URL decode failed: {e}", "Base64URL 解码失败: {e}"))
 }
 
 /// 拆开一个 JWT(容忍粘贴带入的空白与尾部填充)。不验签
@@ -47,25 +47,25 @@ pub fn decode(token: &str) -> Result<DecodedJwt, String> {
     let compact: String = token.chars().filter(|c| !c.is_whitespace()).collect();
     let parts: Vec<&str> = compact.split('.').collect();
     if !(2..=3).contains(&parts.len()) {
-        return Err(format!(
-            "不是 JWT:应以 . 分成 2~3 段,实际 {} 段",
+        return Err(i18n::tf!(
+            "Not a JWT: expected 2-3 dot-separated parts, got {}", "不是 JWT:应以 . 分成 2~3 段,实际 {} 段",
             parts.len()
         ));
     }
     let (h_b64, p_b64) = (parts[0], parts[1]);
     let sig_b64 = parts.get(2).copied().unwrap_or("");
     if h_b64.is_empty() || p_b64.is_empty() {
-        return Err("不是 JWT:header 段或 payload 段为空".into());
+        return Err(i18n::t!("Not a JWT: the header or payload part is empty", "不是 JWT:header 段或 payload 段为空").into());
     }
     let header: Value = serde_json::from_slice(&b64url_decode(h_b64)?)
-        .map_err(|e| format!("header 不是合法 JSON: {e}"))?;
+        .map_err(|e| i18n::tf!("The header is not valid JSON: {e}", "header 不是合法 JSON: {e}"))?;
     if !header.is_object() {
-        return Err("header 不是 JSON 对象".into());
+        return Err(i18n::t!("The header is not a JSON object", "header 不是 JSON 对象").into());
     }
     let alg = header
         .get("alg")
         .and_then(Value::as_str)
-        .ok_or("header 缺少 alg 字段(或不是字符串)")?
+        .ok_or(i18n::t!("The header has no alg field (or it is not a string)", "header 缺少 alg 字段(或不是字符串)"))?
         .to_string();
     let payload_bytes = b64url_decode(p_b64)?;
     // payload 不要求是 JSON(JWS 允许任意字节):解不出就按文本展示
@@ -74,8 +74,8 @@ pub fn decode(token: &str) -> Result<DecodedJwt, String> {
         Err(_) => (
             match String::from_utf8(payload_bytes) {
                 Ok(s) => Value::String(s),
-                Err(e) => Value::String(format!(
-                    "(非 UTF-8 的二进制载荷,{} 字节)",
+                Err(e) => Value::String(i18n::tf!(
+                    "(non-UTF-8 binary payload, {} bytes)", "(非 UTF-8 的二进制载荷,{} 字节)",
                     e.into_bytes().len()
                 )),
             },
@@ -119,7 +119,7 @@ pub fn time_claims(payload: &Value) -> Vec<TimeClaim> {
                 .timestamp_opt(ts, 0)
                 .single()
                 .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
-                .unwrap_or_else(|| "超出可表示范围".into());
+                .unwrap_or_else(|| i18n::t!("Out of representable range", "超出可表示范围").into());
             Some(TimeClaim { name, ts, local })
         })
         .collect()
@@ -170,7 +170,10 @@ pub enum VerifyResult {
     Unsupported(String),
 }
 
-const EMPTY_KEY: &str = "请填写验签密钥:HS 系列填共享密钥,其余填 PEM 公钥";
+/// 空密钥的错误文案(随界面语言;const 调不了运行期函数,所以是 fn)
+fn empty_key() -> &'static str {
+    i18n::t!("Fill in a verification key: a shared secret for HS*, a PEM public key for the rest", "请填写验签密钥:HS 系列填共享密钥,其余填 PEM 公钥")
+}
 
 /// 用密钥(HS 系列)或 PEM 公钥(其余)核对签名。按 header 声明的 alg 分派。
 ///
@@ -182,15 +185,15 @@ pub fn verify(jwt: &DecodedJwt, key: &str) -> Result<VerifyResult, String> {
     if alg == "none" {
         return Ok(VerifyResult::Unsupported(
             if jwt.signature.is_empty() {
-                "alg=none:令牌没有签名,任何人都能伪造其内容".into()
+                i18n::t!("alg=none: the token is unsigned, anyone can forge its contents", "alg=none:令牌没有签名,任何人都能伪造其内容").into()
             } else {
-                "alg=none 却带着签名段,形态可疑".into()
+                i18n::t!("alg=none yet a signature part is present — suspicious shape", "alg=none 却带着签名段,形态可疑").into()
             },
         ));
     }
     let key = key.trim();
     if key.is_empty() {
-        return Err(EMPTY_KEY.into());
+        return Err(empty_key().into());
     }
     let msg = jwt.signing_input.as_bytes();
     match alg {
@@ -207,7 +210,7 @@ pub fn verify(jwt: &DecodedJwt, key: &str) -> Result<VerifyResult, String> {
             let key_bytes: &[u8] = if label.contains("RSA PUBLIC KEY") {
                 // PKCS#1 RSAPublicKey:已经是 ring 要的格式
                 if !alg.starts_with("RS") && !alg.starts_with("PS") {
-                    return Err(format!("公钥是 RSA 公钥,与算法 {alg} 不匹配"));
+                    return Err(i18n::tf!("The key is an RSA public key, which does not match algorithm {alg}", "公钥是 RSA 公钥,与算法 {alg} 不匹配"));
                 }
                 &der
             } else {
@@ -234,8 +237,8 @@ pub fn verify(jwt: &DecodedJwt, key: &str) -> Result<VerifyResult, String> {
                 VerifyResult::Invalid
             })
         }
-        _ => Ok(VerifyResult::Unsupported(format!(
-            "{alg} 暂不支持验签,仅解码"
+        _ => Ok(VerifyResult::Unsupported(i18n::tf!(
+            "{alg} does not support verification; decode only", "{alg} 暂不支持验签,仅解码"
         ))),
     }
 }
@@ -288,24 +291,24 @@ fn pem_to_der(pem: &str) -> Result<(Vec<u8>, String), String> {
         body.push_str(l);
     }
     if body.is_empty() {
-        return Err("公钥为空或不是 PEM 格式".into());
+        return Err(i18n::t!("The public key is empty or not PEM", "公钥为空或不是 PEM 格式").into());
     }
     let der = base64::engine::general_purpose::STANDARD
         .decode(body.as_bytes())
-        .map_err(|_| "公钥内容不是合法 Base64".to_string())?;
+        .map_err(|_| i18n::t!("The public key body is not valid Base64", "公钥内容不是合法 Base64").to_string())?;
     Ok((der, label))
 }
 
 /// 极简 DER 读取:取走一个 tag-length-value,返回 (tag, 内容, 剩余)
 fn der_take(input: &[u8]) -> Result<(u8, &[u8], &[u8]), String> {
-    let (&tag, rest) = input.split_first().ok_or("公钥 DER 为空")?;
-    let (&first, mut rest) = rest.split_first().ok_or("公钥 DER 被截断")?;
+    let (&tag, rest) = input.split_first().ok_or(i18n::t!("The public key DER is empty", "公钥 DER 为空"))?;
+    let (&first, mut rest) = rest.split_first().ok_or(i18n::t!("The public key DER is truncated", "公钥 DER 被截断"))?;
     let len = if first & 0x80 == 0 {
         first as usize
     } else {
         let n = (first & 0x7f) as usize;
         if n == 0 || n > 4 || rest.len() < n {
-            return Err("公钥 DER 长度字段非法".into());
+            return Err(i18n::t!("The public key DER length field is illegal", "公钥 DER 长度字段非法").into());
         }
         let mut len = 0usize;
         for &b in &rest[..n] {
@@ -315,7 +318,7 @@ fn der_take(input: &[u8]) -> Result<(u8, &[u8], &[u8]), String> {
         len
     };
     if rest.len() < len {
-        return Err("公钥 DER 被截断".into());
+        return Err(i18n::t!("The public key DER is truncated", "公钥 DER 被截断").into());
     }
     Ok((tag, &rest[..len], &rest[len..]))
 }
@@ -327,16 +330,16 @@ fn spki_bit_string(spki: &[u8]) -> Result<&[u8], String> {
     let err = |m: &str| m.to_string();
     let (tag, seq, _) = der_take(spki)?;
     if tag != 0x30 {
-        return Err("公钥不是 X.509 SubjectPublicKeyInfo(应为 -----BEGIN PUBLIC KEY----- 的 PEM)".into());
+        return Err(i18n::t!("The public key is not an X.509 SubjectPublicKeyInfo (expected a -----BEGIN PUBLIC KEY----- PEM)", "公钥不是 X.509 SubjectPublicKeyInfo(应为 -----BEGIN PUBLIC KEY----- 的 PEM)").into());
     }
     // SEQUENCE { AlgorithmIdentifier(SEQUENCE), subjectPublicKey BIT STRING }
     let (alg_tag, _, rest) = der_take(seq)?;
     if alg_tag != 0x30 {
-        return Err(err("公钥结构异常:缺少 AlgorithmIdentifier"));
+        return Err(err(i18n::t!("Malformed public key: AlgorithmIdentifier missing", "公钥结构异常:缺少 AlgorithmIdentifier")));
     }
     let (tag, bits, _) = der_take(rest)?;
     if tag != 0x03 || bits.is_empty() {
-        return Err(err("公钥结构异常:缺少 BIT STRING"));
+        return Err(err(i18n::t!("Malformed public key: BIT STRING missing", "公钥结构异常:缺少 BIT STRING")));
     }
     Ok(&bits[1..])
 }
@@ -346,11 +349,11 @@ fn check_key_shape(alg: &str, key: &[u8]) -> Result<(), String> {
     match alg {
         "RS256" | "RS384" | "RS512" | "PS256" | "PS384" | "PS512" => {
             let bits = rsa_modulus_bits(key)
-                .ok_or_else(|| "公钥不是 RSA 公钥,与算法不匹配".to_string())?;
+                .ok_or_else(|| i18n::t!("The key is not an RSA public key, which does not match the algorithm", "公钥不是 RSA 公钥,与算法不匹配").to_string())?;
             // ring 拒绝 2048 位以下的 RSA:报成"不支持"而不是"签名无效"
             if bits < 2048 {
-                return Err(format!(
-                    "RSA 密钥只有 {bits} 位,低于 2048 位:签名库拒绝验签"
+                return Err(i18n::tf!(
+                    "The RSA key is only {bits} bits, below 2048: the signature library refuses to verify", "RSA 密钥只有 {bits} 位,低于 2048 位:签名库拒绝验签"
                 ));
             }
             Ok(())
@@ -359,7 +362,7 @@ fn check_key_shape(alg: &str, key: &[u8]) -> Result<(), String> {
         "ES256" if key.len() == 65 && key[0] == 0x04 => Ok(()),
         "ES384" if key.len() == 97 && key[0] == 0x04 => Ok(()),
         "EdDSA" if key.len() == 32 => Ok(()),
-        _ => Err(format!("公钥与算法 {alg} 不匹配")),
+        _ => Err(i18n::tf!("The public key does not match algorithm {alg}", "公钥与算法 {alg} 不匹配")),
     }
 }
 
@@ -592,7 +595,7 @@ mod tests {
         let jwt = decode(&token(&v, "RS256")).unwrap();
         assert_eq!(verify(&jwt, v["other_rsa_pub"].as_str().unwrap()).unwrap(), VerifyResult::Invalid);
         // 空密钥是输入错误
-        assert_eq!(verify(&jwt, "  ").unwrap_err(), EMPTY_KEY);
+        assert_eq!(verify(&jwt, "  ").unwrap_err(), empty_key());
     }
 
     #[test]
