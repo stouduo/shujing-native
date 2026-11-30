@@ -137,7 +137,7 @@ fn draw_tool_page(ui: &mut egui::Ui, tab_id: &str, tb: &mut ToolboxTab, wide: f3
         Tool::Rsa => draw_rsa(ui, tab_id, &mut tb.rsa, wide, actions),
         Tool::Ws => draw_ws(ui, tab_id, &mut tb.ws, actions),
         Tool::Qr => draw_qr(ui, tab_id, &mut tb.qr, wide, actions),
-        Tool::Img => draw_img(ui, tab_id, &mut tb.img, wide, actions),
+        Tool::Img => draw_img(ui, tab_id, &mut tb.img, actions),
     }
 }
 
@@ -3963,7 +3963,6 @@ fn draw_qr(ui: &mut egui::Ui, tab_id: &str, t: &mut QrTool, wide: f32, actions: 
 
     // 导出:PNG(位图)与 SVG(矢量),尺寸/边距即预览所用参数
     ui.add_space(8.0);
-    let can_save = t.matrix.is_some();
     theme::form_row(ui, ui_kit::t!("Export", "导出"), |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new(ui_kit::t!("Per module", "每模块")).size(theme::fs_px(11.5)).color(p.muted));
@@ -4043,10 +4042,6 @@ impl ImpTool {
         self.gen
     }
 
-    pub(crate) fn gen(&self) -> u64 {
-        self.gen
-    }
-
     /// 选了新文件:清掉上一张的一切,等后台解码回报
     pub fn set_bytes(&mut self, path: String, bytes: Vec<u8>) {
         self.path = path;
@@ -4101,7 +4096,6 @@ impl ImpTool {
     pub fn parse_params(
         &self,
     ) -> Result<(shujing_core::img_tool::ImgFormat, u8, Option<(u32, u32)>), String> {
-        use shujing_core::img_tool::ImgFormat;
         let fmt = shujing_core::img_tool::ALL_OUT_FORMATS[self.out_fmt].1;
         let quality: u8 = if self.quality.trim().is_empty() {
             IMG_QUALITY_DEFAULT.parse().unwrap()
@@ -4168,9 +4162,7 @@ impl ImpTool {
 }
 
 /// 图片转换:选择文件即加载预览;格式/质量/缩放即时可改,转换在后台进行
-fn draw_img(ui: &mut egui::Ui, tab_id: &str, t: &mut ImpTool, wide: f32, actions: &mut Vec<TabAction>) {
-    eprintln!("DRAW_IMG start");
-    let p = theme::c();
+fn draw_img(ui: &mut egui::Ui, tab_id: &str, t: &mut ImpTool, actions: &mut Vec<TabAction>) {
     let p = theme::c();
     ui.heading(RichText::new(ui_kit::t!("Image Converter", "图片转换")).size(theme::fs_px(15.0)));
     ui.add_space(8.0);
