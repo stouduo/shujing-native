@@ -110,9 +110,11 @@ pub enum BgEvent {
         result: Result<String, String>,
     },
     KafkaTopicCreated {
+        tab_id: String,
         result: Result<(), String>,
     },
     KafkaTopicDeleted {
+        tab_id: String,
         result: Result<(), String>,
     },
     RedisInfoLoaded {
@@ -133,15 +135,19 @@ pub enum BgEvent {
         cols: Option<Vec<String>>,
     },
     KvLoaded {
+        tab_id: String,
         result: Result<Vec<shujing_core::kv::KvEntry>, String>,
     },
     KvSaved {
+        tab_id: String,
         result: Result<(), String>,
     },
     MqttBrowseDone {
+        tab_id: String,
         result: Result<Vec<shujing_core::mqtt::MqttMsg>, String>,
     },
     MqttPublishDone {
+        tab_id: String,
         result: Result<usize, String>,
     },
     RabbitQueuesLoaded {
@@ -149,15 +155,19 @@ pub enum BgEvent {
         result: Result<(shujing_core::rabbit::RabbitOverview, Vec<shujing_core::rabbit::RabbitQueue>), String>,
     },
     RabbitMsgsLoaded {
+        tab_id: String,
         result: Result<Vec<shujing_core::rabbit::StreamMsg>, String>,
     },
     RabbitSendDone {
+        tab_id: String,
         result: Result<(), String>,
     },
     RabbitPurgeDone {
+        tab_id: String,
         result: Result<(), String>,
     },
     KafkaTopicsLoaded {
+        tab_id: String,
         conn_id: String,
         result: Result<Vec<shujing_core::kafka::TopicInfo>, String>,
     },
@@ -523,11 +533,7 @@ pub struct ShujingApp {
     /// Mongo 文档编辑弹窗
     pub mongo_doc: Option<MongoDocState>,
     pub mongo_indexes: Option<MongoIndexState>,
-    pub kafka_tab: Option<KafkaTab>,
     pub redis_info: Option<RedisInfoState>,
-    pub rabbit_tab: Option<RabbitTab>,
-    pub mqtt_tab: Option<MqttTab>,
-    pub kv_tab: Option<KvTab>,
     /// 查询结果存为新表:命名弹窗(tab_id, 表名草稿)
     pub save_result_modal: Option<(String, String)>,
     pub mongo_import: Option<MongoImportState>,
@@ -700,11 +706,7 @@ impl ShujingApp {
             ai_assist: None,
             mongo_doc: None,
             mongo_indexes: None,
-            kafka_tab: None,
             redis_info: None,
-            rabbit_tab: None,
-            mqtt_tab: None,
-            kv_tab: None,
             save_result_modal: None,
             mongo_import: None,
             transfer: None,
@@ -1266,8 +1268,12 @@ impl ShujingApp {
             && self.tabs.iter().all(|t| match &t.kind {
                 TabKind::Table(tt) => !tt.rows.is_empty(),
                 TabKind::Structure(st) => st.data.is_some(),
-                // 会话面板:列表拉完(成功或报错)才算就绪,否则拍到"刷新中"
+                // 会话面板/中间件控制台:首轮加载完成(成功或报错)才算就绪,
+                // 否则拍到"刷新中";Kafka 再要求 topics 已到位(自动读消息依赖它)
                 TabKind::Session(st) => !st.loading,
+                TabKind::Kafka(k) => !k.loading && !k.topics.is_empty(),
+                TabKind::Mqtt(m) => !m.loading,
+                TabKind::Kv(k) => !k.loading,
                 _ => true,
             });
         if data_ready && shot.ready_at.is_none() {
@@ -1931,44 +1937,43 @@ impl ShujingApp {
             return;
         }
         let id = format!("k{}", rand_suffix());
-        self.kafka_tab = Some(KafkaTab {
-            conn_id: conn_id.to_string(),
-            topics: Vec::new(),
-            selected: None,
-            msgs: Vec::new(),
-            loading: false,
-            error: None,
-            send_key: String::new(),
-            send_payload: String::new(),
-            sending: false,
-            groups: None,
-            groups_open: false,
-            frozen: 0,
-            new_open: false,
-            new_name: String::new(),
-            new_parts: "1".into(),
-            new_repl: "1".into(),
-            drop_arm: false,
-            topic_busy: false,
+        self.tabs.push(Tab {
+            id: id.clone(),
+            title: ui_kit::t!("Kafka", "Kafka 控制台").to_string(),
+            // 状态唯一活在标签里(主副本从不回流 tabs)
+            kind: TabKind::Kafka(KafkaTab {
+                conn_id: conn_id.to_string(),
+                topics: Vec::new(),
+                selected: None,
+                msgs: Vec::new(),
+                loading: false,
+                error: None,
+                send_key: String::new(),
+                send_payload: String::new(),
+                sending: false,
+                groups: None,
+                groups_open: false,
+                frozen: 0,
+                new_open: false,
+                new_name: String::new(),
+                new_parts: "1".into(),
+                new_repl: "1".into(),
+                drop_arm: false,
+                topic_busy: false,
+            }),
         });
+        self.active_tab = self.tabs.len() - 1;
         let tx = self.event_tx.clone();
         let service = self.service.clone();
         let cid = conn_id.to_string();
         net::spawn(async move {
             let result = service.kafka_list_topics(&cid).await;
-            let _ = tx.send(BgEvent::KafkaTopicsLoaded { conn_id: cid, result });
+            let _ = tx.send(BgEvent::KafkaTopicsLoaded {
+                tab_id: id.clone(),
+                conn_id: cid,
+                result,
+            });
         });
-        self.tabs.push(Tab {
-            id: id.clone(),
-            title: ui_kit::t!("Kafka", "Kafka 控制台").to_string(),
-            kind: TabKind::Kafka(
-                self.kafka_tab
-                    .as_ref()
-                    .expect("kafka_tab 未初始化")
-                    .clone_shell(&id),
-            ),
-        });
-        self.active_tab = self.tabs.len() - 1;
     }
 
     /// 打开 RabbitMQ 控制台
@@ -1986,28 +1991,26 @@ impl ShujingApp {
         };
         let _ = c;
         let id = format!("rmq{}", rand_suffix());
-        self.rabbit_tab = Some(RabbitTab {
-            conn_id: conn_id.to_string(),
-            queues: Vec::new(),
-            selected: None,
-            msgs: Vec::new(),
-            overview: None,
-            loading: false,
-            error: None,
-            send_key: String::new(),
-            send_payload: String::new(),
-            sending: false,
-            drop_arm: false,
-        });
         self.tabs.push(Tab {
             id: id.clone(),
             title: ui_kit::t!("RabbitMQ Console", "RabbitMQ 控制台").to_string(),
-            kind: TabKind::Rabbit(
-                self.rabbit_tab.as_ref().expect("rabbit_tab 未初始化").clone_shell(&id),
-            ),
+            // 状态唯一活在标签里(主副本从不回流 tabs)
+            kind: TabKind::Rabbit(RabbitTab {
+                conn_id: conn_id.to_string(),
+                queues: Vec::new(),
+                selected: None,
+                msgs: Vec::new(),
+                overview: None,
+                loading: false,
+                error: None,
+                send_key: String::new(),
+                send_payload: String::new(),
+                sending: false,
+                drop_arm: false,
+            }),
         });
         self.active_tab = self.tabs.len() - 1;
-        self.rabbit_load_queues();
+        self.rabbit_load_queues(&id);
     }
 
     /// 打开配置中心控制台
@@ -2021,84 +2024,108 @@ impl ShujingApp {
             return;
         }
         let id = format!("kv{}", rand_suffix());
-        self.kv_tab = Some(KvTab {
-            conn_id: conn_id.to_string(),
-            entries: Vec::new(),
-            selected: None,
-            edit_value: None,
-            filter: String::new(),
-            new_key: String::new(),
-            loading: false,
-            busy: false,
-            error: None,
-            drop_arm: false,
-        });
         self.tabs.push(Tab {
             id: id.clone(),
             title: ui_kit::t!("KV Console", "KV 控制台").to_string(),
-            kind: TabKind::Kv(
-                self.kv_tab.as_ref().expect("kv_tab 未初始化").clone_shell(&id),
-            ),
+            // 状态唯一活在标签里:数据/交互都读写 tabs 里的 KvTab
+            kind: TabKind::Kv(KvTab {
+                conn_id: conn_id.to_string(),
+                entries: Vec::new(),
+                selected: None,
+                edit_value: None,
+                filter: String::new(),
+                new_key: String::new(),
+                loading: false,
+                busy: false,
+                error: None,
+                drop_arm: false,
+            }),
         });
         self.active_tab = self.tabs.len() - 1;
-        self.kv_load();
+        self.kv_load(&id);
     }
 
-    /// KV:重新加载
-    pub fn kv_load(&mut self) {
-        let Some(k) = self.kv_tab.as_ref() else {
+    /// KV:重新加载(状态唯一活在标签里,主副本从不回流 tabs)
+    pub fn kv_load(&mut self, tab_id: &str) {
+        let Some(conn_id) = self.kv_conn(tab_id) else {
             return;
         };
-        if k.loading {
+        if !self.kv_set(tab_id, |k| k.loading = true) {
             return;
         }
-        let conn_id = k.conn_id.clone();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
-        self.kv_tab.as_mut().unwrap().loading = true;
+        let tab_id = tab_id.to_string();
         net::spawn(async move {
             let result = service.kv_list(&conn_id, "").await;
-            let _ = tx.send(BgEvent::KvLoaded { result });
+            let _ = tx.send(BgEvent::KvLoaded { tab_id, result });
         });
     }
 
     /// KV:保存(含新建)
-    pub fn kv_save(&mut self, key: &str, value: &str) {
-        let Some(k) = self.kv_tab.as_ref() else {
+    pub fn kv_save(&mut self, tab_id: &str, key: &str, value: &str) {
+        let Some(conn_id) = self.kv_conn(tab_id) else {
             return;
         };
-        if k.busy {
+        let busy = self
+            .tabs
+            .iter()
+            .any(|t| t.id == tab_id && matches!(&t.kind, TabKind::Kv(k) if k.busy));
+        if busy {
             return;
         }
-        let conn_id = k.conn_id.clone();
         let key = key.to_string();
         let value = value.to_string();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
-        self.kv_tab.as_mut().unwrap().busy = true;
+        let _ = self.kv_set(tab_id, |k| k.busy = true);
+        let tab_id = tab_id.to_string();
         net::spawn(async move {
             let result = service.kv_put(&conn_id, &key, &value).await;
-            let _ = tx.send(BgEvent::KvSaved { result });
+            let _ = tx.send(BgEvent::KvSaved { tab_id, result });
         });
     }
 
     /// KV:删除(armed 后调用)
-    pub fn kv_delete(&mut self, key: &str) {
-        let Some(k) = self.kv_tab.as_ref() else {
+    pub fn kv_delete(&mut self, tab_id: &str, key: &str) {
+        let Some(conn_id) = self.kv_conn(tab_id) else {
             return;
         };
-        if k.busy {
+        let busy = self
+            .tabs
+            .iter()
+            .any(|t| t.id == tab_id && matches!(&t.kind, TabKind::Kv(k) if k.busy));
+        if busy {
             return;
         }
-        let conn_id = k.conn_id.clone();
         let key = key.to_string();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
-        self.kv_tab.as_mut().unwrap().busy = true;
+        let _ = self.kv_set(tab_id, |k| k.busy = true);
+        let tab_id = tab_id.to_string();
         net::spawn(async move {
             let result = service.kv_delete(&conn_id, &key).await;
-            let _ = tx.send(BgEvent::KvSaved { result });
+            let _ = tx.send(BgEvent::KvSaved { tab_id, result });
         });
+    }
+
+    /// KV 标签的连接 id(不存在返回 None)
+    fn kv_conn(&self, tab_id: &str) -> Option<String> {
+        self.tabs.iter().find_map(|t| match &t.kind {
+            TabKind::Kv(k) if t.id == tab_id => Some(k.conn_id.clone()),
+            _ => None,
+        })
+    }
+
+    /// 对 KV 标签套用一次状态修改;标签不存在返回 false
+    fn kv_set(&mut self, tab_id: &str, f: impl FnOnce(&mut KvTab)) -> bool {
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            if let TabKind::Kv(k) = &mut t.kind {
+                f(k);
+                return true;
+            }
+        }
+        false
     }
 
     /// 打开 MQTT 控制台
@@ -2112,85 +2139,114 @@ impl ShujingApp {
             return;
         }
         let id = format!("mq{}", rand_suffix());
-        self.mqtt_tab = Some(MqttTab {
-            conn_id: conn_id.to_string(),
-            topics: Vec::new(),
-            selected: None,
-            loading: false,
-            error: None,
-            pub_topic: String::new(),
-            pub_payload: String::new(),
-            pub_retain: false,
-            sending: false,
-        });
         self.tabs.push(Tab {
             id: id.clone(),
             title: ui_kit::t!("MQTT Console", "MQTT 控制台").to_string(),
-            kind: TabKind::Mqtt(
-                self.mqtt_tab.as_ref().expect("mqtt_tab 未初始化").clone_shell(&id),
-            ),
+            // 状态唯一活在标签里(主副本从不回流 tabs)
+            kind: TabKind::Mqtt(MqttTab {
+                conn_id: conn_id.to_string(),
+                topics: Vec::new(),
+                selected: None,
+                loading: false,
+                error: None,
+                pub_topic: String::new(),
+                pub_payload: String::new(),
+                pub_retain: false,
+                sending: false,
+            }),
         });
         self.active_tab = self.tabs.len() - 1;
-        self.mqtt_browse();
+        self.mqtt_browse(&id);
     }
 
-    /// MQTT:采样浏览(订阅 # 3 秒)
-    pub fn mqtt_browse(&mut self) {
-        let Some(m) = self.mqtt_tab.as_ref() else {
+    /// MQTT:采样浏览(订阅 # 3 秒)。状态唯一活在标签里
+    pub fn mqtt_browse(&mut self, tab_id: &str) {
+        let Some(conn_id) = self.mqtt_conn(tab_id) else {
             return;
         };
-        if m.loading {
+        let busy = self
+            .tabs
+            .iter()
+            .any(|t| t.id == tab_id && matches!(&t.kind, TabKind::Mqtt(m) if m.loading));
+        if busy {
             return;
         }
-        let conn_id = m.conn_id.clone();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
-        self.mqtt_tab.as_mut().unwrap().loading = true;
+        let _ = self.mqtt_set(tab_id, |m| m.loading = true);
+        let tab_id = tab_id.to_string();
         net::spawn(async move {
             let result = service.mqtt_browse(&conn_id, 3).await;
-            let _ = tx.send(BgEvent::MqttBrowseDone { result });
+            let _ = tx.send(BgEvent::MqttBrowseDone { tab_id, result });
         });
     }
 
     /// MQTT:发布
-    pub fn mqtt_publish(&mut self, topic: &str, retain: bool) {
-        let Some(m) = self.mqtt_tab.as_ref() else {
+    pub fn mqtt_publish(&mut self, tab_id: &str, topic: &str, retain: bool) {
+        let Some((conn_id, payload, sending)) = self.tabs.iter().find_map(|t| match &t.kind {
+            TabKind::Mqtt(m) if t.id == tab_id => {
+                Some((m.conn_id.clone(), m.pub_payload.clone(), m.sending))
+            }
+            _ => None,
+        }) else {
             return;
         };
-        if m.sending {
+        if sending {
             return;
         }
-        if m.pub_payload.trim().is_empty() {
+        if payload.trim().is_empty() {
             self.toast_error(ui_kit::t!("Payload is empty", "消息体为空").to_string());
             return;
         }
-        let conn_id = m.conn_id.clone();
         let topic = topic.to_string();
-        let payload = m.pub_payload.clone();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
-        self.mqtt_tab.as_mut().unwrap().sending = true;
+        let _ = self.mqtt_set(tab_id, |m| m.sending = true);
+        let tab_id = tab_id.to_string();
         net::spawn(async move {
             let result = service.mqtt_publish(&conn_id, &topic, &payload, retain).await;
-            let _ = tx.send(BgEvent::MqttPublishDone { result });
+            let _ = tx.send(BgEvent::MqttPublishDone { tab_id, result });
         });
     }
 
-    /// RabbitMQ:拉取概览+队列列表
-    pub fn rabbit_load_queues(&mut self) {
-        let Some(r) = self.rabbit_tab.as_ref() else {
+    /// MQTT 标签的连接 id
+    fn mqtt_conn(&self, tab_id: &str) -> Option<String> {
+        self.tabs.iter().find_map(|t| match &t.kind {
+            TabKind::Mqtt(m) if t.id == tab_id => Some(m.conn_id.clone()),
+            _ => None,
+        })
+    }
+
+    /// MQTT 标签的可变引用(不存在返回 None)
+    fn mqtt_set_ref(&mut self, tab_id: &str) -> Option<&mut MqttTab> {
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            if let TabKind::Mqtt(m) = &mut t.kind {
+                return Some(m);
+            }
+        }
+        None
+    }
+
+    /// 对 MQTT 标签套用一次状态修改
+    fn mqtt_set(&mut self, tab_id: &str, f: impl FnOnce(&mut MqttTab)) -> bool {
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            if let TabKind::Mqtt(m) = &mut t.kind {
+                f(m);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// RabbitMQ:拉取概览+队列列表。状态唯一活在标签里
+    pub fn rabbit_load_queues(&mut self, tab_id: &str) {
+        let Some(conn_id) = self.rabbit_conn(tab_id) else {
             return;
         };
-        let conn_id = r.conn_id.clone();
-        let tab_id = self
-            .tabs
-            .iter()
-            .find(|t| matches!(&t.kind, TabKind::Rabbit(_)))
-            .map(|t| t.id.clone())
-            .unwrap_or_default();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
-        self.rabbit_tab.as_mut().unwrap().loading = true;
+        let _ = self.rabbit_set(tab_id, |r| r.loading = true);
+        let tab_id = tab_id.to_string();
         net::spawn(async move {
             let result = async {
                 let overview = service.rabbit_overview(&conn_id).await?;
@@ -2203,95 +2259,169 @@ impl ShujingApp {
     }
 
     /// RabbitMQ:取回选中队列消息(requeue)
-    pub fn rabbit_fetch_msgs(&mut self, vhost: &str, queue: &str) {
-        let Some(r) = self.rabbit_tab.as_ref() else {
+    pub fn rabbit_fetch_msgs(&mut self, tab_id: &str, vhost: &str, queue: &str) {
+        let Some(conn_id) = self.rabbit_conn(tab_id) else {
             return;
         };
-        if r.loading {
+        let busy = self
+            .tabs
+            .iter()
+            .any(|t| t.id == tab_id && matches!(&t.kind, TabKind::Rabbit(r) if r.loading));
+        if busy {
             return;
         }
-        let conn_id = r.conn_id.clone();
         let vhost = vhost.to_string();
         let queue = queue.to_string();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
-        self.rabbit_tab.as_mut().unwrap().loading = true;
+        let _ = self.rabbit_set(tab_id, |r| r.loading = true);
+        let tab_id = tab_id.to_string();
         net::spawn(async move {
             let result = service
                 .rabbit_get_messages(&conn_id, &vhost, &queue, 20)
                 .await;
-            let _ = tx.send(BgEvent::RabbitMsgsLoaded { result });
+            let _ = tx.send(BgEvent::RabbitMsgsLoaded { tab_id, result });
         });
     }
 
-    /// RabbitMQ:发送到选中队列
-    pub fn rabbit_send(&mut self, queue: &str) {
-        let Some(r) = self.rabbit_tab.as_ref() else {
+    /// RabbitMQ:发送到选中队列。payload/选中态都在标签上——此前读主副本
+    /// (永远是空),发送按钮按下只会静默返回或报"消息体为空"
+    pub fn rabbit_send(&mut self, tab_id: &str, queue: &str) {
+        let Some((conn_id, selected, payload, sending)) = self.tabs.iter().find_map(|t| {
+            match &t.kind {
+                TabKind::Rabbit(r) if t.id == tab_id => Some((
+                    r.conn_id.clone(),
+                    r.selected.clone(),
+                    r.send_payload.clone(),
+                    r.sending,
+                )),
+                _ => None,
+            }
+        }) else {
             return;
         };
-        if r.sending {
+        if sending {
             return;
         }
-        let Some((vhost, _)) = r.selected.clone() else {
+        let Some((vhost, _)) = selected else {
             return;
         };
-        if r.send_payload.trim().is_empty() {
+        if payload.trim().is_empty() {
             self.toast_error(ui_kit::t!("Payload is empty", "消息体为空").to_string());
             return;
         }
-        let conn_id = r.conn_id.clone();
         let queue = queue.to_string();
-        let payload = r.send_payload.clone();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
-        self.rabbit_tab.as_mut().unwrap().sending = true;
+        let _ = self.rabbit_set(tab_id, |r| r.sending = true);
+        let tab_id = tab_id.to_string();
         net::spawn(async move {
             let result = service
                 .rabbit_publish(&conn_id, &vhost, &queue, &payload)
                 .await;
-            let _ = tx.send(BgEvent::RabbitSendDone { result });
+            let _ = tx.send(BgEvent::RabbitSendDone { tab_id, result });
         });
     }
 
     /// RabbitMQ:清空选中队列
-    pub fn rabbit_purge(&mut self, queue: &str) {
-        let Some(r) = self.rabbit_tab.as_ref() else {
+    pub fn rabbit_purge(&mut self, tab_id: &str, queue: &str) {
+        let Some((conn_id, selected)) = self.tabs.iter().find_map(|t| match &t.kind {
+            TabKind::Rabbit(r) if t.id == tab_id => {
+                Some((r.conn_id.clone(), r.selected.clone()))
+            }
+            _ => None,
+        }) else {
             return;
         };
-        let Some((vhost, _)) = r.selected.clone() else {
+        let Some((vhost, _)) = selected else {
             return;
         };
-        let conn_id = r.conn_id.clone();
         let queue = queue.to_string();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
+        let tab_id = tab_id.to_string();
         net::spawn(async move {
             let result = service.rabbit_purge(&conn_id, &vhost, &queue).await;
-            let _ = tx.send(BgEvent::RabbitPurgeDone { result });
+            let _ = tx.send(BgEvent::RabbitPurgeDone { tab_id, result });
         });
     }
 
+    /// RabbitMQ 标签的连接 id
+    fn rabbit_conn(&self, tab_id: &str) -> Option<String> {
+        self.tabs.iter().find_map(|t| match &t.kind {
+            TabKind::Rabbit(r) if t.id == tab_id => Some(r.conn_id.clone()),
+            _ => None,
+        })
+    }
+
+    /// 对 RabbitMQ 标签套用一次状态修改
+    fn rabbit_set(&mut self, tab_id: &str, f: impl FnOnce(&mut RabbitTab)) -> bool {
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            if let TabKind::Rabbit(r) = &mut t.kind {
+                f(r);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Kafka 状态读取:标签里取 (conn_id, selected, send_key, send_payload, busy 标志组)。
+    /// 状态唯一活在标签里——此前读主副本(交互态永远空),发送按钮按下只会
+    /// 静默返回或报"消息体为空"
+    fn kafka_state(
+        &self,
+        tab_id: &str,
+    ) -> Option<(String, Option<String>, String, String, bool, bool, bool)> {
+        self.tabs.iter().find_map(|t| match &t.kind {
+            TabKind::Kafka(k) if t.id == tab_id => Some((
+                k.conn_id.clone(),
+                k.selected.clone(),
+                k.send_key.clone(),
+                k.send_payload.clone(),
+                k.loading,
+                k.sending,
+                k.topic_busy,
+            )),
+            _ => None,
+        })
+    }
+
+    /// 对 Kafka 标签套用一次状态修改
+    fn kafka_set(&mut self, tab_id: &str, f: impl FnOnce(&mut KafkaTab)) -> bool {
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            if let TabKind::Kafka(k) = &mut t.kind {
+                f(k);
+                return true;
+            }
+        }
+        false
+    }
+
     /// 重拉 topic 列表(建/删后)
-    pub fn kafka_reload_topics(&mut self) {
-        let Some(k) = self.kafka_tab.as_ref() else {
+    pub fn kafka_reload_topics(&mut self, tab_id: &str) {
+        let Some((conn_id, ..)) = self.kafka_state(tab_id) else {
             return;
         };
-        let conn_id = k.conn_id.clone();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
-        self.kafka_tab.as_mut().unwrap().topic_busy = true;
+        let _ = self.kafka_set(tab_id, |k| k.topic_busy = true);
+        let tab_id = tab_id.to_string();
         net::spawn(async move {
             let result = service.kafka_list_topics(&conn_id).await;
-            let _ = tx.send(BgEvent::KafkaTopicsLoaded { conn_id, result });
+            let _ = tx.send(BgEvent::KafkaTopicsLoaded {
+                tab_id,
+                conn_id,
+                result,
+            });
         });
     }
 
     /// 确认新建 topic(表名校验)
-    pub fn kafka_create_topic_commit(&mut self, name: &str, parts: &str, repl: &str) {
-        let Some(k) = self.kafka_tab.as_ref() else {
+    pub fn kafka_create_topic_commit(&mut self, tab_id: &str, name: &str, parts: &str, repl: &str) {
+        let Some((conn_id, .., topic_busy)) = self.kafka_state(tab_id) else {
             return;
         };
-        if k.topic_busy {
+        if topic_busy {
             return;
         }
         let name = name.trim().to_string();
@@ -2310,62 +2440,56 @@ impl ShujingApp {
             );
             return;
         }
-        let conn_id = k.conn_id.clone();
         let parts_n: i32 = parts.trim().parse().unwrap_or(1).max(1);
         let repl_n: i32 = repl.trim().parse().unwrap_or(1).max(1);
         let tx = self.event_tx.clone();
         let service = self.service.clone();
-        self.kafka_tab.as_mut().unwrap().topic_busy = true;
+        let _ = self.kafka_set(tab_id, |k| k.topic_busy = true);
+        let tab_id = tab_id.to_string();
         net::spawn(async move {
             let result = service
                 .kafka_create_topic(&conn_id, &name, parts_n, repl_n)
                 .await;
-            let _ = tx.send(BgEvent::KafkaTopicCreated { result });
+            let _ = tx.send(BgEvent::KafkaTopicCreated { tab_id, result });
         });
     }
 
     /// 删除选中 topic(armed 二次确认后调用)
-    pub fn kafka_delete_topic_commit(&mut self) {
-        let Some(k) = self.kafka_tab.as_ref() else {
+    pub fn kafka_delete_topic_commit(&mut self, tab_id: &str) {
+        let Some((conn_id, selected, .., topic_busy)) = self.kafka_state(tab_id) else {
             return;
         };
-        if k.topic_busy {
+        if topic_busy {
             return;
         }
-        let Some(topic) = k.selected.clone() else {
+        let Some(topic) = selected else {
             return;
         };
-        let conn_id = k.conn_id.clone();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
-        self.kafka_tab.as_mut().unwrap().topic_busy = true;
+        let _ = self.kafka_set(tab_id, |k| k.topic_busy = true);
+        let tab_id = tab_id.to_string();
         net::spawn(async move {
             let result = service.kafka_delete_topic(&conn_id, &topic).await;
-            let _ = tx.send(BgEvent::KafkaTopicDeleted { result });
+            let _ = tx.send(BgEvent::KafkaTopicDeleted { tab_id, result });
         });
     }
 
     /// Kafka:从头读取选中 topic 的 200 条消息
-    pub fn kafka_load_msgs(&mut self) {
-        let Some(k) = self.kafka_tab.as_ref() else {
+    pub fn kafka_load_msgs(&mut self, tab_id: &str) {
+        let Some((conn_id, selected, _, _, loading, _, _)) = self.kafka_state(tab_id) else {
             return;
         };
-        if k.loading {
+        if loading {
             return;
         }
-        let Some(topic) = k.selected.clone() else {
+        let Some(topic) = selected else {
             return;
         };
-        let conn_id = k.conn_id.clone();
-        let tab_id = self
-            .tabs
-            .iter()
-            .find(|t| matches!(&t.kind, TabKind::Kafka(_)))
-            .map(|t| t.id.clone())
-            .unwrap_or_default();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
-        self.kafka_tab.as_mut().unwrap().loading = true;
+        let _ = self.kafka_set(tab_id, |k| k.loading = true);
+        let tab_id = tab_id.to_string();
         net::spawn(async move {
             let result = service.kafka_consume_recent(&conn_id, &topic, 200, 5).await;
             let _ = tx.send(BgEvent::KafkaMsgsLoaded { tab_id, result });
@@ -2373,55 +2497,51 @@ impl ShujingApp {
     }
 
     /// Kafka:发送一条消息(当前选中 topic)
-    pub fn kafka_send(&mut self) {
-        let Some(k) = self.kafka_tab.as_ref() else {
+    pub fn kafka_send(&mut self, tab_id: &str) {
+        let Some((conn_id, selected, send_key, send_payload, _, sending, _)) =
+            self.kafka_state(tab_id)
+        else {
             return;
         };
-        if k.sending {
+        if sending {
             return;
         }
-        let Some(topic) = k.selected.clone() else {
+        let Some(topic) = selected else {
             return;
         };
-        if k.send_payload.trim().is_empty() {
+        if send_payload.trim().is_empty() {
             self.toast_error(ui_kit::t!("Payload is empty", "消息体为空").to_string());
             return;
         }
-        let conn_id = k.conn_id.clone();
-        let key = k.send_key.trim().to_string();
-        let payload = k.send_payload.clone();
+        let key = send_key.trim().to_string();
+        let payload = send_payload.clone();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
-        self.kafka_tab.as_mut().unwrap().sending = true;
+        let _ = self.kafka_set(tab_id, |k| k.sending = true);
+        let tab_id = tab_id.to_string();
         net::spawn(async move {
             let result = service
                 .kafka_produce(&conn_id, &topic, (!key.is_empty()).then_some(key.as_str()), &payload)
                 .await;
-            let _ = tx.send(BgEvent::KafkaSendDone {
-                tab_id: String::new(),
-                result,
-            });
+            let _ = tx.send(BgEvent::KafkaSendDone { tab_id, result });
         });
     }
 
     /// Kafka:拉取消费组列表
-    pub fn kafka_load_groups(&mut self) {
-        let Some(k) = self.kafka_tab.as_ref() else {
+    pub fn kafka_load_groups(&mut self, tab_id: &str) {
+        let Some((conn_id, _, _, _, loading, _, _)) = self.kafka_state(tab_id) else {
             return;
         };
-        if k.loading {
+        if loading {
             return;
         }
-        let conn_id = k.conn_id.clone();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
-        self.kafka_tab.as_mut().unwrap().loading = true;
+        let _ = self.kafka_set(tab_id, |k| k.loading = true);
+        let tab_id = tab_id.to_string();
         net::spawn(async move {
             let result = service.kafka_groups(&conn_id).await;
-            let _ = tx.send(BgEvent::KafkaGroupsLoaded {
-                tab_id: String::new(),
-                result,
-            });
+            let _ = tx.send(BgEvent::KafkaGroupsLoaded { tab_id, result });
         });
     }
 
@@ -5480,6 +5600,15 @@ impl ShujingApp {
                             (Ok("mssql-sessions"), Some(shujing_core::DbType::Mssql)) => {
                                 self.open_sessions(&conn_id);
                             }
+                            (Ok("kafka-console"), Some(shujing_core::DbType::Kafka)) => {
+                                self.open_kafka(&conn_id);
+                            }
+                            (Ok("mqtt-console"), Some(shujing_core::DbType::Mqtt)) => {
+                                self.open_mqtt(&conn_id);
+                            }
+                            (Ok("kv-console"), Some(shujing_core::DbType::Etcd)) => {
+                                self.open_kv(&conn_id);
+                            }
                             _ => {}
                         }
                     }
@@ -5895,44 +6024,43 @@ impl ShujingApp {
                     });
                     continue;
                 }
-                BgEvent::KafkaTopicCreated { result } => {
-                    if let Some(k) = self.kafka_tab.as_mut() {
+                BgEvent::KafkaTopicCreated { tab_id, result } => {
+                    let _ = self.kafka_set(&tab_id, |k| {
                         k.topic_busy = false;
                         k.new_open = false;
                         k.drop_arm = false;
-                    }
+                    });
                     match &result {
                         Ok(_) => {
                             self.toast_error(ui_kit::t!("Topic created", "已创建 topic").to_string());
-                            self.kafka_reload_topics();
+                            self.kafka_reload_topics(&tab_id);
                         }
                         Err(e) => self.toast_error(e.clone()),
                     }
                     continue;
                 }
-                BgEvent::KafkaTopicDeleted { result } => {
-                    let keep = self
-                        .kafka_tab
-                        .as_ref()
-                        .and_then(|k| k.selected.clone())
-                        .unwrap_or_default();
-                    if let Some(k) = self.kafka_tab.as_mut() {
+                BgEvent::KafkaTopicDeleted { tab_id, result } => {
+                    let keep = match self.kafka_state(&tab_id) {
+                        Some((_, sel, ..)) => sel.unwrap_or_default(),
+                        None => String::new(),
+                    };
+                    let _ = self.kafka_set(&tab_id, |k| {
                         k.topic_busy = false;
                         k.drop_arm = false;
-                    }
+                    });
                     match &result {
                         Ok(_) => {
                             self.toast_error(format!(
                                 "{} {keep}",
                                 ui_kit::t!("Topic deleted", "已删除 topic")
                             ));
-                            if let Some(k) = self.kafka_tab.as_mut() {
+                            let _ = self.kafka_set(&tab_id, |k| {
                                 if k.selected.as_deref() == Some(keep.as_str()) {
                                     k.selected = None;
                                     k.msgs.clear();
                                 }
-                            }
-                            self.kafka_reload_topics();
+                            });
+                            self.kafka_reload_topics(&tab_id);
                         }
                         Err(e) => self.toast_error(e.clone()),
                     }
@@ -5991,35 +6119,42 @@ impl ShujingApp {
                     }
                     continue;
                 }
-                BgEvent::KvLoaded { result } => {
-                    if let Some(k) = self.kv_tab.as_mut() {
-                        k.loading = false;
-                        match result {
-                            Ok(entries) => {
-                                k.entries = entries;
-                                k.error = None;
+                BgEvent::KvLoaded { tab_id, result } => {
+                    // 直接写标签(主副本从不回流 tabs,写它面板永远空白)
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        if let TabKind::Kv(k) = &mut t.kind {
+                            k.loading = false;
+                            match result {
+                                Ok(entries) => {
+                                    k.entries = entries;
+                                    k.error = None;
+                                }
+                                Err(e) => k.error = Some(e),
                             }
-                            Err(e) => k.error = Some(e),
                         }
                     }
                     continue;
                 }
-                BgEvent::KvSaved { result, .. } => {
-                    let had = self.kv_tab.is_some();
-                    if let Some(k) = self.kv_tab.as_mut() {
-                        k.busy = false;
-                        match &result {
-                            Ok(_) => self.toast_error(ui_kit::t!("Saved", "已保存").to_string()),
-                            Err(e) => self.toast_error(e.clone()),
+                BgEvent::KvSaved { tab_id, result } => {
+                    let saved = if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        if let TabKind::Kv(k) = &mut t.kind {
+                            k.busy = false;
                         }
+                        true
+                    } else {
+                        false
+                    };
+                    match &result {
+                        Ok(_) => self.toast_error(ui_kit::t!("Saved", "已保存").to_string()),
+                        Err(e) => self.toast_error(e.clone()),
                     }
-                    if had {
-                        self.kv_load();
+                    if saved {
+                        self.kv_load(&tab_id);
                     }
                     continue;
                 }
-                BgEvent::MqttBrowseDone { result } => {
-                    if let Some(m) = self.mqtt_tab.as_mut() {
+                BgEvent::MqttBrowseDone { tab_id, result } => {
+                    if let Some(m) = self.mqtt_set_ref(&tab_id) {
                         m.loading = false;
                         match result {
                             Ok(topics) => {
@@ -6032,161 +6167,198 @@ impl ShujingApp {
                     }
                     continue;
                 }
-                BgEvent::MqttPublishDone { result, .. } => {
-                    let had_tab = self.mqtt_tab.is_some();
-                    if let Some(m) = self.mqtt_tab.as_mut() {
-                        m.sending = false;
-                        match &result {
-                            Ok(n) => self.toast_error(format!(
-                                "{} · {} B",
-                                ui_kit::t!("Published", "已发布"),
-                                n
-                            )),
-                            Err(e) => self.toast_error(e.clone()),
-                        }
+                BgEvent::MqttPublishDone { tab_id, result } => {
+                    let _ = self.mqtt_set(&tab_id, |m| m.sending = false);
+                    match &result {
+                        Ok(n) => self.toast_error(format!(
+                            "{} · {} B",
+                            ui_kit::t!("Published", "已发布"),
+                            n
+                        )),
+                        Err(e) => self.toast_error(e.clone()),
                     }
-                    if had_tab {
-                        self.mqtt_browse();
-                    }
+                    // 发布后重拉主题采样
+                    self.mqtt_browse(&tab_id);
                     continue;
                 }
-                BgEvent::RabbitQueuesLoaded { tab_id: _, result } => {
-                    if let Some(r) = self.rabbit_tab.as_mut() {
-                        r.loading = false;
-                        match result {
-                            Ok((overview, queues)) => {
-                                r.overview = Some(overview);
-                                r.queues = queues;
-                                r.error = None;
+                BgEvent::RabbitQueuesLoaded { tab_id, result } => {
+                    // 直接写标签(主副本从不回流 tabs,写它面板永远空白)
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        if let TabKind::Rabbit(r) = &mut t.kind {
+                            r.loading = false;
+                            match result {
+                                Ok((overview, queues)) => {
+                                    r.overview = Some(overview);
+                                    r.queues = queues;
+                                    r.error = None;
+                                }
+                                Err(e) => r.error = Some(e),
                             }
-                            Err(e) => r.error = Some(e),
                         }
                     }
                     continue;
                 }
-                BgEvent::RabbitMsgsLoaded { result, .. } => {
-                    if let Some(r) = self.rabbit_tab.as_mut() {
-                        r.loading = false;
-                        match result {
-                            Ok(msgs) => {
-                                r.error = None;
-                                r.msgs = msgs;
+                BgEvent::RabbitMsgsLoaded { tab_id, result } => {
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        if let TabKind::Rabbit(r) = &mut t.kind {
+                            r.loading = false;
+                            match result {
+                                Ok(msgs) => {
+                                    r.error = None;
+                                    r.msgs = msgs;
+                                }
+                                Err(e) => r.error = Some(e),
                             }
-                            Err(e) => r.error = Some(e),
                         }
                     }
                     continue;
                 }
-                BgEvent::RabbitSendDone { result, .. } => {
-                    if let Some(r) = self.rabbit_tab.as_mut() {
-                        r.sending = false;
-                        match &result {
-                            Ok(_) => self.toast_error(ui_kit::t!("Published", "已发送").to_string()),
-                            Err(e) => self.toast_error(e.clone()),
-                        }
+                BgEvent::RabbitSendDone { tab_id, result } => {
+                    let _ = self.rabbit_set(&tab_id, |r| r.sending = false);
+                    match &result {
+                        Ok(_) => self.toast_error(ui_kit::t!("Published", "已发送").to_string()),
+                        Err(e) => self.toast_error(e.clone()),
                     }
-                    self.rabbit_load_queues();
+                    self.rabbit_load_queues(&tab_id);
                     continue;
                 }
-                BgEvent::RabbitPurgeDone { result, .. } => {
-                    if let Some(r) = self.rabbit_tab.as_mut() {
-                        match &result {
-                            Ok(_) => self.toast_error(ui_kit::t!("Queue purged", "已清空队列").to_string()),
-                            Err(e) => self.toast_error(e.clone()),
-                        }
+                BgEvent::RabbitPurgeDone { tab_id, result } => {
+                    match &result {
+                        Ok(_) => self.toast_error(ui_kit::t!("Queue purged", "已清空队列").to_string()),
+                        Err(e) => self.toast_error(e.clone()),
                     }
-                    self.rabbit_load_queues();
+                    self.rabbit_load_queues(&tab_id);
                     continue;
                 }
-                BgEvent::KafkaTopicsLoaded { conn_id, result } => {
+                BgEvent::KafkaTopicsLoaded { tab_id, conn_id, result } => {
+                    let _ = conn_id;
                     match result {
                         Ok(topics) => {
                             let names: Vec<String> =
                                 topics.into_iter().map(|t| t.name).collect();
-                            if let Some(k) = self.kafka_tab.as_mut() {
-                                if k.conn_id == conn_id {
-                                    k.selected = names.first().cloned();
+                            let first = names.first().cloned();
+                            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                                if let TabKind::Kafka(k) = &mut t.kind {
+                                    k.selected = first;
+                                    k.topics = names;
+                                    k.loading = false;
                                 }
-                                k.topics = names;
-                                k.loading = false;
                             }
                             // topics 到位后自动读首个 topic
-                            self.kafka_load_msgs();
+                            self.kafka_load_msgs(&tab_id);
                         }
                         Err(e) => {
                             self.toast_error(e.clone());
-                            if let Some(k) = self.kafka_tab.as_mut() {
+                            let _ = self.kafka_set(&tab_id, |k| {
                                 k.loading = false;
                                 k.error = Some(e);
+                            });
+                        }
+                    }
+                    continue;
+                }
+                BgEvent::KafkaMsgsLoaded { tab_id, result } => {
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        if let TabKind::Kafka(k) = &mut t.kind {
+                            k.loading = false;
+                            match result {
+                                Ok(msgs) => {
+                                    k.error = None;
+                                    k.msgs = msgs;
+                                }
+                                Err(e) => k.error = Some(e),
                             }
                         }
                     }
                     continue;
                 }
-                BgEvent::KafkaMsgsLoaded { result, .. } => {
-                    if let Some(k) = self.kafka_tab.as_mut() {
-                        k.loading = false;
-                        match result {
-                            Ok(msgs) => {
-                                k.error = None;
-                                k.msgs = msgs;
-                            }
-                            Err(e) => k.error = Some(e),
-                        }
-                    }
-                    continue;
-                }
-                BgEvent::KafkaSendDone { result, .. } => {
-                    let (conn_id, topic) = match self.kafka_tab.as_ref() {
-                        Some(k) => (k.conn_id.clone(), k.selected.clone().unwrap_or_default()),
+                BgEvent::KafkaSendDone { tab_id, result } => {
+                    let (conn_id, topic) = match self.kafka_state(&tab_id) {
+                        Some((cid, sel, ..)) => (cid, sel.unwrap_or_default()),
                         None => (String::new(), String::new()),
                     };
-                    let tab_id = self
-                        .tabs
-                        .iter()
-                        .find(|t| matches!(&t.kind, TabKind::Kafka(_)))
-                        .map(|t| t.id.clone())
-                        .unwrap_or_default();
-                    if let Some(k) = self.kafka_tab.as_mut() {
-                        k.sending = false;
-                        match &result {
-                            Ok((p, o)) => {
-                                self.toast_error(format!(
-                                    "{} · p{} o{}",
-                                    ui_kit::t!("Sent", "已发送"),
-                                    p,
-                                    o
-                                ));
-                                // 发送后自动刷新消息列表
-                                if !tab_id.is_empty() && !topic.is_empty() {
-                                    let tx2 = self.event_tx.clone();
-                                    let svc2 = self.service.clone();
-                                    let cid2 = conn_id.clone();
-                                    net::spawn(async move {
-                                        let r2 =
-                                            svc2.kafka_consume_recent(&cid2, &topic, 200, 5)
-                                                .await;
-                                        let _ = tx2.send(BgEvent::KafkaMsgsLoaded {
-                                            tab_id,
-                                            result: r2,
-                                        });
+                    let _ = self.kafka_set(&tab_id, |k| k.sending = false);
+                    match &result {
+                        Ok((p, o)) => {
+                            self.toast_error(format!(
+                                "{} · p{} o{}",
+                                ui_kit::t!("Sent", "已发送"),
+                                p,
+                                o
+                            ));
+                            // 发送后自动刷新消息列表
+                            if !topic.is_empty() {
+                                let tx2 = self.event_tx.clone();
+                                let svc2 = self.service.clone();
+                                let tid2 = tab_id.clone();
+                                net::spawn(async move {
+                                    let r2 = svc2
+                                        .kafka_consume_recent(&conn_id, &topic, 200, 5)
+                                        .await;
+                                    let _ = tx2.send(BgEvent::KafkaMsgsLoaded {
+                                        tab_id: tid2,
+                                        result: r2,
                                     });
-                                }
+                                });
                             }
-                            Err(e) => self.toast_error(e.clone()),
+                        }
+                        Err(e) => self.toast_error(e.clone()),
+                    }
+                    continue;
+                }
+                BgEvent::KafkaGroupsLoaded { tab_id, result } => {
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        if let TabKind::Kafka(k) = &mut t.kind {
+                            match result {
+                                Ok(g) => {
+                                    k.groups = Some(g);
+                                    k.groups_open = true;
+                                }
+                                Err(e) => self.toast_error(e),
+                            }
                         }
                     }
                     continue;
                 }
-                BgEvent::KafkaGroupsLoaded { result, .. } => {
-                    if let Some(k) = self.kafka_tab.as_mut() {
-                        match result {
-                            Ok(g) => {
-                                k.groups = Some(g);
-                                k.groups_open = true;
-                            }
-                            Err(e) => self.toast_error(e),
+                BgEvent::KafkaTopicCreated { tab_id, result } => {
+                    let _ = self.kafka_set(&tab_id, |k| {
+                        k.topic_busy = false;
+                        k.new_open = false;
+                        k.drop_arm = false;
+                    });
+                    match &result {
+                        Ok(_) => {
+                            self.toast_error(ui_kit::t!("Topic created", "已创建 topic").to_string());
+                            self.kafka_reload_topics(&tab_id);
                         }
+                        Err(e) => self.toast_error(e.clone()),
+                    }
+                    continue;
+                }
+                BgEvent::KafkaTopicDeleted { tab_id, result } => {
+                    let keep = match self.kafka_state(&tab_id) {
+                        Some((_, sel, ..)) => sel.unwrap_or_default(),
+                        None => String::new(),
+                    };
+                    let _ = self.kafka_set(&tab_id, |k| {
+                        k.topic_busy = false;
+                        k.drop_arm = false;
+                    });
+                    match &result {
+                        Ok(_) => {
+                            self.toast_error(format!(
+                                "{} {keep}",
+                                ui_kit::t!("Topic deleted", "已删除 topic")
+                            ));
+                            let _ = self.kafka_set(&tab_id, |k| {
+                                if k.selected.as_deref() == Some(keep.as_str()) {
+                                    k.selected = None;
+                                    k.msgs.clear();
+                                }
+                            });
+                            self.kafka_reload_topics(&tab_id);
+                        }
+                        Err(e) => self.toast_error(e.clone()),
                     }
                     continue;
                 }

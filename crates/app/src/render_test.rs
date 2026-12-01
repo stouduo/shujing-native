@@ -187,10 +187,6 @@ fn test_app(tabs: Vec<Tab>, active_tab: usize) -> ShujingApp {
         mongo_import: None,
         save_result_modal: None,
         redis_info: None,
-        rabbit_tab: None,
-        kv_tab: None,
-        mqtt_tab: None,
-        kafka_tab: None,
         transfer: None,
         backup: None,
         plugin_run: None,
@@ -762,33 +758,29 @@ fn render_mongo_v2_modals() {
     });
 
     // 1b) Kafka 控制台空态(topic 下拉+发送区+空消息提示)
-    let mut app = test_app(vec![], 0);
-    app.kafka_tab = Some(crate::app::KafkaTab {
-        conn_id: "c1".into(),
-        topics: vec!["orders".into(), "payments".into()],
-        selected: Some("orders".into()),
-        msgs: Vec::new(),
-        loading: false,
-        error: None,
-        send_key: String::new(),
-        send_payload: String::new(),
-        sending: false,
-        groups: None,
-        groups_open: false,
-        frozen: 0,
-        new_open: false,
-        new_name: String::new(),
-        new_parts: "1".into(),
-        new_repl: "1".into(),
-        drop_arm: false,
-        topic_busy: false,
-    });
     let tabs = vec![Tab {
         id: "k1".into(),
         title: "Kafka 控制台".into(),
-        kind: TabKind::Kafka(
-            app.kafka_tab.as_ref().unwrap().clone_shell("k1"),
-        ),
+        kind: TabKind::Kafka(crate::app::KafkaTab {
+            conn_id: "c1".into(),
+            topics: vec!["orders".into(), "payments".into()],
+            selected: Some("orders".into()),
+            msgs: Vec::new(),
+            loading: false,
+            error: None,
+            send_key: String::new(),
+            send_payload: String::new(),
+            sending: false,
+            groups: None,
+            groups_open: false,
+            frozen: 0,
+            new_open: false,
+            new_name: String::new(),
+            new_parts: "1".into(),
+            new_repl: "1".into(),
+            drop_arm: false,
+            topic_busy: false,
+        }),
     }];
     let app2 = test_app(tabs, 0);
     let app2 = std::cell::RefCell::new(app2);
@@ -12298,4 +12290,197 @@ fn sessions_tab_receives_loaded_rows_and_kill_result() {
         unreachable!()
     };
     assert!(s.loading, "终止后应触发重拉(loading 循环)");
+}
+
+/// 真机暴露的既有缺陷修复验证:四个控制台(KV/MQTT/Rabbit/Kafka)与 Session
+/// 同一套「主副本+clone_shell 空壳」架构——事件写主副本(标签永远空白),
+/// 交互读主副本(用户输入写在标签上,主副本里永远没有→发送按钮静默失败)。
+/// 修复=状态唯一活在标签里:事件按 tab_id 落标签、交互从标签读写。
+/// 这条测试锁住数据落地与交互读写的整条链
+#[test]
+fn console_tabs_receive_events_and_read_user_input() {
+    use crate::app::BgEvent;
+    let ctx = egui::Context::default();
+
+    // --- KV:列表事件落标签 + busy 标志写标签 ---
+    let mut app = full_app("role");
+    app.open_kv("c1");
+    let tab_id = app
+        .tabs
+        .iter()
+        .find(|t| matches!(&t.kind, TabKind::Kv(_)))
+        .unwrap()
+        .id
+        .clone();
+    app.event_tx
+        .send(BgEvent::KvLoaded {
+            tab_id: tab_id.clone(),
+            result: Ok(vec![shujing_core::kv::KvEntry {
+                key: "cfg/limit".into(),
+                value: "100".into(),
+                binary: false,
+            }]),
+        })
+        .unwrap();
+    app.drain_events(&ctx);
+    let k = kv_of(&app, &tab_id);
+    assert_eq!(k.entries.len(), 1, "KV 列表应落到标签(修复前写死副本,面板空白)");
+    assert!(!k.loading);
+    app.kv_save(&tab_id, "cfg/limit", "200");
+    let k = kv_of(&app, &tab_id);
+    assert!(k.busy, "保存的 busy 标志应写在标签上(修复前写死副本,防重入门失效)");
+    drop(app);
+
+    // --- MQTT:采样事件落标签 + 发布读标签上的 payload ---
+    let mut app = full_app("role");
+    app.open_mqtt("c1");
+    let tab_id = app
+        .tabs
+        .iter()
+        .find(|t| matches!(&t.kind, TabKind::Mqtt(_)))
+        .unwrap()
+        .id
+        .clone();
+    app.event_tx
+        .send(BgEvent::MqttBrowseDone {
+            tab_id: tab_id.clone(),
+            result: Ok(vec![shujing_core::mqtt::MqttMsg {
+                topic: "shop/orders".into(),
+                payload: "hello".into(),
+                bytes: 5,
+                retained: false,
+                binary: false,
+            }]),
+        })
+        .unwrap();
+    app.drain_events(&ctx);
+    let m = mqtt_of(&app, &tab_id);
+    assert_eq!(m.topics.len(), 1, "MQTT 采样应落到标签(修复前写死副本)");
+    assert_eq!(m.selected.as_deref(), Some("shop/orders"));
+    // 用户在标签上填 payload(界面输入写的是标签),发布必须从这里读到
+    if let TabKind::Mqtt(m) = &mut app
+        .tabs
+        .iter_mut()
+        .find(|t| t.id == tab_id)
+        .unwrap()
+        .kind
+    {
+        m.pub_payload = "新订单".into();
+    }
+    app.mqtt_publish(&tab_id, "shop/orders", false);
+    let m = mqtt_of(&app, &tab_id);
+    assert!(m.sending, "发布应读到标签上的 payload 并置 sending(修复前读死副本的空 payload,静默失败)");
+    drop(app);
+
+    // --- Rabbit:队列事件落标签 ---
+    let mut app = full_app("role");
+    app.open_rabbit("c1");
+    let tab_id = app
+        .tabs
+        .iter()
+        .find(|t| matches!(&t.kind, TabKind::Rabbit(_)))
+        .unwrap()
+        .id
+        .clone();
+    app.event_tx
+        .send(BgEvent::RabbitQueuesLoaded {
+            tab_id: tab_id.clone(),
+            result: Ok((
+                shujing_core::rabbit::RabbitOverview {
+                    version: "3.13".into(),
+                    queue_count: 2,
+                    msg_total: 7,
+                    connections: 1,
+                },
+                vec![shujing_core::rabbit::RabbitQueue {
+                    name: "orders".into(),
+                    vhost: "/".into(),
+                    messages: 5,
+                    messages_ready: 5,
+                    messages_unacked: 0,
+                    consumers: 1,
+                    queue_type: "classic".into(),
+                }],
+            )),
+        })
+        .unwrap();
+    app.drain_events(&ctx);
+    let r = rabbit_of(&app, &tab_id);
+    assert_eq!(r.queues.len(), 1, "Rabbit 队列表应落到标签(修复前写死副本)");
+    assert!(r.overview.is_some());
+    drop(app);
+
+    // --- Kafka:topic 事件落标签 + 发送读标签上的选中与 payload ---
+    let mut app = full_app("role");
+    app.open_kafka("c1");
+    let tab_id = app
+        .tabs
+        .iter()
+        .find(|t| matches!(&t.kind, TabKind::Kafka(_)))
+        .unwrap()
+        .id
+        .clone();
+    // 初始加载(带 tab_id)走同一事件
+    app.event_tx
+        .send(BgEvent::KafkaTopicsLoaded {
+            tab_id: tab_id.clone(),
+            conn_id: "c1".into(),
+            result: Ok(vec![shujing_core::kafka::TopicInfo {
+                name: "orders".into(),
+                partitions: 3,
+                replicas: 1,
+            }]),
+        })
+        .unwrap();
+    app.drain_events(&ctx);
+    let k = kafka_of(&app, &tab_id);
+    assert_eq!(k.topics, vec!["orders".to_string()], "Kafka topics 应落到标签(修复前写死副本)");
+    assert_eq!(k.selected.as_deref(), Some("orders"), "首个 topic 自动选中");
+    // 用户在标签上填发送内容
+    if let TabKind::Kafka(k) = &mut app
+        .tabs
+        .iter_mut()
+        .find(|t| t.id == tab_id)
+        .unwrap()
+        .kind
+    {
+        k.send_payload = "订单事件".into();
+    }
+    app.kafka_send(&tab_id);
+    let k = kafka_of(&app, &tab_id);
+    assert!(k.sending, "发送应读到标签上的选中与 payload 并置 sending(修复前读死副本,静默失败)");
+}
+
+fn kv_of<'a>(app: &'a ShujingApp, tab_id: &str) -> &'a crate::app::KvTab {
+    match &app
+        .tabs
+        .iter()
+        .find(|t| t.id == tab_id)
+        .unwrap()
+        .kind
+    {
+        TabKind::Kv(k) => k,
+        _ => unreachable!(),
+    }
+}
+
+fn mqtt_of<'a>(app: &'a ShujingApp, tab_id: &str) -> &'a crate::app::MqttTab {
+    match &app.tabs.iter().find(|t| t.id == tab_id).unwrap().kind {
+        TabKind::Mqtt(m) => m,
+        _ => unreachable!(),
+    }
+}
+
+fn rabbit_of<'a>(app: &'a ShujingApp, tab_id: &str) -> &'a crate::app::RabbitTab {
+    match &app.tabs.iter().find(|t| t.id == tab_id).unwrap().kind {
+        TabKind::Rabbit(r) => r,
+        _ => unreachable!(),
+    }
+}
+
+fn kafka_of<'a>(app: &'a ShujingApp, tab_id: &str) -> &'a crate::app::KafkaTab {
+    match &app.tabs.iter().find(|t| t.id == tab_id).unwrap().kind {
+        TabKind::Kafka(k) => k,
+        _ => unreachable!(),
+    }
 }
