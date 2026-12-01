@@ -544,3 +544,118 @@ pub async fn count(
         .map(|n| n.max(0) as u64)
         .unwrap_or(0))
 }
+
+/// 会话面板的 DMV 查询:sys.dm_exec_sessions ⋈ sys.dm_exec_requests ⋈ 当前语句文本。
+/// 列位置与 [`session_from_row`] 的取值一一对应;数值列一律 CAST 成文本——整型列的
+/// 宽度随引擎版本变(实测 blocking_session_id 是 INT、session_id 是 SMALLINT),
+/// 驱动按类型取值,宽度对不上会出错。
+///
+/// - command:有请求 = 请求状态(running / suspended),没有 = 会话状态(sleeping)
+/// - secs:有请求 = 已运行秒数,否则 = 上次请求结束以来的空闲秒数(与 MySQL
+///   processlist 的 Time 同义)
+/// - stmt:批次里的当前语句(按偏移取;statement_end_offset = -1 表示到批末)
+/// - 系统会话(is_user_process = 0)与这条控制连接自己不列
+pub const SESSIONS_SQL: &str = "SELECT CAST(s.session_id AS NVARCHAR(32)) AS session_id, \
+ s.login_name, COALESCE(s.host_name, '') AS host_name, \
+ COALESCE(DB_NAME(s.database_id), '') AS db, COALESCE(r.status, s.status) AS status, \
+ CAST(COALESCE(DATEDIFF(SECOND, r.start_time, GETDATE()), \
+ DATEDIFF(SECOND, s.last_request_end_time, GETDATE())) AS NVARCHAR(32)) AS secs, \
+ COALESCE(r.wait_type, '') AS wait_type, \
+ CAST(COALESCE(CAST(r.blocking_session_id AS INT), 0) AS NVARCHAR(32)) AS blocking, \
+ CAST(CASE WHEN t.text IS NULL THEN '' ELSE \
+ SUBSTRING(t.text, r.statement_start_offset / 2 + 1, \
+ ((CASE r.statement_end_offset WHEN -1 THEN DATALENGTH(t.text) ELSE r.statement_end_offset END) \
+ - r.statement_start_offset) / 2 + 1) END AS NVARCHAR(4000)) AS stmt \
+ FROM sys.dm_exec_sessions s \
+ LEFT JOIN sys.dm_exec_requests r ON r.session_id = s.session_id \
+ OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) t \
+ WHERE s.is_user_process = 1 AND s.session_id <> @@SPID \
+ ORDER BY COALESCE(CAST(r.start_time AS DATE), '19000101') DESC, s.session_id";
+
+/// 没有 VIEW SERVER STATE 权限时,上面的 DMV 不报错、只是静默只剩自己的会话
+/// (实测低权限登录返回 0 行)——面板会显示"没有其他活动会话",是假话。
+/// 列表前先问这一句,为 0 就如实报权限不足
+pub(crate) const SESSIONS_PERM_SQL: &str =
+    "SELECT HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER STATE')";
+
+/// DMV 行 → SessionInfo。`get` 按列下标取文本(调用方包驱动的 Row);
+/// state = 等待类型,被别的会话阻塞时附上阻塞者
+pub(crate) fn session_from_row(get: impl Fn(usize) -> String) -> crate::model::SessionInfo {
+    let id = get(0);
+    let wait = get(6);
+    let blocking: i64 = get(7).parse().unwrap_or(0);
+    let state = match (wait.is_empty(), blocking > 0) {
+        (false, false) => wait,
+        (true, false) => String::new(),
+        (true, true) => i18n::tf!("blocked by {blocking}", "被 {blocking} 阻塞"),
+        (false, true) => i18n::tf!("{wait} · blocked by {blocking}", "{wait} · 被 {blocking} 阻塞"),
+    };
+    crate::model::SessionInfo {
+        db: Some(get(3)).filter(|s| !s.is_empty()),
+        id,
+        user: get(1),
+        host: get(2),
+        command: get(4),
+        time_secs: get(5).parse().unwrap_or(0),
+        state,
+        query: get(8),
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    fn get<'a>(values: &'a [&'a str]) -> impl Fn(usize) -> String + 'a {
+        move |i| values.get(i).copied().unwrap_or("").to_string()
+    }
+
+    /// 行映射取自 24.11 实测形态:运行中的 WAITFOR 会话(请求 suspended、等待类型
+    /// WAITFOR)、空闲会话(sleeping,耗时 = 空闲秒数、无语句)、被阻塞的请求
+    #[test]
+    fn dmv_row_maps_to_session() {
+        let busy = [
+            "54", "sa", "box.local", "sj_sess", "suspended", "2", "WAITFOR", "0",
+            "WAITFOR DELAY '0:00:40'",
+        ];
+        let s = session_from_row(get(&busy));
+        assert_eq!(s.id, "54");
+        assert_eq!(s.user, "sa");
+        assert_eq!(s.host, "box.local");
+        assert_eq!(s.db.as_deref(), Some("sj_sess"));
+        assert_eq!(s.command, "suspended");
+        assert_eq!(s.time_secs, 2);
+        assert_eq!(s.state, "WAITFOR");
+        assert_eq!(s.query, "WAITFOR DELAY '0:00:40'");
+
+        let idle = ["51", "sa", "box.local", "master", "sleeping", "350", "", "0", ""];
+        let s = session_from_row(get(&idle));
+        assert_eq!(s.command, "sleeping");
+        assert_eq!(s.time_secs, 350, "空闲会话的耗时 = 空闲秒数");
+        assert!(s.state.is_empty());
+        assert!(s.query.is_empty());
+
+        // 被阻塞:等待类型 + 阻塞者
+        let blocked = ["61", "app", "web01", "", "suspended", "12", "LCK_M_S", "57", "UPDATE t SET a = 1"];
+        let s = session_from_row(get(&blocked));
+        assert_eq!(s.state, "LCK_M_S · 被 57 阻塞");
+        assert!(s.db.is_none(), "没有库上下文 → None");
+        // 解析不出的耗时/阻塞者按 0,不 panic
+        let junk = ["x", "", "", "", "running", "abc", "", "", ""];
+        let s = session_from_row(get(&junk));
+        assert_eq!(s.time_secs, 0);
+        assert!(s.state.is_empty());
+    }
+
+    /// 查询文本里三处实测得来的硬要求:排除控制连接自己、系统会话不列、
+    /// 单语句批的 end_offset = -1 要按 DATALENGTH 收尾;权限探针问的是
+    /// VIEW SERVER STATE
+    #[test]
+    fn sessions_sql_shape() {
+        assert!(SESSIONS_SQL.contains("s.session_id <> @@SPID"), "必须排除控制连接自己");
+        assert!(SESSIONS_SQL.contains("s.is_user_process = 1"), "系统会话不列");
+        assert!(SESSIONS_SQL.contains("WHEN -1 THEN DATALENGTH(t.text)"), "单语句批 end_offset = -1");
+        assert!(SESSIONS_SQL.contains("ORDER BY"), "运行中的在前");
+        assert!(SESSIONS_PERM_SQL.contains("HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER STATE')"));
+    }
+}

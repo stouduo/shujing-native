@@ -1,8 +1,9 @@
-//! ClickHouse 连接器(HTTP 接口 8123):查询 JSONCompact / 结构 system.columns /
+//! ClickHouse 连接器(HTTP 接口 8123):查询 JSONCompact / 结构 system.columns +
+//! system.tables(键)/ system.data_skipping_indices(跳数索引)/ SHOW CREATE TABLE /
 //! 计数 / 建库表清单。reqwest 复用(与 ai.rs 同依赖),无专用驱动。
 //! 事务语义缺失:回写按顺序逐条执行(CH 无 BEGIN;ALTER 变更是异步 mutation)。
 
-use crate::model::{Backend, ColumnDef, TableStructure};
+use crate::model::{Backend, ColumnDef, IndexDef, TableStructure};
 use serde_json::Value;
 
 fn state_of(b: &mut Backend) -> Result<&mut crate::model::ClickHouseState, String> {
@@ -257,11 +258,170 @@ pub async fn structure(
             comment: get(3).unwrap_or_default(),
         });
     }
+    // 索引列表与建表语句。表不存在时列查询只是空集(system.columns 没有行),
+    // SHOW CREATE TABLE 才会报错——结构页因此报"不存在"而不是给一份空列清单
+    let (sorting_key, primary_key, partition_key) = key_row(st, db, table).await?;
+    let skips = skip_indexes(st, db, table).await?;
+    let ddl = show_create(st, db, table).await?;
     Ok(TableStructure {
         columns,
-        indexes: vec![],
-        ddl: String::new(),
+        indexes: assemble_indexes(&primary_key, &sorting_key, &partition_key, &skips),
+        ddl,
     })
+}
+
+/// 跳数索引行(system.data_skipping_indices):type_full 带参数(bloom_filter(0.01)),
+/// type 只是裸名;22.x 之前的服务器没有 type_full 列,退回裸名
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkipIndex {
+    pub name: String,
+    pub type_full: String,
+    pub expr: String,
+    pub granularity: String,
+}
+
+/// 键与跳数索引 → 结构页的索引列表:主键 / 排序键(与主键不同才单列) / 分区键 /
+/// 跳数索引(按传入顺序)。MergeTree 没有唯一约束,unique 一律 false。
+/// system.tables 里的键是不带括号的逗号串(建表写 ORDER BY (id, name) 存成 "id, name");
+/// 跳数索引排成「表达式 · 完整类型 · GRANULARITY 粒度」,与建表语句的
+/// INDEX name expr TYPE type GRANULARITY n 同序
+pub fn assemble_indexes(
+    primary_key: &str,
+    sorting_key: &str,
+    partition_key: &str,
+    skips: &[SkipIndex],
+) -> Vec<IndexDef> {
+    let row = |name: &str, columns: &str| IndexDef {
+        name: name.into(),
+        columns: columns.trim().to_string(),
+        unique: false,
+    };
+    let mut out = Vec::new();
+    if !primary_key.trim().is_empty() {
+        out.push(row("PRIMARY KEY", primary_key));
+    }
+    if !sorting_key.trim().is_empty() && sorting_key.trim() != primary_key.trim() {
+        out.push(row("ORDER BY", sorting_key));
+    }
+    if !partition_key.trim().is_empty() {
+        out.push(row("PARTITION BY", partition_key));
+    }
+    for s in skips {
+        out.push(IndexDef {
+            name: s.name.clone(),
+            columns: format!(
+                "{} · {} · GRANULARITY {}",
+                s.expr, s.type_full, s.granularity
+            ),
+            unique: false,
+        });
+    }
+    out
+}
+
+fn cell(r: &[Option<String>], i: usize) -> String {
+    r.get(i).cloned().flatten().unwrap_or_default()
+}
+
+/// system.tables 一行(name, engine, sorting_key, primary_key, partition_key)
+/// → (sorting_key, primary_key, partition_key);没有行(或没有键的引擎)全是空串
+pub(crate) fn parse_key_row(body: &str) -> Result<(String, String, String), String> {
+    let (_, _, rows, _) = parse_json_compact(body, 5)?;
+    Ok(rows
+        .first()
+        .map(|r| (cell(r, 2), cell(r, 3), cell(r, 4)))
+        .unwrap_or_default())
+}
+
+/// system.data_skipping_indices 行(name, type_full, expr, granularity)→ 跳数索引
+pub(crate) fn parse_skip_rows(body: &str) -> Result<Vec<SkipIndex>, String> {
+    let (_, _, rows, _) = parse_json_compact(body, 10_000)?;
+    Ok(rows
+        .iter()
+        .map(|r| SkipIndex {
+            name: cell(r, 0),
+            type_full: cell(r, 1),
+            expr: cell(r, 2),
+            granularity: cell(r, 3),
+        })
+        .collect())
+}
+
+/// 表的排序键 / 主键 / 分区键(system.tables;没有键的引擎给空串)
+async fn key_row(
+    st: &crate::model::ClickHouseState,
+    database: &str,
+    table: &str,
+) -> Result<(String, String, String), String> {
+    let sql = format!(
+        "SELECT name, engine, sorting_key, primary_key, partition_key \
+         FROM system.tables WHERE database = '{}' AND name = '{}' FORMAT JSONCompact",
+        ch_quote(database),
+        ch_quote(table)
+    );
+    parse_key_row(&exec_text(st, &sql, None).await?)
+}
+
+/// 表的跳数索引(INDEX … TYPE … GRANULARITY …)。type_full 带参数(bloom_filter(0.01)),
+/// 但 22.x 之前的服务器没有这一列:报「未知标识符」就退回裸名 type
+async fn skip_indexes(
+    st: &crate::model::ClickHouseState,
+    database: &str,
+    table: &str,
+) -> Result<Vec<SkipIndex>, String> {
+    match skip_index_rows(st, database, table, "type_full").await {
+        Ok(rows) => Ok(rows),
+        Err(e) if is_unknown_identifier(&e) => skip_index_rows(st, database, table, "type").await,
+        Err(e) => Err(e),
+    }
+}
+
+/// 跳数索引查询本体:`type_col` 是类型列名(type_full 或退回的 type)
+async fn skip_index_rows(
+    st: &crate::model::ClickHouseState,
+    database: &str,
+    table: &str,
+    type_col: &str,
+) -> Result<Vec<SkipIndex>, String> {
+    let sql = format!(
+        "SELECT name, {type_col}, expr, granularity \
+         FROM system.data_skipping_indices WHERE database = '{}' AND table = '{}' ORDER BY name FORMAT JSONCompact",
+        ch_quote(database),
+        ch_quote(table)
+    );
+    parse_skip_rows(&exec_text(st, &sql, None).await?)
+}
+
+/// ClickHouse 的「未知标识符」报错(HTTP 接口原文:
+/// "Code: 47. DB::Exception: Unknown expression identifier … (UNKNOWN_IDENTIFIER)")
+pub(crate) fn is_unknown_identifier(err: &str) -> bool {
+    err.contains("UNKNOWN_IDENTIFIER")
+}
+
+/// SHOW CREATE TABLE:服务器给的原始语句(视图返回 CREATE VIEW),可直接执行。
+/// 单列 statement,一行
+pub async fn show_create(
+    st: &crate::model::ClickHouseState,
+    database: &str,
+    table: &str,
+) -> Result<String, String> {
+    let sql = format!(
+        "SHOW CREATE TABLE {}.{} FORMAT JSONCompact",
+        ch_ident(database),
+        ch_ident(table)
+    );
+    let body = exec_text(st, &sql, None).await?;
+    let (_, _, rows, _) = parse_json_compact(&body, 2)?;
+    rows.first()
+        .and_then(|r| r.first())
+        .cloned()
+        .flatten()
+        .ok_or_else(|| {
+            i18n::tf!(
+                "{database}.{table} has no create statement",
+                "{database}.{table} 没有建表语句"
+            )
+        })
 }
 
 pub async fn count(
@@ -343,5 +503,183 @@ mod ch_tests {
     fn urlencode_basic() {
         assert_eq!(urlencode("a b&c"), "a%20b%26c");
         assert_eq!(urlencode("数据库"), "%E6%95%B0%E6%8D%AE%E5%BA%93");
+    }
+
+    fn skip(name: &str, type_full: &str, expr: &str, g: &str) -> SkipIndex {
+        SkipIndex {
+            name: name.into(),
+            type_full: type_full.into(),
+            expr: expr.into(),
+            granularity: g.into(),
+        }
+    }
+
+    /// 索引列表的拼装:主键 / 排序键(与主键相同时不重复列) / 分区键 / 跳数索引;
+    /// 没有键的引擎给空列表。键文本取 system.tables 原样(不带括号的逗号串)
+    #[test]
+    fn assemble_index_rows() {
+        let skips = [
+            skip("idx_brand", "bloom_filter(0.01)", "brand", "2"),
+            skip("idx_d", "minmax", "d", "1"),
+        ];
+        let ix = assemble_indexes("id, name", "id, name, ts", "toYYYYMM(d)", &skips);
+        let names: Vec<&str> = ix.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["PRIMARY KEY", "ORDER BY", "PARTITION BY", "idx_brand", "idx_d"]);
+        assert_eq!(ix[0].columns, "id, name");
+        assert_eq!(ix[1].columns, "id, name, ts");
+        assert_eq!(ix[2].columns, "toYYYYMM(d)");
+        assert_eq!(ix[3].columns, "brand · bloom_filter(0.01) · GRANULARITY 2");
+        assert_eq!(ix[4].columns, "d · minmax · GRANULARITY 1");
+        assert!(ix.iter().all(|i| !i.unique), "MergeTree 没有唯一约束");
+
+        // 只写 ORDER BY id:主键就是排序键,只出一行 PRIMARY KEY;无分区键
+        let ix = assemble_indexes("id", "id", "", &[]);
+        assert_eq!(ix.len(), 1, "{ix:?}");
+        assert_eq!((ix[0].name.as_str(), ix[0].columns.as_str()), ("PRIMARY KEY", "id"));
+        // 显式不分区也是声明:PARTITION BY tuple() 照列
+        let ix = assemble_indexes("id", "id", "tuple()", &[]);
+        assert_eq!(ix[1].name, "PARTITION BY");
+        // 没有键的引擎(Memory / 视图)
+        assert!(assemble_indexes("", "", "", &[]).is_empty());
+        // 首尾空白不该漏进展示文本
+        let ix = assemble_indexes(" id ", "", "", &[]);
+        assert_eq!(ix[0].columns, "id");
+    }
+
+    /// 系统表 JSONCompact 行 → 键与跳数索引。夹具取自 24.8 容器原文:type_full 带参数、
+    /// granularity 是 UInt64;空表 / 无行全是空值
+    #[test]
+    fn parse_key_and_skip_rows() {
+        let key = r#"{"meta":[{"name":"name","type":"String"},{"name":"engine","type":"String"},{"name":"sorting_key","type":"String"},{"name":"primary_key","type":"String"},{"name":"partition_key","type":"String"}],"data":[["sj_probe","MergeTree","id, name, ts","id, name","toYYYYMM(d)"]],"rows":1}"#;
+        assert_eq!(parse_key_row(key).unwrap(), ("id, name, ts".to_string(), "id, name".to_string(), "toYYYYMM(d)".to_string()));
+        let none = r#"{"meta":[],"data":[],"rows":0}"#;
+        assert_eq!(parse_key_row(none).unwrap(), Default::default());
+        assert!(parse_key_row("boom").is_err());
+
+        let skip_body = r#"{"meta":[{"name":"name","type":"String"},{"name":"type_full","type":"String"},{"name":"expr","type":"String"},{"name":"granularity","type":"UInt64"}],"data":[["idx_brand","bloom_filter(0.01)","brand","2"],["idx_d","minmax","d","1"]]}"#;
+        assert_eq!(
+            parse_skip_rows(skip_body).unwrap(),
+            [
+                skip("idx_brand", "bloom_filter(0.01)", "brand", "2"),
+                skip("idx_d", "minmax", "d", "1"),
+            ]
+        );
+        assert!(parse_skip_rows(r#"{"meta":[],"data":[],"rows":0}"#).unwrap().is_empty());
+        // 老服务器退回 type 列时位置一样,只是类型不带参数
+        let bare = r#"{"meta":[],"data":[["idx_brand","bloom_filter","brand","2"]]}"#;
+        assert_eq!(parse_skip_rows(bare).unwrap(), [skip("idx_brand", "bloom_filter", "brand", "2")]);
+    }
+
+    /// 「未知标识符」判定只认 ClickHouse 自己的符号名:别的错误(权限/语法/连接)
+    /// 不能触发退回查询,否则会把真错误吞成"没有跳数索引"
+    #[test]
+    fn unknown_identifier_detection() {
+        assert!(is_unknown_identifier(
+            "Code: 47. DB::Exception: Unknown expression identifier 'type_full' in scope SELECT ... (UNKNOWN_IDENTIFIER) (version 24.8.14.39 (official build))"
+        ));
+        assert!(!is_unknown_identifier("Code: 497. DB::Exception: Not enough privileges (ACCESS_DENIED)"));
+        assert!(!is_unknown_identifier("Code: 62. DB::Exception: Syntax error (SYNTAX_ERROR)"));
+        assert!(!is_unknown_identifier("error sending request"));
+        assert!(!is_unknown_identifier(""));
+    }
+
+    /// ClickHouse 实连:结构页的索引列表(主键 / 排序键 / 分区键 / 跳数索引)与
+    /// SHOW CREATE TABLE。键与索引的真实存储形态(不带括号的逗号串、type_full 带参数)
+    /// 只有真库说得清。需本机容器:podman start shujing-clickhouse
+    /// `SHUJING_LIVE_DB=1 cargo test -p shujing-core -- --ignored live_clickhouse`
+    #[tokio::test]
+    #[ignore]
+    async fn live_clickhouse_structure_indexes_and_ddl() {
+        if std::env::var("SHUJING_LIVE_DB").is_err() {
+            return;
+        }
+        let st = crate::model::ClickHouseState {
+            base: "http://127.0.0.1:8124".into(),
+            auth: Some(("default".into(), "clickhouse-test-1234".into())),
+            http: reqwest::Client::new(),
+        };
+        let run = |sql: String| {
+            let st = &st;
+            async move { query(st, &sql, None, 10).await }
+        };
+        for t in ["sj_idx", "sj_idx_copy", "sj_mem", "sj_v"] {
+            let _ = run(format!("DROP TABLE IF EXISTS {t}")).await;
+        }
+        run("CREATE TABLE sj_idx (\
+             id UInt32, name String, brand String, d Date, ts DateTime, \
+             INDEX idx_brand brand TYPE bloom_filter(0.01) GRANULARITY 2, \
+             INDEX idx_d d TYPE minmax GRANULARITY 1) \
+             ENGINE = MergeTree PARTITION BY toYYYYMM(d) \
+             PRIMARY KEY (id, name) ORDER BY (id, name, ts) SETTINGS index_granularity = 8192"
+            .into())
+            .await
+            .unwrap();
+        run("CREATE TABLE sj_mem (id UInt32) ENGINE = Memory".into()).await.unwrap();
+
+        let s = structure(&st, Some("default"), "sj_idx").await.unwrap();
+        let names: Vec<&str> = s.indexes.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["PRIMARY KEY", "ORDER BY", "PARTITION BY", "idx_brand", "idx_d"], "索引行顺序:键在前、跳数索引按名序");
+        let cols: Vec<&str> = s.indexes.iter().map(|i| i.columns.as_str()).collect();
+        assert_eq!(
+            cols,
+            [
+                "id, name",
+                "id, name, ts",
+                "toYYYYMM(d)",
+                "brand · bloom_filter(0.01) · GRANULARITY 2",
+                "d · minmax · GRANULARITY 1",
+            ],
+            "跳数索引:表达式 · 完整类型(含参数)· 粒度"
+        );
+        assert!(s.indexes.iter().all(|i| !i.unique), "MergeTree 没有唯一约束");
+        assert!(s.ddl.starts_with("CREATE TABLE default.sj_idx\n"), "{}", s.ddl);
+        assert!(s.ddl.contains("INDEX idx_brand brand TYPE bloom_filter(0.01) GRANULARITY 2"), "{}", s.ddl);
+        assert!(s.ddl.contains("ORDER BY (id, name, ts)"), "{}", s.ddl);
+        // 列上的主键标记照旧:PRIMARY KEY 子句里的两列
+        let pri: Vec<&str> = s.columns.iter().filter(|c| c.key == "PRI").map(|c| c.name.as_str()).collect();
+        assert_eq!(pri, ["id", "name"]);
+
+        // 建表语句可直接执行:改名回建,结构与语句逐项一致
+        let ddl_copy = s.ddl.replacen("CREATE TABLE default.sj_idx", "CREATE TABLE default.sj_idx_copy", 1);
+        assert_ne!(ddl_copy, s.ddl, "改名必须命中");
+        run(ddl_copy).await.unwrap();
+        let c = structure(&st, Some("default"), "sj_idx_copy").await.unwrap();
+        assert_eq!(c.columns.len(), s.columns.len());
+        assert_eq!(c.indexes.len(), s.indexes.len());
+        assert_eq!(c.ddl, s.ddl.replacen("default.sj_idx", "default.sj_idx_copy", 1), "{}", c.ddl);
+
+        // 无键无索引的引擎:空列表(界面说"没有索引"),建表语句照常
+        let m = structure(&st, Some("default"), "sj_mem").await.unwrap();
+        assert!(m.indexes.is_empty(), "{:?}", m.indexes);
+        assert!(m.ddl.contains("ENGINE = Memory"), "{}", m.ddl);
+        // 视图:SHOW CREATE TABLE 返回 CREATE VIEW,没有索引
+        run("CREATE VIEW sj_v AS SELECT * FROM sj_mem".into()).await.unwrap();
+        let v = structure(&st, Some("default"), "sj_v").await.unwrap();
+        assert!(v.indexes.is_empty(), "{:?}", v.indexes);
+        assert!(v.ddl.starts_with("CREATE VIEW default.sj_v"), "{}", v.ddl);
+        // 不存在的表:建表语句报错而不是悄悄给空串
+        let miss = structure(&st, Some("default"), "sj_nope").await;
+        assert!(miss.is_err(), "{miss:?}");
+
+        // 老服务器的退回路径:24.8 有 type_full 列,触发不了退回条件,只能把退回用的
+        // 那条查询(裸名 type 列)原样跑真;再查一个不存在的列,确认报错形态真被
+        // is_unknown_identifier 认出来,而语法错误不会被当成"该退回了"
+        let bare = skip_index_rows(&st, "default", "sj_idx", "type").await.unwrap();
+        assert_eq!(
+            bare,
+            [
+                skip("idx_brand", "bloom_filter", "brand", "2"),
+                skip("idx_d", "minmax", "d", "1"),
+            ]
+        );
+        let err = skip_index_rows(&st, "default", "sj_idx", "no_such_col").await.unwrap_err();
+        assert!(is_unknown_identifier(&err), "{err}");
+        // 语法错误(不是"缺列")原样报出,不触发退回
+        let err = skip_index_rows(&st, "default", "sj_idx", "name FROM").await.unwrap_err();
+        assert!(!is_unknown_identifier(&err), "{err}");
+
+        for t in ["sj_idx", "sj_idx_copy", "sj_mem", "sj_v"] {
+            run(format!("DROP TABLE IF EXISTS {t}")).await.unwrap();
+        }
     }
 }

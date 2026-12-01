@@ -39,22 +39,10 @@ fn conn_context_menu(
         },
     );
     if online {
-        // 会话面板/数据字典仅 SQL 型(MySQL/PG 优先实现;其余 SQL 型只给数据字典)
-        let sql_dict = matches!(
-            db_type,
-            shujing_core::DbType::MySql
-                | shujing_core::DbType::Postgres
-                | shujing_core::DbType::Sqlite
-                | shujing_core::DbType::DuckDB
-                | shujing_core::DbType::Mssql
-                | shujing_core::DbType::ClickHouse
-        );
-        let sessions_ok = matches!(
-            db_type,
-            shujing_core::DbType::MySql | shujing_core::DbType::Postgres
-        );
         let caps = db_type.caps();
-        if sessions_ok {
+        // 会话面板/数据字典按能力位走;数据字典覆盖全部 SQL 型
+        let sql_dict = caps.schema;
+        if caps.sessions {
             item(ui, "sessions", ui_kit::t!("Sessions Panel…", "会话面板…"));
         }
         if sql_dict {

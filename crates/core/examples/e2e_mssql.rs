@@ -1,7 +1,8 @@
 //! SQL Server 全链路 E2E(直调 Service):连接/库/表/视图/结构(主键、nvarchar
 //! 字符数、多索引列不重复、索引列表、拼装 DDL 改名回建逐项比对)/计数/查询(各类型的值文本、列类型、NULL、空结果集
 //! 列头、截断、多语句取首集、错误上报、写语句影响行数)/单元格回写(中文、置
-//! NULL、新增、删除、出错回滚且不留悬挂事务)/跨库限定回写。
+//! NULL、新增、删除、出错回滚且不留悬挂事务)/跨库限定回写/会话面板(列表形态、
+//! 仅中断语句如实报不支持、KILL 真打断长查询、低权限登录报权限不足)。
 //! 运行:先起本机容器(见 crates/core/src/exec.rs 的 live_mssql 测试注释),然后
 //! cargo run -p shujing-core --example e2e_mssql
 //! 连接参数可用环境变量覆盖:E2E_MSSQL_HOST/E2E_MSSQL_PORT/E2E_MSSQL_USER/E2E_MSSQL_PASS
@@ -712,6 +713,135 @@ async fn main() {
     match service.count_rows("e2e-mssql", "users").await {
         Ok(4) => pass("tpl_target_db", "原表 4 行还在(操作落在选中的库)"),
         other => fail("tpl_target_db", &format!("{other:?}")),
+    }
+
+    // 17c) 会话面板(控制连接,不占池连接)。列表形态 / 权限 / 终止语义只有真库说得清:
+    // 低权限登录查 DMV 静默 0 行;SQL Server 没有只中断语句的命令,KILL 即断会话
+    {
+        let raw = |u: &'static str, p: &'static str| {
+            let host = host.clone();
+            async move {
+                let tcp = tokio::net::TcpStream::connect((host.as_str(), port)).await.expect("raw tcp");
+                let mut cfg = tiberius::Config::new();
+                cfg.host(host.as_str());
+                cfg.port(port);
+                cfg.authentication(tiberius::AuthMethod::sql_server(u, p));
+                cfg.trust_cert();
+                tiberius::Client::connect(cfg, tcp.compat_write()).await.expect("raw mssql conn")
+            }
+        };
+        // 池外一条会话跑长语句
+        let mut busy = raw("sa", "Shujing#2026test").await;
+        let sid = busy
+            .simple_query("SELECT @@SPID AS spid")
+            .await
+            .unwrap()
+            .into_first_result()
+            .await
+            .unwrap()[0]
+            .get::<i32, _>(0)
+            .unwrap()
+            .to_string();
+        // WAITFOR DELAY 的时间串最大 23:59:59('0:00:60' 是语法错,长查询会瞬间失败)
+        let err_slot = std::sync::Arc::new(std::sync::Mutex::new(None::<Result<(), String>>));
+        let slot2 = err_slot.clone();
+        let busy_task = tokio::spawn(async move {
+            let r = busy.simple_query("WAITFOR DELAY '0:00:45'").await.map(|_| ()).map_err(|e| e.to_string());
+            *slot2.lock().unwrap() = Some(r);
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        match service.list_sessions("e2e-mssql").await {
+            Ok(rows) => {
+                let pooled = rows.iter().filter(|r| r.db.as_deref() == Some("e2e_mssql")).count();
+                if pooled == 0 {
+                    fail("sessions_list", &format!("池里的连接也应出现在列表: {rows:?}"));
+                }
+                match rows.iter().find(|r| r.id == sid) {
+                    Some(r) => {
+                        // 形态取自实测:WAITFOR 的请求状态 suspended、等待类型 WAITFOR
+                        let ok = r.user == user
+                            && r.command == "suspended"
+                            && r.state == "WAITFOR"
+                            && r.query.contains("WAITFOR DELAY")
+                            && r.time_secs < 30
+                            && r.db.as_deref() == Some("master")
+                            && !r.host.is_empty();
+                        if !ok {
+                            fail("sessions_row", &format!("{r:?}"));
+                        }
+                        pass("sessions_list", &format!("{} rows(含在跑的 spid {sid}, {} 条池连接)", rows.len(), pooled));
+                    }
+                    None => fail("sessions_list", &format!("没看到 spid {sid};共 {} 行: {rows:?}", rows.len())),
+                }
+            }
+            Err(e) => fail("sessions_list", &e),
+        }
+        // 仅中断语句:如实报不支持,且长查询不受影响
+        match service.kill_session("e2e-mssql", &sid, true).await {
+            Err(e) if e.contains("没有只中断语句的命令") => pass("sessions_kill_query_unsupported", &e),
+            Err(e) => fail("sessions_kill_query_unsupported", &e),
+            Ok(_) => fail("sessions_kill_query_unsupported", "不应成功"),
+        }
+        match service.list_sessions("e2e-mssql").await {
+            Ok(rows) if rows.iter().any(|r| r.id == sid) => pass("sessions_still_alive", "长查询还在跑"),
+            other => fail("sessions_still_alive", &format!("{other:?}")),
+        }
+        // 非法 ID:纯数字校验后才裸用
+        match service.kill_session("e2e-mssql", "1; DROP DATABASE e2e_mssql", false).await {
+            Err(e) if e.contains("非法会话 ID") => pass("sessions_kill_illegal", &e),
+            other => fail("sessions_kill_illegal", &format!("{other:?}")),
+        }
+        // 终止会话:长查询被打断、从列表消失
+        match service.kill_session("e2e-mssql", &sid, false).await {
+            Ok(_) => pass("sessions_kill", &format!("KILL {sid}")),
+            Err(e) => fail("sessions_kill", &e),
+        }
+        match tokio::time::timeout(std::time::Duration::from_secs(15), busy_task).await {
+            Ok(_) => match err_slot.lock().unwrap().clone() {
+                Some(Err(msg)) => pass("sessions_kill_took_effect", &msg),
+                other => fail("sessions_kill_took_effect", &format!("长查询没被打断: {other:?}")),
+            },
+            Err(_) => fail("sessions_kill_took_effect", "15s 内没结束"),
+        }
+        match service.list_sessions("e2e-mssql").await {
+            Ok(rows) if !rows.iter().any(|r| r.id == sid) => pass("sessions_killed_gone", "终止后从列表消失"),
+            other => fail("sessions_killed_gone", &format!("{other:?}")),
+        }
+        match service.kill_session("e2e-mssql", "99999", false).await {
+            Err(e) => pass("sessions_kill_missing", &e),
+            Ok(_) => fail("sessions_kill_missing", "应报错"),
+        }
+        // 低权限登录:DMV 静默 0 行,面板必须如实报权限不足
+        let mut sa = raw("sa", "Shujing#2026test").await;
+        for sql in [
+            "IF SUSER_ID('sj_limited') IS NOT NULL DROP LOGIN sj_limited",
+            "CREATE LOGIN sj_limited WITH PASSWORD = 'Limited#2026pass'",
+            "EXEC e2e_mssql.dbo.sp_executesql N'CREATE USER sj_limited FOR LOGIN sj_limited'",
+            "EXEC e2e_mssql.dbo.sp_executesql N'GRANT CONNECT TO sj_limited'",
+        ] {
+            let _ = sa.simple_query(sql).await.unwrap().into_results().await.unwrap();
+        }
+        let mut limited = info.clone();
+        limited.id = "e2e-limited".into();
+        limited.name = "e2e-limited".into();
+        limited.user = Some("sj_limited".into());
+        limited.password = Some("Limited#2026pass".into());
+        if let Err(e) = service.connect(limited).await {
+            fail("sessions_limited_connect", &e);
+        }
+        match service.list_sessions("e2e-limited").await {
+            Err(e) if e.contains("VIEW SERVER STATE") => pass("sessions_limited", &e),
+            Err(e) => fail("sessions_limited", &format!("应为权限不足: {e}")),
+            Ok(rows) => fail("sessions_limited", &format!("静默返回 {} 行,面板会说'没有其他会话'", rows.len())),
+        }
+        service.disconnect("e2e-limited").await;
+        let _ = sa
+            .simple_query("IF SUSER_ID('sj_limited') IS NOT NULL DROP LOGIN sj_limited")
+            .await
+            .unwrap()
+            .into_results()
+            .await
+            .unwrap();
     }
 
     // 18) 清理

@@ -49,12 +49,12 @@ pub struct Capabilities {
     pub save_result: bool,
     /// 支持取消运行中的查询
     pub cancel: bool,
-    /// 支持服务器会话面板
+    /// 支持服务器会话面板(MySQL processlist / PG pg_stat_activity / SQL Server DMV)
     pub sessions: bool,
     /// 中间件型(走专属控制台,无 SQL/表结构语义)
     pub middleware: bool,
-    /// 结构页能列出索引(MySQL / PG / SQLite / SQL Server;其余返回空,界面要说
-    /// "不提供"而不是"没有索引")
+    /// 结构页能列出索引(MySQL / PG / SQLite / SQL Server / ClickHouse;其余返回空,
+    /// 界面要说"不提供"而不是"没有索引")
     pub indexes: bool,
     /// 能生成建表语句(DDL)
     pub ddl: bool,
@@ -112,14 +112,11 @@ impl DbType {
                 ..SQL_DB
             },
             DbType::Mssql => Capabilities {
+                sessions: true,
                 ..SQL_DB
             },
-            // 有 SQL 和表结构;索引列表与建表语句还缺的只剩 ClickHouse
-            DbType::ClickHouse => Capabilities {
-                indexes: false,
-                ddl: false,
-                ..SQL_DB
-            },
+            // 有 SQL 和表结构;索引 = 键 + 跳数索引,建表语句 = SHOW CREATE TABLE
+            DbType::ClickHouse => SQL_DB,
             DbType::Mongo => Capabilities {
                 sql: false,
                 ..SQL_DB
@@ -1086,6 +1083,38 @@ mod caps_tests {
         for t in ALL {
             let want = matches!(t, DbType::MySql | DbType::Postgres | DbType::Sqlite);
             assert_eq!(t.caps().backup, want, "{t:?}");
+        }
+    }
+
+    /// 批次120 的能力位放开:SQL Server 补会话面板(KILL 断会话语义),
+    /// ClickHouse 补索引列表(键+跳数索引)与建表语句(SHOW CREATE TABLE)。
+    /// 锁住不回退,也锁住其余差异位不被顺手带开
+    #[test]
+    fn sessions_and_indexes_unlocked_in_batch120() {
+        let m = DbType::Mssql.caps();
+        assert!(m.sessions, "SQL Server 应有会话面板");
+        assert!(!m.cancel && !m.transfer && !m.save_result, "SQL Server 其余差异位不变");
+        let ch = DbType::ClickHouse.caps();
+        assert!(ch.indexes && ch.ddl, "ClickHouse 应有索引列表与建表语句");
+        assert!(!ch.sessions && !ch.cancel && !ch.transfer, "ClickHouse 其余差异位不变");
+        // MySQL/PG 仍是全量基线
+        for t in [DbType::MySql, DbType::Postgres] {
+            let c = t.caps();
+            assert!(c.sessions && c.cancel && c.transfer && c.save_result && c.backup, "{t:?}");
+        }
+        // 会话面板仍然只有这三家
+        for t in ALL {
+            let want = matches!(t, DbType::MySql | DbType::Postgres | DbType::Mssql);
+            assert_eq!(t.caps().sessions, want, "{t:?}");
+        }
+        // 索引/DDL 基座对全部 SQL 型成立(Plugin 除外,由 agent 契约外置)
+        for t in ALL {
+            if matches!(t, DbType::Redis | DbType::Kafka | DbType::Rabbit | DbType::Mqtt
+                | DbType::Nacos | DbType::Consul | DbType::Etcd | DbType::Mongo | DbType::Plugin) {
+                continue;
+            }
+            let c = t.caps();
+            assert!(c.indexes && c.ddl, "{t:?} 应有索引/DDL 基座");
         }
     }
 }

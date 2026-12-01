@@ -848,7 +848,6 @@ pub async fn object_ddl(
     let sql = match (&info.db_type, kind) {
         (crate::model::DbType::Mongo, _)
         | (crate::model::DbType::Mssql, _)
-        | (crate::model::DbType::ClickHouse, _)
         | (crate::model::DbType::Plugin, _)
         | (crate::model::DbType::Kafka, _)
         | (crate::model::DbType::Rabbit, _)
@@ -856,6 +855,21 @@ pub async fn object_ddl(
         | (crate::model::DbType::Nacos, _)
         | (crate::model::DbType::Consul, _)
         | (crate::model::DbType::Etcd, _) => String::new(),
+        // ClickHouse:SHOW CREATE TABLE 对表/视图/物化视图都给完整语句。库名优先取
+        // 参数,没有再退连接默认库;结果列名 statement 落到下面"取最后一列"
+        (crate::model::DbType::ClickHouse, _) => {
+            let db = database
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(info.database.as_deref().map(str::trim))
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| i18n::t!("No database specified", "未指定数据库"))?;
+            format!(
+                "SHOW CREATE TABLE {}.{}",
+                crate::clickhouse::ch_ident(db),
+                crate::clickhouse::ch_ident(name)
+            )
+        }
         (crate::model::DbType::Sqlite, _) => format!(
             "SELECT sql FROM sqlite_master WHERE name = {}",
             format!("'{}'", name.replace('\'', "''"))

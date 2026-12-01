@@ -1,11 +1,16 @@
-//! 服务器会话面板:MySQL SHOW FULL PROCESSLIST / PG pg_stat_activity 的
-//! 网格展示 + 终止查询/终止连接(armed 二次确认)。仅 MySQL/PG 支持的连接
-//! 在侧栏右键菜单出现入口。
+//! 服务器会话面板:MySQL processlist / PG pg_stat_activity / SQL Server DMV 的
+//! 网格展示 + 终止查询/终止会话(armed 二次确认)。能力位放行的连接在侧栏右键
+//! 菜单出现入口;SQL Server 没有"只中断语句"的命令,只有终止会话一档。
 
 use crate::app::SessionsTab;
 use crate::table_view::TabAction;
 use crate::{icons, theme};
 use egui::RichText;
+
+/// SQL Server 的 KILL 一律断整个会话(未提交事务回滚),没有 KILL QUERY 语义
+fn has_query_only(db: shujing_core::DbType) -> bool {
+    db != shujing_core::DbType::Mssql
+}
 
 pub fn draw_sessions_view(
     ctx: &egui::Context,
@@ -15,6 +20,14 @@ pub fn draw_sessions_view(
     let mut actions = Vec::new();
     let p = theme::c();
     let is_mysql = s.db_type == shujing_core::DbType::MySql;
+    let is_mssql = s.db_type == shujing_core::DbType::Mssql;
+    let source = if is_mysql {
+        ui_kit::t!("MySQL Processlist", "MySQL 进程列表")
+    } else if is_mssql {
+        ui_kit::t!("SQL Server sessions (sys.dm_exec_sessions)", "SQL Server 会话(sys.dm_exec_sessions)")
+    } else {
+        ui_kit::t!("pg_stat_activity", "pg_stat_activity")
+    };
 
     egui::TopBottomPanel::top(format!("sessions-top-{tab_id}"))
         .frame(
@@ -24,15 +37,11 @@ pub fn draw_sessions_view(
         )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(if is_mysql {
-                        ui_kit::t!("MySQL Processlist", "MySQL 进程列表")
-                    } else {
-                        ui_kit::t!("pg_stat_activity", "pg_stat_activity")
-                    })
+            ui.label(
+                RichText::new(source)
                     .size(theme::fs_px(11.0))
                     .color(p.muted),
-                );
+            );
                 let refresh = theme::button(
                     ui,
                     if s.loading {
@@ -136,14 +145,15 @@ pub fn draw_sessions_view(
                                             .color(p.text2)
                                             .strong(),
                                     );
-                                    // 操作列:终止查询 / 终止连接(armed 二次确认)
+                                    // 操作列:终止查询(有此语义的库)/ 终止会话(armed 二次确认)
                                     let armed = s.armed.as_deref() == Some(row.id.as_str());
                                     let qlabel = if armed {
                                         ui_kit::t!("Sure?", "确认?")
                                     } else {
                                         ui_kit::t!("Kill Query", "终止查询")
                                     };
-                                    if theme::button(ui, qlabel, theme::BtnKind::Secondary).clicked()
+                                    if has_query_only(s.db_type)
+                                        && theme::button(ui, qlabel, theme::BtnKind::Secondary).clicked()
                                         && !s.loading
                                     {
                                         if armed {
@@ -157,6 +167,25 @@ pub fn draw_sessions_view(
                                             s.armed = Some(row.id.clone());
                                         }
                                     }
+                                    let slabel = if armed {
+                                        ui_kit::t!("Sure?", "确认?")
+                                    } else {
+                                        ui_kit::t!("Kill Session", "终止会话")
+                                    };
+                                    if theme::button(ui, slabel, theme::BtnKind::Secondary).clicked()
+                                        && !s.loading
+                                    {
+                                        if armed {
+                                            actions.push(TabAction::SessionKill {
+                                                tab_id: tab_id.to_string(),
+                                                sid: row.id.clone(),
+                                                query_only: false,
+                                            });
+                                            s.armed = None;
+                                        } else {
+                                            s.armed = Some(row.id.clone());
+                                        }
+                                    }
                                     ui.end_row();
                                 }
                             });
@@ -164,10 +193,17 @@ pub fn draw_sessions_view(
             });
             ui.add_space(4.0);
             ui.label(
-                RichText::new(ui_kit::t!(
-                    "Kill Query interrupts the running statement only; the connection stays alive. Full terminate is not exposed here to avoid accidental drops",
-                    "终止查询仅中断当前执行的语句,连接保留;为避免误杀,整机断连不在此面板提供"
-                ))
+                RichText::new(if is_mssql {
+                    ui_kit::t!(
+                        "KILL ends the whole session and rolls back its uncommitted transaction; SQL Server has no statement-level kill",
+                        "KILL 终止整个会话并回滚其未提交事务;SQL Server 没有只中断语句的命令"
+                    )
+                } else {
+                    ui_kit::t!(
+                        "Kill Query interrupts the running statement only; the connection stays alive. Full terminate is not exposed here to avoid accidental drops",
+                        "终止查询仅中断当前执行的语句,连接保留;为避免误杀,整机断连不在此面板提供"
+                    )
+                })
                 .size(theme::fs_px(10.5))
                 .color(p.muted),
             );

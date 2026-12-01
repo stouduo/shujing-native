@@ -629,6 +629,45 @@ impl Backend {
                 }
                 Ok(out)
             }
+            crate::model::DbType::Mssql => {
+                let mut client = Backend::mssql_control_client(cancel).await?;
+                // 先问权限:没有 VIEW SERVER STATE 时 DMV 不报错、只静默剩自己的会话
+                let perm = client
+                    .simple_query(crate::mssql::SESSIONS_PERM_SQL)
+                    .await
+                    .map_err(|e| format!("SQL Server: {e}"))?
+                    .into_first_result()
+                    .await
+                    .map_err(|e| format!("SQL Server: {e}"))?;
+                let can_view = perm
+                    .first()
+                    .map(|r| r.try_get::<i32, _>(0) == Ok(Some(1)))
+                    .unwrap_or(false);
+                if !can_view {
+                    return Err(i18n::t!(
+                        "Insufficient permissions: this login has no VIEW SERVER STATE, so other sessions are not visible",
+                        "权限不足:当前账号没有 VIEW SERVER STATE 权限,看不到其他会话"
+                    )
+                    .into());
+                }
+                let rows = client
+                    .simple_query(crate::mssql::SESSIONS_SQL)
+                    .await
+                    .map_err(|e| format!("SQL Server: {e}"))?
+                    .into_first_result()
+                    .await
+                    .map_err(|e| format!("SQL Server: {e}"))?;
+                Ok(rows
+                    .iter()
+                    .map(|r| {
+                        // 查询里数值列已 CAST 成文本;try_get 取不到(类型不符)按空串,
+                        // 不走会 panic 的 get
+                        crate::mssql::session_from_row(|i| {
+                            r.try_get::<&str, _>(i).ok().flatten().unwrap_or_default().to_string()
+                        })
+                    })
+                    .collect())
+            }
             _ => Err(i18n::t!("This database type does not support the session panel", "该数据库类型不支持会话面板").into()),
         }
     }
@@ -689,6 +728,30 @@ impl Backend {
                 };
                 client.simple_query(&sql).await.map(|_| ()).map_err(pg_err)
             }
+            crate::model::DbType::Mssql => {
+                // SQL Server 没有"只中断当前语句"的命令:KILL 一律终止整个会话
+                // (未提交事务回滚、连接断开)。query_only 如实报不支持,不偷换成 KILL
+                if query_only {
+                    return Err(i18n::t!(
+                        "SQL Server has no statement-level kill; only the whole session can be terminated",
+                        "SQL Server 没有只中断语句的命令,只能终止整个会话"
+                    )
+                    .into());
+                }
+                // session_id 纯数字校验(与 MySQL/PG 同一纪律)
+                if !sid.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(i18n::t!("Illegal session ID", "非法会话 ID").into());
+                }
+                let mut client = Backend::mssql_control_client(cancel).await?;
+                client
+                    .simple_query(&format!("KILL {sid}"))
+                    .await
+                    .map_err(|e| format!("SQL Server: {e}"))?
+                    .into_results()
+                    .await
+                    .map_err(|e| format!("SQL Server: {e}"))?;
+                Ok(())
+            }
             _ => Err(i18n::t!("This database type does not support the session panel", "该数据库类型不支持会话面板").into()),
         }
     }
@@ -734,6 +797,40 @@ impl Backend {
     }
 
     /// SQL Server:轮发取一条会话
+    /// SQL Server 控制连接(会话面板用):按取消状态里的连接参数现建一条,不走连接池
+    /// 互斥锁——长查询占着池连接时会话面板必须仍然可用。建连参数与主连接同款
+    /// (只加密登录包、不校验证书)
+    pub(crate) async fn mssql_control_client(
+        cancel: &crate::model::CancelState,
+    ) -> Result<crate::model::MssqlClient, String> {
+        use tokio_util::compat::TokioAsyncWriteCompatExt;
+        let host = cancel.host.as_deref().unwrap_or("127.0.0.1");
+        let port = cancel.port.unwrap_or(1433);
+        let tcp = tokio::time::timeout(
+            Duration::from_secs(8),
+            tokio::net::TcpStream::connect((host, port)),
+        )
+        .await
+        .map_err(|_| i18n::t!("SQL Server connection timed out (8 s)", "连接 SQL Server 超时(8s)"))?
+        .map_err(|e| i18n::tf!("TCP connection failed: {e}", "TCP 连接失败: {e}"))?;
+        tcp.set_nodelay(true).ok();
+        let mut config = tiberius::Config::new();
+        config.host(host);
+        config.port(port);
+        config.authentication(tiberius::AuthMethod::sql_server(
+            cancel.user.as_deref().unwrap_or(""),
+            cancel.password.as_deref().unwrap_or(""),
+        ));
+        if let Some(d) = cancel.database.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            config.database(d);
+        }
+        config.encryption(tiberius::EncryptionLevel::Off);
+        config.trust_cert();
+        tiberius::Client::connect(config, tcp.compat_write())
+            .await
+            .map_err(|e| i18n::tf!("Session list (control connection): {e}", "会话列表(控制连接): {e}"))
+    }
+
     pub(crate) async fn mssql_client(
         st: &mut crate::model::MssqlState,
     ) -> Result<tokio::sync::MutexGuard<'_, crate::model::MssqlClient>, String> {

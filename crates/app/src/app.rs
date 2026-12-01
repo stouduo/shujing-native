@@ -524,7 +524,6 @@ pub struct ShujingApp {
     pub mongo_doc: Option<MongoDocState>,
     pub mongo_indexes: Option<MongoIndexState>,
     pub kafka_tab: Option<KafkaTab>,
-    pub session_tab: Option<SessionsTab>,
     pub redis_info: Option<RedisInfoState>,
     pub rabbit_tab: Option<RabbitTab>,
     pub mqtt_tab: Option<MqttTab>,
@@ -702,7 +701,6 @@ impl ShujingApp {
             mongo_doc: None,
             mongo_indexes: None,
             kafka_tab: None,
-            session_tab: None,
             redis_info: None,
             rabbit_tab: None,
             mqtt_tab: None,
@@ -1268,6 +1266,8 @@ impl ShujingApp {
             && self.tabs.iter().all(|t| match &t.kind {
                 TabKind::Table(tt) => !tt.rows.is_empty(),
                 TabKind::Structure(st) => st.data.is_some(),
+                // 会话面板:列表拉完(成功或报错)才算就绪,否则拍到"刷新中"
+                TabKind::Session(st) => !st.loading,
                 _ => true,
             });
         if data_ready && shot.ready_at.is_none() {
@@ -1511,7 +1511,8 @@ impl ShujingApp {
         });
     }
 
-    /// 打开会话面板(存在则聚焦)
+    /// 打开会话面板(存在则聚焦)。状态唯一活在标签里:数据/交互都读写 tabs 里
+    /// 的 SessionsTab,不再经主副本中转(主副本从不回流标签,面板会永远空白)
     pub fn open_sessions(&mut self, conn_id: &str) {
         if let Some(i) = self
             .tabs
@@ -1526,20 +1527,17 @@ impl ShujingApp {
         };
         let db_type = c.db_type;
         let id = format!("s{}", rand_suffix());
-        self.session_tab = Some(SessionsTab {
-            conn_id: conn_id.to_string(),
-            db_type,
-            rows: Vec::new(),
-            loading: false,
-            error: None,
-            armed: None,
-        });
         self.tabs.push(Tab {
             id: id.clone(),
             title: ui_kit::t!("Sessions", "会话面板").to_string(),
-            kind: TabKind::Session(
-                self.session_tab.as_ref().expect("session_tab 未初始化").clone_shell(&id),
-            ),
+            kind: TabKind::Session(SessionsTab {
+                conn_id: conn_id.to_string(),
+                db_type,
+                rows: Vec::new(),
+                loading: false,
+                error: None,
+                armed: None,
+            }),
         });
         self.active_tab = self.tabs.len() - 1;
         self.open_sessions_refresh();
@@ -1547,31 +1545,38 @@ impl ShujingApp {
 
     /// 重拉会话列表
     pub fn open_sessions_refresh(&mut self) {
-        let Some(s) = self.session_tab.as_ref() else {
+        let Some((tab_id, conn_id)) = self.tabs.iter().find_map(|t| match &t.kind {
+            TabKind::Session(s) => Some((t.id.clone(), s.conn_id.clone())),
+            _ => None,
+        }) else {
             return;
         };
-        let conn_id = s.conn_id.clone();
-        let tab_id = self
-            .tabs
-            .iter()
-            .find(|t| matches!(&t.kind, TabKind::Session(_)))
-            .map(|t| t.id.clone())
-            .unwrap_or_default();
+        self.session_loading(&tab_id, true);
         let tx = self.event_tx.clone();
         let service = self.service.clone();
-        self.session_tab.as_mut().unwrap().loading = true;
         net::spawn(async move {
             let result = service.list_sessions(&conn_id).await;
             let _ = tx.send(BgEvent::SessionsLoaded { tab_id, result });
         });
     }
 
+    /// 会话标签的 loading 标志(直接写标签,不落主副本)
+    fn session_loading(&mut self, tab_id: &str, loading: bool) {
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            if let TabKind::Session(s) = &mut t.kind {
+                s.loading = loading;
+            }
+        }
+    }
+
     /// 终止会话(query_only=仅中断当前查询)
     pub fn session_kill(&mut self, sid: &str, query_only: bool) {
-        let Some(s) = self.session_tab.as_ref() else {
+        let Some(conn_id) = self.tabs.iter().find_map(|t| match &t.kind {
+            TabKind::Session(s) => Some(s.conn_id.clone()),
+            _ => None,
+        }) else {
             return;
         };
-        let conn_id = s.conn_id.clone();
         let sid = sid.to_string();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
@@ -5461,6 +5466,22 @@ impl ShujingApp {
                                 databases: databases.unwrap_or_default(),
                             });
                         });
+                        // 装机包真机验证:连接就绪后自动打开对应页面(SHUJING_SHOT_MODAL;
+                        // 连接建立前打开会失败一轮,这里等 online 再开,一次到位)
+                        let db_type = self
+                            .conns
+                            .iter()
+                            .find(|c| c.id == conn_id)
+                            .map(|c| c.db_type);
+                        match (std::env::var("SHUJING_SHOT_MODAL").as_deref(), db_type) {
+                            (Ok("ch-structure"), Some(shujing_core::DbType::ClickHouse)) => {
+                                self.open_structure(&conn_id, "sj_idx", Some("default".to_string()));
+                            }
+                            (Ok("mssql-sessions"), Some(shujing_core::DbType::Mssql)) => {
+                                self.open_sessions(&conn_id);
+                            }
+                            _ => {}
+                        }
                     }
                     Err(e) => {
                         self.trees.remove(&conn_id);
@@ -5940,25 +5961,25 @@ impl ShujingApp {
                     continue;
                 }
                 BgEvent::SessionsLoaded { tab_id, result } => {
-                    if let Some(s) = self.session_tab.as_mut() {
-                        s.loading = false;
-                        match result {
-                            Ok(rows) => {
-                                s.error = None;
-                                s.rows = rows;
+                    // 直接写标签:session_tab 主副本从不回流 tabs,写它面板永远空白
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        if let TabKind::Session(s) = &mut t.kind {
+                            s.loading = false;
+                            match result {
+                                Ok(rows) => {
+                                    s.error = None;
+                                    s.rows = rows;
+                                }
+                                Err(e) => s.error = Some(e),
                             }
-                            Err(e) => s.error = Some(e),
                         }
                     }
-                    let _ = tab_id;
                     continue;
                 }
                 BgEvent::SessionKilled { result, .. } => {
-                    if let Some(s) = self.session_tab.as_mut() {
-                        match &result {
-                            Ok(_) => self.toast_error(ui_kit::t!("Session terminated", "已终止会话").to_string()),
-                            Err(e) => self.toast_error(e.clone()),
-                        }
+                    match &result {
+                        Ok(_) => self.toast_error(ui_kit::t!("Session terminated", "已终止会话").to_string()),
+                        Err(e) => self.toast_error(e.clone()),
                     }
                     // 终止后自动刷新
                     self.open_sessions_refresh();

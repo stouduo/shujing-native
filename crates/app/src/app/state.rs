@@ -697,17 +697,6 @@ pub struct SessionsTab {
 }
 
 impl SessionsTab {
-    /// 用于 tabs 的独立实例(状态从零)
-    pub fn clone_shell(&self, _new_id: &str) -> SessionsTab {
-        SessionsTab {
-            conn_id: self.conn_id.clone(),
-            db_type: self.db_type,
-            rows: Vec::new(),
-            loading: false,
-            error: None,
-            armed: None,
-        }
-    }
 }
 
 /// Kafka 控制台标签(topic 浏览/消息读取/发送/消费组)

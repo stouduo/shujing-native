@@ -191,7 +191,6 @@ fn test_app(tabs: Vec<Tab>, active_tab: usize) -> ShujingApp {
         kv_tab: None,
         mqtt_tab: None,
         kafka_tab: None,
-        session_tab: None,
         transfer: None,
         backup: None,
         plugin_run: None,
@@ -1479,9 +1478,9 @@ fn render_designer_edit() {
 
 
 /// 交互验证:整页滚动到底后,长 DDL 应自然展开(不再被 320px 内嵌滚动区压缩)
-/// 结构页没有索引/建表语句时的两种口径:数据源不提供(ClickHouse 暂未做;
-/// SQL Server 批次 78 起已支持)与 真的没有(如 SQLite 的无索引表)。
-/// 都不能画成空框或"索引 0"
+/// 结构页没有索引时的两种口径:数据源不提供与 真的没有(如 SQLite 的无索引表)。
+/// 批次120 起 ClickHouse 的索引/建表语句已放开,现有 SQL 型后端全部提供索引,
+/// "暂不提供"分支仅剩中间件/插件路径;这里画 ClickHouse 走的是"没有索引"分支
 #[test]
 fn render_structure_empty_states() {
     use shujing_core::{ColumnDef, TableStructure};
@@ -12174,4 +12173,129 @@ fn ai_assist_sql_block_buttons_in_english() {
         .unwrap();
     let insert = h.query_all_by_label("Insert to Editor").count();
     assert_eq!(insert, 1, "英文模式下 AI 生成的 SQL 块应有「Insert to Editor」按钮");
+}
+
+/// 会话面板按数据库类型出操作档:MySQL/PG 两档(终止查询+终止会话),
+/// SQL Server 一档(只有终止会话——KILL 即断会话,没有只中断语句的命令)。
+/// armed 二次确认只在同一点第二次才发终止动作
+#[test]
+fn sessions_panel_button_set_by_db_type() {
+    use egui_kittest::kittest::Queryable as _;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let row = || shujing_core::SessionInfo {
+        id: "54".into(),
+        user: "sa".into(),
+        host: "box".into(),
+        db: Some("e2e_mssql".into()),
+        command: "suspended".into(),
+        time_secs: 2,
+        state: "WAITFOR".into(),
+        query: "WAITFOR DELAY '0:00:45'".into(),
+    };
+    let mk = |db| crate::app::SessionsTab {
+        conn_id: "c1".into(),
+        db_type: db,
+        rows: vec![row()],
+        loading: false,
+        error: None,
+        armed: None,
+    };
+
+    // SQL Server:只有终止会话一档
+    let cell = std::rc::Rc::new(std::cell::RefCell::new(Some(mk(shujing_core::DbType::Mssql))));
+    let cell2 = cell.clone();
+    let setup = std::cell::Cell::new(false);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1100.0, 500.0))
+        .with_pixels_per_point(2.0)
+        .build(move |ctx| {
+            if !setup.get() {
+                setup.set(true);
+                ShujingApp::apply_fonts(ctx);
+                crate::theme::set_dark(true);
+                crate::theme::apply(ctx);
+                return;
+            }
+            let mut b = cell2.borrow_mut();
+            let s = b.as_mut().unwrap();
+            let _ = crate::sessions::draw_sessions_view(ctx, "t-mssql", s);
+        });
+    h.run_steps(4);
+    assert!(h.query_by_label("终止查询").is_none(), "SQL Server 不该有终止查询档");
+    assert!(h.query_by_label("终止会话").is_some(), "SQL Server 应有终止会话");
+
+    // armed 二次确认(SQL Server 单档,「确认?」节点唯一):第一次点变「确认?」,
+    // 确认后 armed 复位
+    h.get_by_label("终止会话").simulate_click();
+    h.run_steps(3);
+    assert!(h.query_by_label("确认?").is_some(), "第一次点应进入 armed 确认");
+    h.get_by_label("确认?").simulate_click();
+    h.run_steps(3);
+    {
+        let s = cell.borrow();
+        assert!(s.as_ref().unwrap().armed.is_none(), "确认后 armed 复位");
+    }
+
+    // MySQL:两档
+    *cell.borrow_mut() = Some(mk(shujing_core::DbType::MySql));
+    h.run_steps(4);
+    assert!(h.query_by_label("终止查询").is_some(), "MySQL 应有终止查询");
+    assert!(h.query_by_label("终止会话").is_some(), "MySQL 应有终止会话");
+}
+
+/// 真机截图暴露的既有 bug 复现:会话面板的数据写进 `session_tab` 主副本,
+/// 标签里画的是 clone_shell 空壳,主副本从不回流——面板对 MySQL/PG 也一直
+/// 显示"没有其他活动会话"。修复=事件直接更新标签(状态唯一活在标签里)
+#[test]
+fn sessions_tab_receives_loaded_rows_and_kill_result() {
+    let mut app = full_app("role");
+    app.open_sessions("c1");
+    use crate::app::BgEvent;
+    let tab_id = app
+        .tabs
+        .iter()
+        .find(|t| matches!(&t.kind, TabKind::Session(_)))
+        .expect("open_sessions 应开出会话标签")
+        .id
+        .clone();
+    let row = shujing_core::SessionInfo {
+        id: "54".into(),
+        user: "sa".into(),
+        host: "box".into(),
+        db: Some("master".into()),
+        command: "suspended".into(),
+        time_secs: 2,
+        state: "WAITFOR".into(),
+        query: "WAITFOR DELAY '0:00:45'".into(),
+    };
+    app.event_tx
+        .send(BgEvent::SessionsLoaded {
+            tab_id: tab_id.clone(),
+            result: Ok(vec![row]),
+        })
+        .unwrap();
+    let ctx = egui::Context::default();
+    app.drain_events(&ctx);
+    let t = app
+        .tabs
+        .iter()
+        .find(|t| matches!(&t.kind, TabKind::Session(_)))
+        .unwrap();
+    let TabKind::Session(s) = &t.kind else {
+        unreachable!()
+    };
+    assert_eq!(s.rows.len(), 1, "会话行应落到标签(修复前写进 session_tab 死副本,画的是空壳)");
+    assert!(!s.loading);
+    // 终止结果同样要落到标签(toast + 刷新)
+    app.event_tx
+        .send(BgEvent::SessionKilled {
+            tab_id: String::new(),
+            result: Ok(()),
+        })
+        .unwrap();
+    app.drain_events(&ctx);
+    let TabKind::Session(s) = &app.tabs.iter().find(|t| matches!(&t.kind, TabKind::Session(_))).unwrap().kind else {
+        unreachable!()
+    };
+    assert!(s.loading, "终止后应触发重拉(loading 循环)");
 }
