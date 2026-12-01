@@ -956,6 +956,21 @@ impl ShujingApp {
                     }
                 }
             }
+            // Quartz 6 段真机自截图:秒级 + 末个工作日 + 周名/#
+            Ok("toolbox-cron-quartz") => {
+                app.open_toolbox();
+                let idx = app
+                    .tabs
+                    .iter()
+                    .position(|t| matches!(&t.kind, TabKind::Toolbox(_)));
+                if let Some(i) = idx {
+                    app.active_tab = i;
+                    if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
+                        tb.tool = crate::toolbox::Tool::Cron;
+                        tb.cron.expr = "0 0 12 15W * ?".into();
+                    }
+                }
+            }
             Ok("toolbox-jwt") => {
                 app.open_toolbox();
                 let idx = app

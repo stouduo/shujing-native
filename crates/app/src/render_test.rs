@@ -12285,11 +12285,22 @@ fn sessions_tab_receives_loaded_rows_and_kill_result() {
             result: Ok(()),
         })
         .unwrap();
-    app.drain_events(&ctx);
-    let TabKind::Session(s) = &app.tabs.iter().find(|t| matches!(&t.kind, TabKind::Session(_))).unwrap().kind else {
-        unreachable!()
-    };
-    assert!(s.loading, "终止后应触发重拉(loading 循环)");
+    // 重拉链路验证:SessionKilled 会发起重拉(list_sessions 在测试里无连接而立即失败,
+    // 其响应到达的时机与主线程消费存在竞态)——轮询等待"收到重拉响应(error 置位)
+    // 或仍在加载(loading)"任一出现,即证明重拉链路走通
+    let mut proved = false;
+    for _ in 0..200 {
+        app.drain_events(&ctx);
+        let TabKind::Session(s) = &app.tabs.iter().find(|t| matches!(&t.kind, TabKind::Session(_))).unwrap().kind else {
+            unreachable!()
+        };
+        if s.error.is_some() || s.loading {
+            proved = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(proved, "终止后应触发重拉(收到重拉响应或仍在加载)");
 }
 
 /// 真机暴露的既有缺陷修复验证:四个控制台(KV/MQTT/Rabbit/Kafka)与 Session

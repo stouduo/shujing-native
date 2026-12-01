@@ -1353,13 +1353,21 @@ pub struct CronTool {
     parsed: Option<Result<shujing_core::cron::Cron, String>>,
 }
 
-const CRON_PRESETS: [&str; 6] = [
+const CRON_PRESETS: [&str; 12] = [
+    // 标准 5 段
     "*/5 * * * *",
     "0 * * * *",
     "30 2 * * *",
     "0 9 * * 1-5",
     "0 0 1 * *",
     "0 0 1 1 *",
+    // Quartz 6/7 段(秒级;日/周一个受限一个 ?;周 1=SUN..7=SAT)
+    "0/15 * * * * ?",
+    "0 30 9 ? * MON-FRI",
+    "0 0 9 ? * MON-FRI",
+    "0 59 23 L * ?",
+    "0 0 12 15W * ?",
+    "0 0 17 ? * 6#3",
 ];
 
 impl CronTool {
@@ -1405,8 +1413,8 @@ fn draw_cron(
     theme::form_row(ui, ui_kit::t!("Expression", "表达式"), |ui| {
         ui.horizontal(|ui| {
             theme::field_hint(ui, "cron-expr", &mut t.expr, 320.0, false, ui_kit::t!(
-                "min hour day month weekday; @daily etc.",
-                "分 时 日 月 周,支持 @daily 等宏",
+                "min hour dom month dow (5) or sec min hour dom month dow [year] (Quartz)",
+                "5 段(分 时 日 月 周)或 Quartz 6/7 段(秒 分 时 日 月 周 [年])",
             ));
             // 常用表达式下拉:选中即填入输入框
             let sel = if t.expr.trim().is_empty() {
@@ -1494,8 +1502,8 @@ fn draw_cron(
             ui.add_space(8.0);
             ui.label(
                 RichText::new(ui_kit::t!(
-                    "Previewed in the local timezone; standard 5-field crontab (min hour day month weekday) and @macros",
-                    "按本机时区预演;标准 5 段 crontab(分 时 日 月 周)与 @宏",
+                    "Previewed in the local timezone; 5-field crontab (@macros) and 6/7-field Quartz (sec min hour dom month dow [year]; ? = no constraint; dow 1=SUN..7=SAT; L/W/# supported)",
+                    "按本机时区预演;5 段 crontab(@宏)与 6/7 段 Quartz(秒 分 时 日 月 周 [年];? 表示不约束;周 1=周日..7=周六;支持 L/W/#)",
                 ))
                     .size(theme::fs_px(11.0))
                     .color(p.muted),
