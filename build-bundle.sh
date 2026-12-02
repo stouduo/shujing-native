@@ -8,7 +8,10 @@ NAME="数镜"
 BUNDLE="/tmp/数镜.app"
 
 echo "==> release 构建"
-cargo build --release -p shujing-app -p shujing-mcp
+# 精简口径先编(mcp/cli 都是 core 的 default-features=false 消费者):
+# 一条命令同时编 app 会做 feature 并集,mcp 拿到 heavy 配置白裁(批次44 的坑)
+cargo build --release -p shujing-mcp
+cargo build --release -p shujing-app
 
 echo "==> 组装 .app (v$VERSION)"
 rm -rf "$BUNDLE"

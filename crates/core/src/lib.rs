@@ -1056,6 +1056,8 @@ impl Service {
     }
 
     /// Mongo 集合级文档迁移(数据传输的 Mongo 通道;两个连接都须在线)
+    /// 精简构建(无 heavy-mw)里参数只被兜底臂忽略,压掉 unused 告警
+    #[cfg_attr(not(feature = "heavy-mw"), allow(unused_variables, unused_mut))]
     pub async fn transfer_collection(
         &self,
         src: &str,
@@ -1076,6 +1078,7 @@ impl Service {
         let mut a = a_conn.lock().await;
         let mut b = b_conn.lock().await;
         match (&mut a.backend, &mut b.backend) {
+            #[cfg(feature = "heavy-mw")]
             (Backend::Mongo(sa), Backend::Mongo(sb)) => {
                 crate::mongo::transfer_collection(sa, sb, src_db, dst_db, collection, dst_collection, with_data, drop_first).await
             }
