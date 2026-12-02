@@ -35,6 +35,99 @@ fn tools() -> [(&'static str, &'static str, Tool); 15] {
     ]
 }
 
+/// 工具页头:工具名(13.5 粗体)+ 一句话说明(muted)。全工具统一开头节奏,
+/// 不再是孤零零一行大标题顶到标签条
+fn tool_header(ui: &mut egui::Ui, name: &str, desc: &str) {
+    let p = theme::c();
+    ui.add_space(2.0);
+    ui.label(RichText::new(name.to_owned()).size(theme::fs_px(13.5)).strong().color(p.text));
+    ui.add_space(2.0);
+    ui.label(RichText::new(desc.to_owned()).size(theme::fs_px(11.0)).color(p.muted));
+    ui.add_space(10.0);
+}
+
+/// 工具页段落:小节标题(11.5 粗)+ 内容。段与段之间的层级感靠它,不再
+/// 靠字段 label 硬凑(此前「时间戳 → 日期」这种段标题和字段名长得一模一样)
+fn tool_section<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let p = theme::c();
+    ui.add_space(4.0);
+    ui.label(RichText::new(title.to_owned()).size(theme::fs_px(11.5)).strong().color(p.text2));
+    ui.add_space(6.0);
+    add(ui)
+}
+
+/// 多行输入框(标签在上、框占满行宽;与表单的"标签在左"是两种语言——
+/// 工具页字段少而宽,左标签列会把页面拉出大片空白)。hint=空态占位
+fn tool_field_ml(
+    ui: &mut egui::Ui,
+    label: &str,
+    id_salt: &str,
+    text: &mut String,
+    wide: f32,
+    rows: usize,
+    hint: &str,
+) -> egui::Response {
+    let p = theme::c();
+    ui.label(RichText::new(label.to_owned()).size(theme::fs_px(11.5)).color(p.muted));
+    ui.add_space(4.0);
+    theme::multiline_box_hinted(ui, id_salt, text, wide.min(ui.available_width()), rows, hint)
+}
+
+/// 模式页签(工具页专用):选中段 accent 下划线 + 文字高亮,未选中 muted。
+/// 与激活标签同一强调色纪律(批次83);比全局 form_tabs 的"灰底块"更像页签
+fn tool_tabs(ui: &mut egui::Ui, tabs: &[&str], selected: &mut usize) -> usize {
+    let p = theme::c();
+    let avail = ui.available_rect_before_wrap();
+    ui.allocate_new_ui(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_size(
+                avail.min,
+                egui::vec2(avail.width(), theme::ctrl_h()),
+            ))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (i, t) in tabs.iter().enumerate() {
+                let on = i == *selected;
+                let color = if on { p.text } else { p.muted };
+                let g = ui
+                    .painter()
+                    .layout_no_wrap((*t).to_owned(), egui::FontId::proportional(theme::fs_px(12.5)), color);
+                let (rect, r) = ui.allocate_exact_size(
+                    egui::vec2(g.size().x + 16.0, theme::ctrl_h()),
+                    egui::Sense::click(),
+                );
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t));
+                // 选中:文字上方 2px accent 短下划线(贴字底),悬停整段垫淡底
+                if r.hovered() && !on {
+                    ui.painter().rect_filled(
+                        rect,
+                        egui::CornerRadius::same(theme::radius_ctrl() as u8),
+                        theme::tint(p.text, 8),
+                    );
+                }
+                ui.painter().galley(
+                    egui::pos2(rect.left() + 8.0, rect.center().y - g.size().y / 2.0),
+                    g,
+                    color,
+                );
+                if on {
+                    let y = rect.bottom() - 2.0;
+                    ui.painter().line_segment(
+                        [egui::pos2(rect.left() + 6.0, y), egui::pos2(rect.right() - 6.0, y)],
+                        egui::Stroke::new(2.0, p.accent),
+                    );
+                }
+                if r.clicked() && !on {
+                    *selected = i;
+                }
+            }
+        },
+    )
+    .inner;
+    *selected
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
     Codec,
@@ -241,12 +334,15 @@ fn url_decode(s: &str) -> String {
 /// 输入即输出:每帧重算,失败保留上一次输出并把错误亮出来
 fn draw_codec(ui: &mut egui::Ui, t: &mut CodecTool, wide: f32) {
     let p = theme::c();
-    ui.heading(RichText::new(ui_kit::t!("Encoding", "编解码")).size(theme::fs_px(15.0)));
+    tool_header(
+        ui,
+        &ui_kit::t!("Encoding", "编解码").to_string(),
+        &ui_kit::t!("Base64 / URL / Hex / Unicode, converts as you type", "Base64 / URL / Hex / Unicode,输入即输出").to_string(),
+    );
+    tool_tabs(ui, &codec_modes(), &mut t.mode);
     ui.add_space(8.0);
-    let mode = theme::form_tabs(ui, &codec_modes(), &mut t.mode);
-    ui.add_space(6.0);
-    theme::form_field_multiline(ui, ui_kit::t!("Input", "输入"), "codec-input", &mut t.input, wide, 8);
-    match codec_convert(mode, &t.input) {
+    tool_field_ml(ui, &ui_kit::t!("Input", "输入").to_string(), "codec-input", &mut t.input, wide, 8, "");
+    match codec_convert(t.mode, &t.input) {
         Ok(out) => {
             t.output = out;
             t.error = None;
@@ -254,14 +350,26 @@ fn draw_codec(ui: &mut egui::Ui, t: &mut CodecTool, wide: f32) {
         Err(e) => t.error = Some(e),
     }
     let mut shown = t.output.clone();
-    theme::form_field_multiline(ui, ui_kit::t!("Output", "输出"), "codec-output", &mut shown, wide, 8);
+    ui.add_space(10.0);
+    tool_field_ml(
+        ui,
+        &ui_kit::t!("Output", "输出").to_string(),
+        "codec-output",
+        &mut shown,
+        wide,
+        8,
+        &ui_kit::t!("Converted output appears here in real time", "转换结果会在这里实时显示").to_string(),
+    );
+    ui.add_space(8.0);
     button_row(ui, |ui| {
-        if theme::button(ui, ui_kit::t!("Copy output", "复制输出"), theme::BtnKind::Secondary).clicked() && !t.output.is_empty()
+        let has = !t.output.is_empty();
+        if theme::button(ui, ui_kit::t!("Copy output", "复制输出"), theme::BtnKind::Secondary).clicked()
+            && has
         {
             ui.ctx().copy_text(t.output.clone());
         }
         if theme::button(ui, ui_kit::t!("Output → input", "输出变输入"), theme::BtnKind::Secondary).clicked()
-            && !t.output.is_empty()
+            && has
         {
             t.input = t.output.clone();
         }
@@ -302,15 +410,20 @@ pub struct TsTool {
 
 fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool) {
     let p = theme::c();
-    ui.heading(RichText::new(ui_kit::t!("Timestamp ⇄ Date", "时间戳 ⇄ 日期")).size(theme::fs_px(15.0)));
-    ui.add_space(8.0);
-    // 当前时间(实时)
+    tool_header(
+        ui,
+        &ui_kit::t!("Timestamp ⇄ Date", "时间戳 ⇄ 日期").to_string(),
+        &ui_kit::t!("Second/millisecond timestamps and dates, converted both ways", "秒/毫秒时间戳与日期互转,本地时区").to_string(),
+    );
+
+    // 当前时间(实时):做成一行"状态条",mono 值+弱化的 ms,复制按钮在最右
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(ui_kit::t!("Now", "当前")).size(theme::fs_px(13.0)));
+        ui.label(RichText::new(ui_kit::t!("Now", "当前时间")).size(theme::fs_px(11.5)).color(p.muted));
+        ui.add_space(4.0);
         ui.label(
             RichText::new(format_ts(now_ms))
                 .font(theme::mono(13.0))
@@ -318,84 +431,73 @@ fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool) {
         );
         ui.label(
             RichText::new(format!("{now_ms} ms"))
-                .font(theme::mono(12.0))
+                .font(theme::mono(11.5))
                 .color(p.muted),
         );
-        // 文字不是带边框盒子:到按钮 4 + 行距 8 = 12
         ui.add_space(4.0);
-        if theme::button(ui, ui_kit::t!("Copy timestamp", "复制时间戳"), theme::BtnKind::Secondary).clicked() {
+        if theme::button(ui, ui_kit::t!("Copy", "复制"), theme::BtnKind::Secondary).clicked() {
             ui.ctx().copy_text(now_ms.to_string());
         }
     });
-    ui.add_space(10.0);
-    theme::hairline_top(ui);
-    ui.add_space(10.0);
+    ui.add_space(6.0);
 
     // 时间戳 → 日期(秒/毫秒自适应:>1e12 视为毫秒)
-    ui.label(
-        RichText::new(ui_kit::t!("Timestamp → Date", "时间戳 → 日期"))
-            .size(theme::fs_px(12.5))
-            .color(p.text2),
-    );
-    ui.add_space(4.0);
-    theme::form_row(ui, ui_kit::t!("Timestamp", "时间戳"), |ui| {
-        theme::field_hint(ui, "ts-in", &mut t.stamp_in, 280.0, false, ui_kit::t!("Seconds or milliseconds, auto-detected", "秒或毫秒,自动识别"));
+    tool_section(ui, &ui_kit::t!("Timestamp → Date", "时间戳 → 日期"), |ui| {
+        theme::form_row(ui, ui_kit::t!("Timestamp", "时间戳"), |ui| {
+            theme::field_hint(ui, "ts-in", &mut t.stamp_in, 280.0, false, ui_kit::t!("Seconds or milliseconds, auto-detected", "秒或毫秒,自动识别"));
+        });
+        if t.stamp_in.trim() != t.last_stamp_in {
+            t.last_stamp_in = t.stamp_in.trim().to_string();
+            t.date_out = t
+                .stamp_in
+                .trim()
+                .parse::<i64>()
+                .map(|v| format_ts(if v > 1_000_000_000_000 { v } else { v * 1000 }))
+                .unwrap_or_else(|_| ui_kit::t!("Cannot parse (integer expected)", "无法解析(需为整数)").into());
+        }
+        theme::form_row(ui, ui_kit::t!("Date", "日期"), |ui| {
+            ui.label(
+                RichText::new(t.date_out.clone())
+                    .font(theme::mono(13.0))
+                    .color(p.text),
+            );
+        });
     });
-    if t.stamp_in.trim() != t.last_stamp_in {
-        t.last_stamp_in = t.stamp_in.trim().to_string();
-        t.date_out = t
-            .stamp_in
-            .trim()
-            .parse::<i64>()
-            .map(|v| format_ts(if v > 1_000_000_000_000 { v } else { v * 1000 }))
-            .unwrap_or_else(|_| ui_kit::t!("Cannot parse (integer expected)", "无法解析(需为整数)").into());
-    }
-    theme::form_row(ui, ui_kit::t!("Date", "日期"), |ui| {
-        ui.label(
-            RichText::new(t.date_out.clone())
-                .font(theme::mono(13.0))
-                .color(p.text),
-        );
-    });
-    ui.add_space(10.0);
 
     // 日期 → 时间戳(本地时区)
-    ui.label(
-        RichText::new(ui_kit::t!("Date → Timestamp", "日期 → 时间戳"))
-            .size(theme::fs_px(12.5))
-            .color(p.text2),
-    );
-    ui.add_space(4.0);
-    theme::form_row(ui, ui_kit::t!("Date", "日期"), |ui| {
-        theme::field_hint(
-            ui,
-            "date-in",
-            &mut t.date_in,
-            280.0,
-            false,
-            "2026-11-28 10:30:00",
-        );
+    tool_section(ui, &ui_kit::t!("Date → Timestamp", "日期 → 时间戳"), |ui| {
+        theme::form_row(ui, ui_kit::t!("Date", "日期"), |ui| {
+            theme::field_hint(
+                ui,
+                "date-in",
+                &mut t.date_in,
+                280.0,
+                false,
+                "2026-11-28 10:30:00",
+            );
+        });
+        if t.date_in.trim() != t.last_date_in {
+            t.last_date_in = t.date_in.trim().to_string();
+            t.stamp_out = parse_date(&t.date_in)
+                .map(|ms| {
+                    let (s, ms_part) = (ms / 1000, ms % 1000);
+                    if ms_part == 0 {
+                        s.to_string()
+                    } else {
+                        format!("{s}.{ms_part:03}")
+                    }
+                })
+                .unwrap_or_else(|_| ui_kit::t!("Cannot parse (date expected)", "无法解析(需为日期)").into());
+        }
+        theme::form_row(ui, ui_kit::t!("Timestamp", "时间戳"), |ui| {
+            ui.label(
+                RichText::new(t.stamp_out.clone())
+                    .font(theme::mono(13.0))
+                    .color(p.text),
+            );
+        });
     });
-    if t.date_in.trim() != t.last_date_in {
-        t.last_date_in = t.date_in.trim().to_string();
-        t.stamp_out = parse_date(&t.date_in)
-            .map(|ms| {
-                let (s, ms_part) = (ms / 1000, ms % 1000);
-                if ms_part == 0 {
-                    s.to_string()
-                } else {
-                    format!("{s}.{ms_part:03}")
-                }
-            })
-            .unwrap_or_else(|_| ui_kit::t!("Cannot parse (date expected)", "无法解析(需为日期)").into());
-    }
-    theme::form_row(ui, ui_kit::t!("Timestamp", "时间戳"), |ui| {
-        ui.label(
-            RichText::new(t.stamp_out.clone())
-                .font(theme::mono(13.0))
-                .color(p.text),
-        );
-    });
+    let _ = p;
 }
 
 fn parse_date(s: &str) -> Result<i64, String> {
@@ -441,9 +543,12 @@ pub struct UuidTool {
 
 fn draw_uuid(ui: &mut egui::Ui, t: &mut UuidTool, wide: f32) {
     let p = theme::c();
-    ui.heading(RichText::new(ui_kit::t!("UUID Generator", "UUID 生成")).size(theme::fs_px(15.0)));
-    ui.add_space(8.0);
-    theme::form_row(ui, ui_kit::t!("Count", "数量"), |ui| {
+    tool_header(
+        ui,
+        &ui_kit::t!("UUID Generator", "UUID 生成").to_string(),
+        &ui_kit::t!("Batch-generate v4 (1-500), click to copy", "批量生成 v4(1-500 个),一键复制").to_string(),
+    );
+    tool_section(ui, &ui_kit::t!("Generate", "生成"), |ui| {
         // form_row 的控件区是纵向布局:输入框和按钮并排要自己包 horizontal
         ui.horizontal(|ui| {
             theme::field_hint(ui, "uuid-count", &mut t.count, 120.0, false, "1-500");
@@ -473,11 +578,14 @@ fn draw_uuid(ui: &mut egui::Ui, t: &mut UuidTool, wide: f32) {
             }
         })
     });
+    // 结果段:有结果才出现;行数随结果走(2~14 行)不空撑
     if !t.output.is_empty() {
-        let mut shown = t.output.clone();
-        // 行数随结果走(2~14 行):固定 14 行时只生成几个也留一大片空白
-        let rows = t.output.lines().count().clamp(2, 14);
-        theme::form_field_multiline(ui, "", "uuid-out", &mut shown, wide, rows);
+        ui.add_space(4.0);
+        tool_section(ui, &ui_kit::t!("Result", "结果"), |ui| {
+            let mut shown = t.output.clone();
+            let rows = t.output.lines().count().clamp(2, 14);
+            theme::multiline_box_hinted(ui, "uuid-out", &mut shown, wide.min(ui.available_width()), rows, "");
+        });
     }
 }
 
@@ -492,9 +600,15 @@ pub struct JsonTool {
 
 fn draw_json(ui: &mut egui::Ui, t: &mut JsonTool, wide: f32) {
     let p = theme::c();
-    ui.heading(RichText::new("JSON").size(theme::fs_px(15.0)));
-    ui.add_space(8.0);
-    button_row(ui, |ui| {
+    tool_header(
+        ui,
+        "JSON",
+        &ui_kit::t!("Format / minify / validate, pretty-print with one click", "格式化 / 压缩 / 校验,一键美化").to_string(),
+    );
+    tool_section(ui, &ui_kit::t!("Input", "输入"), |ui| {
+        theme::multiline_box_hinted(ui, "json-in", &mut t.input, wide.min(ui.available_width()), 7, r#"{"name": "数镜"}"#);
+        ui.add_space(6.0);
+        button_row(ui, |ui| {
         if theme::button(ui, ui_kit::t!("Format", "格式化"), theme::BtnKind::Primary).clicked() {
             match serde_json::from_str::<serde_json::Value>(&t.input) {
                 Ok(v) => {
@@ -531,11 +645,14 @@ fn draw_json(ui: &mut egui::Ui, t: &mut JsonTool, wide: f32) {
                     .color(p.red),
             );
         }
+        })
     });
-    ui.add_space(8.0);
-    // 上下两个框要在一屏里都看得到:输入 7 行 + 输出 9 行
-    theme::form_field_multiline(ui, ui_kit::t!("Input", "输入"), "json-in", &mut t.input, wide, 7);
-    theme::form_field_multiline(ui, ui_kit::t!("Output", "输出"), "json-out", &mut t.output, wide, 9);
+    ui.add_space(4.0);
+    tool_section(ui, &ui_kit::t!("Output", "输出"), |ui| {
+        theme::multiline_box_hinted(ui, "json-out", &mut t.output, wide.min(ui.available_width()), 9,
+            &ui_kit::t!("Formatted JSON appears here", "格式化结果会显示在这里").to_string());
+    });
+    let _ = p;
 }
 
 // ---------------------------------------------------------------- 哈希 / HMAC
@@ -671,10 +788,13 @@ fn draw_hash(
     wide: f32,
     actions: &mut Vec<TabAction>,
 ) {
-    ui.heading(RichText::new(ui_kit::t!("Hash / HMAC", "哈希 / HMAC")).size(theme::fs_px(15.0)));
+    tool_header(
+        ui,
+        &ui_kit::t!("Hash / HMAC", "哈希 / HMAC").to_string(),
+        &ui_kit::t!("MD5 / SHA-1 / SHA-256 / SHA-512 computed as you type; files supported", "MD5 / SHA-1 / SHA-256 / SHA-512,输入即算,支持文件").to_string(),
+    );
+    let mode = tool_tabs(ui, &hash_modes(), &mut t.mode);
     ui.add_space(8.0);
-    let mode = theme::form_tabs(ui, &hash_modes(), &mut t.mode);
-    ui.add_space(6.0);
     match mode {
         1 => draw_hash_hmac(ui, t, wide, actions),
         2 => draw_hash_file(ui, tab_id, t, wide, actions),
@@ -728,16 +848,7 @@ fn hmac_out(algo: usize, key: &str, data: &str, fmt: usize) -> String {
 
 /// 摘要输出框:每帧用临时副本显示(框里可选中复制,改动不回写)
 fn digest_box(ui: &mut egui::Ui, id: &str, text: &mut String, wide: f32, rows: usize) {
-    theme::form_row(ui, ui_kit::t!("Digest", "摘要"), |ui| {
-        theme::code_box(
-            ui,
-            id,
-            text,
-            theme::fit_width(wide, ui.available_width()),
-            rows,
-            "",
-        )
-    });
+    tool_field_ml(ui, &ui_kit::t!("Digest", "摘要").to_string(), id, text, wide, rows, "");
 }
 
 /// 摘要下方的操作行:大写开关 + 每个算法一键复制 + 复制全部(窄窗口自动折行)。
@@ -777,7 +888,8 @@ fn digest_actions(
 
 /// 文本摘要:输入即算。输入变了才重算(大文本哈希有成本,不逐帧算)
 fn draw_hash_text(ui: &mut egui::Ui, t: &mut HashTool, wide: f32, actions: &mut Vec<TabAction>) {
-    theme::form_field_multiline(ui, ui_kit::t!("Input", "输入"), "hash-in", &mut t.input, wide, 6);
+    tool_field_ml(ui, &ui_kit::t!("Input", "输入").to_string(), "hash-in", &mut t.input, wide, 6,
+        &ui_kit::t!("Digests are computed in real time as you type", "输入内容,摘要实时计算").to_string());
     if t.last_input != t.input {
         t.text_out = shujing_core::hashing::digest_bytes(t.input.as_bytes());
         t.last_input = t.input.clone();
@@ -1170,7 +1282,11 @@ fn jwt_time_claims(ui: &mut egui::Ui, claims: &[shujing_core::jwt::TimeClaim]) {
 /// JWT 解码与验签。解码 ≠ 可信:没验签时状态行明说"内容可被伪造"
 fn draw_jwt(ui: &mut egui::Ui, t: &mut JwtTool, wide: f32, actions: &mut Vec<TabAction>) {
     let p = theme::c();
-    ui.heading(RichText::new("JWT").size(theme::fs_px(15.0)));
+    tool_header(
+        ui,
+        "JWT",
+        &ui_kit::t!("Decode header/payload, verify signature (HS/RS/PS/ES/EdDSA)", "解码 header / payload,验签(HS / RS / PS / ES / EdDSA)").to_string(),
+    );
     ui.add_space(8.0);
     theme::form_field_multiline(ui, ui_kit::t!("Token", "令牌"), "jwt-token", &mut t.token, wide, 3);
     t.refresh();
@@ -1408,7 +1524,11 @@ fn draw_cron(
     actions: &mut Vec<TabAction>,
 ) {
     let p = theme::c();
-    ui.heading(RichText::new(ui_kit::t!("Cron Expression", "Cron 表达式")).size(theme::fs_px(15.0)));
+    tool_header(
+        ui,
+        &ui_kit::t!("Cron Expression", "Cron 表达式").to_string(),
+        &ui_kit::t!("5-field and Quartz 6/7-field, next triggers previewed", "5 段与 Quartz 6/7 段,触发时刻预演").to_string(),
+    );
     ui.add_space(8.0);
     theme::form_row(ui, ui_kit::t!("Expression", "表达式"), |ui| {
         ui.horizontal(|ui| {
@@ -1576,7 +1696,11 @@ fn draw_regex(
     actions: &mut Vec<TabAction>,
 ) {
     let p = theme::c();
-    ui.heading(RichText::new(ui_kit::t!("Regex Tester", "正则测试")).size(theme::fs_px(15.0)));
+    tool_header(
+        ui,
+        &ui_kit::t!("Regex Tester", "正则测试").to_string(),
+        &ui_kit::t!("Match list and replacement preview, flags i/m/s", "匹配列表与替换预览,支持 i/m/s 标志").to_string(),
+    );
     ui.add_space(8.0);
     theme::form_row(ui, ui_kit::t!("Pattern", "表达式"), |ui| {
         ui.horizontal(|ui| {
@@ -1830,12 +1954,16 @@ fn fmt_select(ui: &mut egui::Ui, id: &str, names: &[&str], selected: &mut usize)
 /// 国密 SM4 加解密:ECB/CBC(PKCS#7)与 CTR;输入即输出
 fn draw_sm4(ui: &mut egui::Ui, t: &mut Sm4Tool, wide: f32, actions: &mut Vec<TabAction>) {
     let p = theme::c();
-    ui.heading(RichText::new(ui_kit::t!("SM4", "SM4 国密")).size(theme::fs_px(15.0)));
+    tool_header(
+        ui,
+        &ui_kit::t!("SM4", "SM4 国密").to_string(),
+        &ui_kit::t!("ECB/CBC + PKCS7 padding, CTR stream mode", "ECB/CBC + PKCS7 填充,CTR 流模式").to_string(),
+    );
     ui.add_space(8.0);
     let dirs = [ui_kit::t!("Encrypt", "加密"), ui_kit::t!("Decrypt", "解密")];
     let before = usize::from(!t.encrypt);
     let mut dir = before;
-    theme::form_tabs(ui, &dirs, &mut dir);
+    tool_tabs(ui, &dirs, &mut dir);
     // 切换方向时把输入/输出格式换成顺手的默认(加密:文本→Hex;解密:Hex→文本)
     if dir != before {
         t.encrypt = dir == 0;
@@ -2177,7 +2305,11 @@ fn draw_faker(
     actions: &mut Vec<TabAction>,
 ) {
     let p = theme::c();
-    ui.heading(RichText::new(ui_kit::t!("Test Data", "测试数据")).size(theme::fs_px(15.0)));
+    tool_header(
+        ui,
+        &ui_kit::t!("Test Data", "测试数据").to_string(),
+        &ui_kit::t!("Seeded fake data: reproducible, valid formats", "种子可控的造假数据:可复现、格式合法").to_string(),
+    );
     ui.add_space(8.0);
     theme::form_row(ui, ui_kit::t!("Output", "输出"), |ui| {
         ui.horizontal(|ui| {
@@ -2472,7 +2604,11 @@ fn draw_http(
     actions: &mut Vec<TabAction>,
 ) {
     let p = theme::c();
-    ui.heading(RichText::new(ui_kit::t!("HTTP Client", "HTTP 客户端")).size(theme::fs_px(15.0)));
+    tool_header(
+        ui,
+        &ui_kit::t!("HTTP Client", "HTTP 客户端").to_string(),
+        &ui_kit::t!("Method/URL/headers/body, cURL preview", "方法 / URL / 请求头 / 请求体,可预览 cURL").to_string(),
+    );
     ui.add_space(8.0);
     let avail = ui.available_width();
     let (w_method, w_send) = (96.0, 72.0);
@@ -2532,7 +2668,7 @@ fn draw_http(
 
     // 请求体
     ui.add_space(6.0);
-    theme::form_tabs(ui, &http_body_modes(), &mut t.body_mode);
+    tool_tabs(ui, &http_body_modes(), &mut t.body_mode);
     if t.body_mode > 0 {
         theme::form_field_multiline(ui, ui_kit::t!("Body", "内容"), "http-body", &mut t.body, wide, 3);
         let ct = match t.body_mode {
@@ -3010,7 +3146,11 @@ impl RsaTool {
 fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions: &mut Vec<TabAction>) {
     use shujing_core::rsa_tool as rsa;
     let p = theme::c();
-    ui.heading(RichText::new("RSA").size(theme::fs_px(15.0)));
+    tool_header(
+        ui,
+        "RSA",
+        &ui_kit::t!("Generate key pairs, OAEP/PSS encrypt-decrypt and signing", "生成密钥对,OAEP / PSS 加解密与签名").to_string(),
+    );
     ui.add_space(8.0);
 
     // 生成:位数下拉 + 按钮(后台跑,期间按钮变"生成中…")
@@ -3124,7 +3264,7 @@ fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions
 
     // 操作与参数
     ui.add_space(6.0);
-    theme::form_tabs(ui, &rsa_ops(), &mut t.op);
+    tool_tabs(ui, &rsa_ops(), &mut t.op);
     let enc_op = t.op <= 1;
     // PKCS#1 v1.5 加密不用摘要
     let uses_hash = !(enc_op && t.enc_scheme == 0);
@@ -3518,7 +3658,11 @@ fn ws_endpoint_note(address: &str) -> (String, bool) {
 fn draw_ws(ui: &mut egui::Ui, tab_id: &str, t: &mut WsTool, actions: &mut Vec<TabAction>) {
     use shujing_core::ws_tool::EndpointKind;
     let p = theme::c();
-    ui.heading(RichText::new("WebSocket / TCP").size(theme::fs_px(15.0)));
+    tool_header(
+        ui,
+        "WebSocket / TCP",
+        &ui_kit::t!("Connect, send/receive, Ping/Close message log", "连接 / 收发 / Ping / 关闭,消息日志").to_string(),
+    );
     ui.add_space(8.0);
 
     // 地址行不设"模式"下拉:地址本身就说明了协议(ws:// wss:// 是 WebSocket,
@@ -3838,7 +3982,11 @@ impl QrTool {
 /// 二维码:内容自动生成,预览所见即导出所得
 fn draw_qr(ui: &mut egui::Ui, tab_id: &str, t: &mut QrTool, wide: f32, actions: &mut Vec<TabAction>) {
     let p = theme::c();
-    ui.heading(RichText::new(ui_kit::t!("QR Code", "二维码")).size(theme::fs_px(15.0)));
+    tool_header(
+        ui,
+        &ui_kit::t!("QR Code", "二维码").to_string(),
+        &ui_kit::t!("Generate PNG/SVG, export with version and ECC", "生成 PNG / SVG,带版本与纠错等级导出").to_string(),
+    );
     ui.add_space(8.0);
 
     theme::form_row(ui, ui_kit::t!("Error correction", "纠错"), |ui| {
@@ -4129,7 +4277,11 @@ impl ImpTool {
 /// 图片转换:选择文件即加载预览;格式/质量/缩放即时可改,转换在后台进行
 fn draw_img(ui: &mut egui::Ui, tab_id: &str, t: &mut ImpTool, actions: &mut Vec<TabAction>) {
     let p = theme::c();
-    ui.heading(RichText::new(ui_kit::t!("Image Converter", "图片转换")).size(theme::fs_px(15.0)));
+    tool_header(
+        ui,
+        &ui_kit::t!("Image Converter", "图片转换").to_string(),
+        &ui_kit::t!("Convert between JPEG/PNG/BMP/GIF/WebP/TGA, with scaling", "JPEG / PNG / BMP / GIF / WebP / TGA 互转,可缩放").to_string(),
+    );
     ui.add_space(8.0);
 
     // 文件行:选择 + 路径 + 信息
