@@ -18,6 +18,27 @@ fn req<'a>(v: &'a Option<String>, msg: &str) -> Result<&'a str, String> {
     v.as_deref().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| msg.to_string())
 }
 
+/// DuckDB 连接 = 找到 db_types 含 "duckdb" 的驱动插件并 spawn sidecar(批次126)。
+/// `dir` 由调用方定:Service 用 config_dir/plugins,backend 兜底臂用环境变量路径
+pub(crate) async fn connect_duckdb_driver(
+    info: &ConnInfo,
+    dir: &std::path::Path,
+) -> Result<crate::plugins::DriverSession, String> {
+    let path = req(&info.file_path, i18n::t!("Missing DuckDB database file path", "缺少 DuckDB 数据库文件路径"))?;
+    let drv = crate::plugins::scan_drivers(dir)
+        .into_iter()
+        .find(|d| d.db_types.iter().any(|t| t == "duckdb"))
+        .ok_or_else(|| {
+            i18n::tf!(
+                "The DuckDB driver plugin is not installed (the engine moved to an optional plugin). Install it in Plugin Manager, or place <name>/plugin.toml with db_types=[\"duckdb\"] under {dir}",
+                "DuckDB 驱动插件未安装(引擎已改为可选插件):请在 插件管理 安装官方插件,或在 {dir}/<名>/plugin.toml 提供 db_types 含 duckdb 的驱动",
+                dir = dir.display()
+            )
+        })?;
+    let params = serde_json::json!({ "file_path": path, "database": info.database });
+    crate::plugins::DriverSession::start(&drv, &params).await
+}
+
 /// postgres 连接串里的值用单引号包裹,转义反斜杠和单引号
 pub(crate) fn pg_quote(v: &str) -> String {
     format!("'{}'", v.replace('\\', "\\\\").replace('\'', "\\'"))
@@ -174,15 +195,11 @@ pub async fn connect(
             Ok(Backend::Sqlite(conn))
         }
         DbType::DuckDB => {
-            let path = req(&info.file_path, i18n::t!("Missing DuckDB database file path", "缺少 DuckDB 数据库文件路径"))?;
-            if !std::path::Path::new(path).exists() {
-                return Err(i18n::tf!("File does not exist: {path} (a database file is never created automatically)", "文件不存在: {path}(不会自动新建数据库文件)"));
-            }
-            let conn = duckdb::Connection::open(path)
-                .map_err(|e| i18n::tf!("Failed to open the DuckDB file: {e}", "打开 DuckDB 文件失败: {e}"))?;
-            conn.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))
-                .map_err(|e| i18n::tf!("The file is not a valid DuckDB database: {e}", "该文件不是有效的 DuckDB 数据库: {e}"))?;
-            Ok(Backend::DuckDB(conn))
+            // 引擎已分离为驱动插件(批次126);兜底路径用环境变量插件目录,
+            // Service 语义(config_dir)在 Service 层拦截时传入
+            let dir = crate::plugins::plugin_dir();
+            let session = connect_duckdb_driver(info, &dir).await?;
+            Ok(Backend::DuckDB(session))
         }
         DbType::MySql => {
             let host = req(&info.host, i18n::t!("Missing host address", "缺少主机地址"))?;
@@ -884,12 +901,7 @@ impl Backend {
     pub async fn server_info(&mut self) -> Result<String, String> {
         match self {
             Backend::Sqlite(_) => Ok(format!("SQLite {}", rusqlite::version())),
-            Backend::DuckDB(conn) => {
-                let v: String = conn
-                    .query_row("SELECT version()", [], |r| r.get(0))
-                    .unwrap_or_default();
-                Ok(format!("DuckDB {v}"))
-            }
+            Backend::DuckDB(s) => Ok(s.version.clone()),
             Backend::MySql(mp) => {
                 use mysql_async::prelude::*;
                 let mut conn = mp.pool.get_conn().await.map_err(es)?;

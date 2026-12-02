@@ -36,7 +36,7 @@ exec = "./agent"              # 可执行文件,相对插件目录
 | 方法 | 参数 | 返回 result |
 |---|---|---|
 | ping | `{}` | `{ok:true}` |
-| connect | `{host,port,user,password,database}` | `{version:"..."}` |
+| connect | `{host,port,user,password,database,file_path}` | `{version:"..."}` |
 | databases | `{}` | `{databases:["db1",...]}` |
 | tables | `{database}` | `{tables:[{name,kind:"table"\|"view",comment}]}` |
 | structure | `{database,table}` | `{columns:[{name,type,nullable,default,comment,pk}],pk:["col"]}` |
@@ -47,7 +47,10 @@ exec = "./agent"              # 可执行文件,相对插件目录
 - 值一律字符串化(与数镜网格 text 协议对齐);NULL = JSON null
 - 错误:`{"error":{"message":"..."}}`;数镜把 message 展示给用户
 - 连接参数语义由 **agent 自己解释**(Oracle agent 拼 thin URL、RocketMQ agent 用
-  addr……),数镜零方言知识
+  addr……),数镜零方言知识;`file_path` 供文件库类驱动使用(DuckDB 官方插件
+  按它打开库文件;网络类驱动忽略)
+- 官方插件 **DuckDB 驱动**(`db_types = ["duckdb"]`):引擎已从主程序分离
+  (批次126),连接类型仍选 DuckDB,数镜自动按 db_types 找到插件拉起 sidecar
 - 生命周期:每个数镜连接 = 一个 agent 进程;数镜断开即 kill
 
 ## 最小示例

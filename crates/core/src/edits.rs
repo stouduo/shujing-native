@@ -334,15 +334,7 @@ pub async fn apply_changes(
             tx.commit().map_err(|e| e.to_string())?;
             affected
         }
-        Backend::DuckDB(conn) => {
-            // duckdb-rs 未暴露显式事务句柄,逐条执行(编辑回写是小批量,可接受)
-            let mut affected = 0u64;
-            for sql in &stmts {
-                let n = conn.execute(sql, []).map_err(|e| e.to_string())?;
-                affected += n as u64;
-            }
-            affected
-        }
+        Backend::DuckDB(s) => plugin_apply(s, info, table, database, updates, deletes, inserts).await?.affected,
         Backend::MySql(mp) => {
             use mysql_async::prelude::*;
             let mut conn = Backend::mysql_conn(mp).await.map_err(|e| e.to_string())?;
@@ -388,35 +380,7 @@ pub async fn apply_changes(
             affected
         }
         Backend::Redis(_) => return Err(i18n::t!("Redis uses its dedicated command channel instead", "Redis 请使用专门的命令通道").into()),
-        Backend::Plugin(s) => {
-            // 契约 v1.1:execute_batch —— 语句打包一次提交,原子性由 agent 实现
-            // (文档要求 agent 内部事务;MySQL 反引号不适用,语句走 ANSI 双引号)
-            let stmts = build_change_stmts(info, table, database, updates, deletes, inserts)?;
-            if stmts.is_empty() {
-                return Ok(ExecResult {
-                    columns: vec![],
-                    rows: vec![],
-                    affected: 0,
-                    truncated: false,
-                    elapsed_ms: started.elapsed().as_millis() as u64,
-                    column_types: vec![],
-                });
-            }
-            let params = serde_json::json!({
-                "database": s.database,
-                "sqls": stmts,
-            });
-            let r = s.call("execute_batch", &params).await?;
-            let affected = r.get("affected").and_then(|v| v.as_u64()).unwrap_or(0);
-            return Ok(ExecResult {
-                columns: vec![],
-                rows: vec![],
-                affected,
-                truncated: false,
-                elapsed_ms: started.elapsed().as_millis() as u64,
-                column_types: vec![],
-            });
-        }
+        Backend::Plugin(s) => return plugin_apply(s, info, table, database, updates, deletes, inserts).await,
         #[cfg(feature = "heavy-mw")]
         Backend::Mongo(_) => return Err(i18n::t!("MongoDB does not support SQL write-back", "MongoDB 不支持 SQL 回写").into()),
         Backend::Mssql(st) => {
@@ -798,4 +762,43 @@ mod tx_tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// 表格回写经插件 execute_batch 通道(DuckDB 引擎分离后与通用插件共用,批次126)。
+/// 语句由 build_change_stmts 按 info.db_type 生成(DuckDB=Standard 双引号样式)
+async fn plugin_apply(
+    s: &crate::plugins::DriverSession,
+    info: &crate::model::ConnInfo,
+    table: &str,
+    database: Option<&str>,
+    updates: &[CellUpdate],
+    deletes: &[Vec<(String, String)>],
+    inserts: &[Vec<(String, String)>],
+) -> Result<crate::model::ExecResult, String> {
+    let started = std::time::Instant::now();
+    // 契约 v1.1:execute_batch —— 语句打包一次提交,原子性由 agent 实现
+    // (文档要求 agent 内部事务;MySQL 反引号不适用,语句走 ANSI 双引号)
+    let stmts = build_change_stmts(info, table, database, updates, deletes, inserts)?;
+    let empty = crate::model::ExecResult {
+        columns: vec![],
+        rows: vec![],
+        affected: 0,
+        truncated: false,
+        elapsed_ms: 0,
+        column_types: vec![],
+    };
+    if stmts.is_empty() {
+        return Ok(empty);
+    }
+    let params = serde_json::json!({
+        "database": s.database,
+        "sqls": stmts,
+    });
+    let r = s.call("execute_batch", &params).await?;
+    let affected = r.get("affected").and_then(|v| v.as_u64()).unwrap_or(0);
+    Ok(crate::model::ExecResult {
+        affected,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        ..empty
+    })
 }

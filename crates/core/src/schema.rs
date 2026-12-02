@@ -196,37 +196,64 @@ fn ident(name: &str, mysql: bool) -> String {
     }
 }
 
-fn schema_duckdb(conn: &duckdb::Connection) -> Result<Vec<TableMeta>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT table_name, CASE table_type WHEN 'BASE TABLE' THEN 'table' WHEN 'VIEW' THEN 'view' ELSE 'table' END              FROM information_schema.tables WHERE table_schema = 'main' ORDER BY table_name",
-        )
-        .map_err(es)?;
-    let mut rows = stmt.query([]).map_err(es)?;
-    let mut out = Vec::new();
-    while let Some(row) = rows.next().map_err(es)? {
-        let name: String = row.get(0).map_err(es)?;
-        let kind: String = row.get(1).map_err(es)?;
-        out.push(TableMeta { name, kind, owner: None });
-    }
-    Ok(out)
+/// DuckDB 引擎分离后(批次126),探查 SQL 经插件 query 通道执行;
+/// SQL 与解析留在宿主(方言知识不进插件)
+async fn duck_rows(
+    s: &crate::plugins::DriverSession,
+    sql: &str,
+    max: usize,
+) -> Result<Vec<Vec<Option<String>>>, String> {
+    let params = serde_json::json!({ "database": s.database, "sql": sql, "max": max });
+    let r = s.call("query", &params).await?;
+    Ok(r.get("rows")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .map(|row| {
+                    row.as_array()
+                        .map(|cells| cells.iter().map(|c| c.as_str().map(str::to_string)).collect())
+                        .unwrap_or_default()
+                })
+                .collect()
+        })
+        .unwrap_or_default())
 }
 
-fn struct_duckdb(conn: &duckdb::Connection, table: &str) -> Result<TableStructure, String> {
+async fn schema_duckdb(s: &crate::plugins::DriverSession) -> Result<Vec<TableMeta>, String> {
+    let rows = duck_rows(
+        s,
+        "SELECT table_name, CASE table_type WHEN 'BASE TABLE' THEN 'table' WHEN 'VIEW' THEN 'view' ELSE 'table' END FROM information_schema.tables WHERE table_schema = 'main' ORDER BY table_name",
+        5000,
+    )
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| {
+            Some(TableMeta {
+                name: r.first()?.clone().unwrap_or_default(),
+                kind: r.get(1).cloned().flatten().unwrap_or_else(|| "table".into()),
+                owner: None,
+            })
+        })
+        .collect())
+}
+
+async fn struct_duckdb(
+    s: &crate::plugins::DriverSession,
+    table: &str,
+) -> Result<TableStructure, String> {
     let mut out = TableStructure::default();
     let tq = format!("'{}'", table.replace('\'', "''"));
 
     // 字段:information_schema(探针验证过形状)
     let sql = format!(
-        "SELECT column_name, data_type, is_nullable, column_default          FROM information_schema.columns WHERE table_schema='main' AND table_name={tq}          ORDER BY ordinal_position"
+        "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema='main' AND table_name={tq} ORDER BY ordinal_position"
     );
-    let mut stmt = conn.prepare(&sql).map_err(es)?;
-    let mut rows = stmt.query([]).map_err(es)?;
-    while let Some(row) = rows.next().map_err(es)? {
-        let name: String = row.get(0).map_err(es)?;
-        let data_type: String = row.get(1).map_err(es)?;
-        let nullable: String = row.get(2).map_err(es)?;
-        let default: Option<String> = row.get(3).map_err(es)?;
+    for r in duck_rows(s, &sql, 5000).await? {
+        let name = r.first().cloned().flatten().unwrap_or_default();
+        let data_type = r.get(1).cloned().flatten().unwrap_or_default();
+        let nullable = r.get(2).cloned().flatten().unwrap_or_default();
+        let default = r.get(3).cloned().flatten().filter(|d| !d.is_empty());
         out.columns.push(ColumnDef {
             name,
             data_type,
@@ -237,63 +264,49 @@ fn struct_duckdb(conn: &duckdb::Connection, table: &str) -> Result<TableStructur
             comment: String::new(),
         });
     }
-    drop(rows);
-    drop(stmt);
 
     // 主键:duckdb_constraints() 的 constraint_text 形如 "PRIMARY KEY(id)"
     // (constraint_column_names 实测为空串;database_name 是库名不是空串,不过滤)
     let sql = format!(
         "SELECT constraint_text FROM duckdb_constraints() WHERE schema_name='main' AND table_name={tq} AND constraint_type='PRIMARY KEY'"
     );
-    if let Ok(mut stmt) = conn.prepare(&sql) {
-        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
-            for r in rows.flatten() {
-                // 括号里的列名清单(id / a, b;可能带引注)
-                let inner = r
-                    .split_once('(')
-                    .map(|(_, tail)| tail.trim_end_matches(')'))
-                    .unwrap_or("");
-                let cols: Vec<String> = inner
-                    .split(',')
-                    .map(|x| {
-                        x.trim()
-                            .chars()
-                            .filter(|c| !matches!(c, '"' | '[' | ']' | '`'))
-                            .collect::<String>()
-                            .trim()
-                            .to_string()
-                    })
-                    .filter(|x| !x.is_empty())
-                    .collect();
-                for c in &cols {
-                    if let Some(col) = out.columns.iter_mut().find(|x| &x.name == c) {
-                        col.key = "PRI".into();
-                        col.extra = "PRIMARY KEY".into();
-                    }
-                }
+    for r in duck_rows(s, &sql, 100).await? {
+        let text = r.first().cloned().flatten().unwrap_or_default();
+        // 括号里的列名清单(id / a, b;可能带引注)
+        let inner = text
+            .split_once('(')
+            .map(|(_, tail)| tail.trim_end_matches(')'))
+            .unwrap_or("");
+        let cols: Vec<String> = inner
+            .split(',')
+            .map(|x| {
+                x.trim()
+                    .chars()
+                    .filter(|c| !matches!(c, '"' | '[' | ']' | '`'))
+                    .collect::<String>()
+                    .trim()
+                    .to_string()
+            })
+            .filter(|x| !x.is_empty())
+            .collect();
+        for c in &cols {
+            if let Some(col) = out.columns.iter_mut().find(|x| &x.name == c) {
+                col.key = "PRI".into();
+                col.extra = "PRIMARY KEY".into();
             }
         }
     }
 
     // 索引:duckdb_indexes()(主键索引不重复列)
     let sql = format!(
-        "SELECT index_name, is_unique, expressions FROM duckdb_indexes()          WHERE schema_name='main' AND table_name={tq}"
+        "SELECT index_name, is_unique, expressions FROM duckdb_indexes() WHERE schema_name='main' AND table_name={tq}"
     );
-    if let Ok(mut stmt) = conn.prepare(&sql) {
-        if let Ok(rows) = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, bool>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        }) {
-            for (name, unique, exprs) in rows.flatten() {
-                out.indexes.push(IndexDef {
-                    name,
-                    columns: exprs,
-                    unique,
-                });
-            }
+    for r in duck_rows(s, &sql, 1000).await? {
+        let name = r.first().cloned().flatten().unwrap_or_default();
+        let unique = r.get(1).cloned().flatten().as_deref() == Some("true");
+        let exprs = r.get(2).cloned().flatten().unwrap_or_default();
+        if !name.is_empty() {
+            out.indexes.push(IndexDef { name, columns: exprs, unique });
         }
     }
 
@@ -301,31 +314,36 @@ fn struct_duckdb(conn: &duckdb::Connection, table: &str) -> Result<TableStructur
     let sql = format!(
         "SELECT sql FROM duckdb_tables() WHERE schema_name='main' AND table_name={tq}"
     );
-    if let Ok(v) = conn.query_row(&sql, [], |r| r.get::<_, Option<String>>(0)) {
-        out.ddl = v.unwrap_or_default();
+    if let Some(r) = duck_rows(s, &sql, 10).await?.into_iter().next() {
+        out.ddl = r.first().cloned().flatten().unwrap_or_default();
     }
     Ok(out)
 }
 
-fn count_duckdb(conn: &duckdb::Connection, table: &str) -> Result<u64, String> {
+async fn count_duckdb(s: &crate::plugins::DriverSession, table: &str) -> Result<u64, String> {
     let sql = format!("SELECT COUNT(*) FROM {}", ident(table, false));
-    let n: i64 = conn.query_row(&sql, [], |r| r.get(0)).map_err(es)?;
+    let rows = duck_rows(s, &sql, 10).await?;
+    let v = rows
+        .first()
+        .and_then(|r| r.first())
+        .cloned()
+        .flatten()
+        .unwrap_or_default();
+    let n = v.trim().parse::<i64>().unwrap_or(0);
     Ok(n.max(0) as u64)
 }
 
-fn fk_duckdb(conn: &duckdb::Connection) -> Result<Vec<FkMeta>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT table_name, constraint_text \
-             FROM duckdb_constraints() WHERE schema_name='main' \
-             AND constraint_type='FOREIGN KEY'",
-        )
-        .map_err(es)?;
-    let mut rows = stmt.query([]).map_err(es)?;
+async fn fk_duckdb(s: &crate::plugins::DriverSession) -> Result<Vec<FkMeta>, String> {
+    let rows = duck_rows(
+        s,
+        "SELECT table_name, constraint_text FROM duckdb_constraints() WHERE schema_name='main' AND constraint_type='FOREIGN KEY'",
+        1000,
+    )
+    .await?;
     let mut out = Vec::new();
-    while let Some(row) = rows.next().map_err(es)? {
-        let table: String = row.get(0).map_err(es)?;
-        let constraint_text: String = row.get(1).map_err(es)?;
+    for r in rows {
+        let table = r.first().cloned().flatten().unwrap_or_default();
+        let constraint_text = r.get(1).cloned().flatten().unwrap_or_default();
         // constraint_text 形如 FOREIGN KEY (oid) REFERENCES orders(id)
         let ref_raw = constraint_text
             .split("REFERENCES")
@@ -367,16 +385,10 @@ fn fk_duckdb(conn: &duckdb::Connection) -> Result<Vec<FkMeta>, String> {
         if ref_table.is_empty() {
             continue;
         }
-        out.push(FkMeta {
-            table,
-            column,
-            ref_table,
-            ref_column,
-        });
+        out.push(FkMeta { table, column, ref_table, ref_column });
     }
     Ok(out)
 }
-
 fn schema_sqlite(conn: &rusqlite::Connection) -> Result<Vec<TableMeta>, String> {
     let mut stmt = conn
         .prepare(
@@ -969,7 +981,7 @@ impl Backend {
                 Ok(tables)
             }
             Backend::Sqlite(conn) => schema_sqlite(conn),
-            Backend::DuckDB(conn) => schema_duckdb(conn),
+            Backend::DuckDB(s) => schema_duckdb(s).await,
             Backend::MySql(mp) => {
                 let mut conn = Backend::mysql_conn(mp).await?;
                 let db = database.map(str::trim)
@@ -1165,7 +1177,7 @@ async fn resolve_mysql_db(
                 });
             }
             Backend::Sqlite(conn) => struct_sqlite(conn, table),
-            Backend::DuckDB(conn) => struct_duckdb(conn, table),
+            Backend::DuckDB(s) => struct_duckdb(s, table).await,
             Backend::MySql(mp) => {
                 let mut conn = Backend::mysql_conn(mp).await?;
                 // 显式 database 最高优先:多库连接下表可能不在连接配置的默认库
@@ -1205,7 +1217,7 @@ async fn resolve_mysql_db(
                 Ok(r.get("count").and_then(|v| v.as_u64()).unwrap_or(0))
             }
             Backend::Sqlite(conn) => count_sqlite(conn, table),
-            Backend::DuckDB(conn) => count_duckdb(conn, table),
+            Backend::DuckDB(s) => count_duckdb(s, table).await,
             Backend::MySql(mp) => {
                 let mut conn = Backend::mysql_conn(mp).await?;
                 count_mysql(&mut conn, table).await
@@ -1235,7 +1247,7 @@ async fn resolve_mysql_db(
     ) -> Result<Vec<FkMeta>, String> {
         match self {
             Backend::Sqlite(conn) => fk_sqlite(conn),
-            Backend::DuckDB(conn) => fk_duckdb(conn),
+            Backend::DuckDB(s) => fk_duckdb(s).await,
             Backend::MySql(mp) => {
                 let mut conn = Backend::mysql_conn(mp).await?;
                 let db = Self::resolve_mysql_db(&mut conn, info, database).await?;

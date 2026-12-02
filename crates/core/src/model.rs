@@ -610,7 +610,9 @@ pub struct ConnectResult {
 
 pub enum Backend {
     Sqlite(rusqlite::Connection),
-    DuckDB(duckdb::Connection),
+    /// DuckDB 引擎已分离为驱动插件(sidecar,批次126);载体换插件会话,
+    /// 方言/SQL 语义仍在 core 的各 Backend::DuckDB 臂
+    DuckDB(crate::plugins::DriverSession),
     MySql(MySqlPool),
     Pg(PgPool),
     Redis(RedisState),

@@ -1,0 +1,15 @@
+[package]
+name = "plugin-duckdb"
+version = "0.1.0"
+edition = "2021"
+description = "数镜 DuckDB 驱动插件(sidecar):stdin/stdout JSON-RPC,内嵌 DuckDB 引擎"
+
+[dependencies]
+serde_json = { workspace = true }
+# bundled=静态编入 C 库(与原 core 内置口径一致;全量测试与发布产物同一口径)
+duckdb = { workspace = true }
+
+# 发布产物就是这个 bin(单文件可执行);不依赖 core,与宿主彻底解耦
+[[bin]]
+name = "plugin-duckdb"
+path = "src/main.rs"

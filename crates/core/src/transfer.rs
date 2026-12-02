@@ -306,120 +306,82 @@ mod file_transfer_tests {
         }
     }
 
-    /// 文件库传输闭环:源文件建表灌数据(自增)→ 传输到目标文件 → 数据一致、
-    /// 目标表自增属性保住(继续插入不指定 id 成功);同文件自传被拒。
-    /// SQLite 与 DuckDB 各跑一遍(建表原文路径 sqlite_master.sql / duckdb_tables().sql)
+    /// 文件库传输闭环(SQLite 腿):源文件建表灌数据(自增)→ 传输到目标文件 →
+    /// 数据一致、目标表自增属性保住(继续插入不指定 id 成功);同文件自传被拒。
+    /// DuckDB 腿在批次126 随引擎分离迁走:引擎级语义由 plugin-duckdb 的
+    /// tests/roundtrip.rs 覆盖,宿主级全链路由 examples/e2e_duckdb.rs 覆盖
     #[tokio::test]
-    async fn file_db_transfer_roundtrip() {
-        for duckdb in [false, true] {
-            let dir = std::env::temp_dir().join(format!(
-                "shujing_ft_{}_{}",
-                if duckdb { "duck" } else { "lite" },
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            let ext = if duckdb { "duckdb" } else { "sqlite" };
-            let svc = Service::new(&dir);
-            let src_path = dir.join(format!("src.{ext}"));
-            let dst_path = dir.join(format!("dst.{ext}"));
+    async fn file_db_transfer_roundtrip_sqlite() {
+        let dir = std::env::temp_dir().join(format!("shujing_ft_lite_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let svc = Service::new(&dir);
+        let src_path = dir.join("src.sqlite");
+        let dst_path = dir.join("dst.sqlite");
 
-            // 源库:直连建表灌数据(duckdb 空文件无效,必须由引擎创建)
-            if duckdb {
-                let seed = duckdb::Connection::open(&src_path).unwrap();
-                // DuckDB 的自增是序列引用(独立对象);传输的序列前置段会把它
-                // 一并搬到目标库(START 取 last_value+1)
-                seed.execute_batch(
-                    // DuckDB 自增=序列引用(DEFAULT nextval('seq'),独立对象);
-                // GENERATED ... AS IDENTITY 语法 DuckDB 不支持(实测)
-                "CREATE SEQUENCE seq_users START 1;
-                 CREATE TABLE users (id BIGINT PRIMARY KEY DEFAULT nextval('seq_users'), name VARCHAR);",
-                )
-                .unwrap();
-                seed.execute("INSERT INTO users (name) VALUES (?)", [&"张三"]).unwrap();
-                seed.execute("INSERT INTO users (name) VALUES (?)", [&"李四"]).unwrap();
-                drop(seed);
-            } else {
-                let seed = rusqlite::Connection::open(&src_path).unwrap();
-                seed.execute_batch(
-                    "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT);",
-                )
-                .unwrap();
-                seed.execute("INSERT INTO users (name) VALUES (?)", ["张三"]).unwrap();
-                seed.execute("INSERT INTO users (name) VALUES (?)", ["李四"]).unwrap();
-                drop(seed);
-            }
+        // 源库:直连建表灌数据
+        let seed = rusqlite::Connection::open(&src_path).unwrap();
+        seed.execute_batch("CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT);")
+            .unwrap();
+        seed.execute("INSERT INTO users (name) VALUES (?)", ["张三"]).unwrap();
+        seed.execute("INSERT INTO users (name) VALUES (?)", ["李四"]).unwrap();
+        drop(seed);
 
-            let _ = svc.save_connection(file_info("ft-src", src_path.to_str().unwrap(), duckdb));
-            let _ = svc.save_connection(file_info("ft-dst", dst_path.to_str().unwrap(), duckdb));
-            // 目标文件先由引擎落成有效库(同款拒绝不存在文件的防护)
-            if duckdb {
-                duckdb::Connection::open(&dst_path).unwrap().execute_batch("SELECT 1;").unwrap();
-            } else {
-                std::fs::write(&dst_path, b"").unwrap();
-            }
-            svc.connect(file_info("ft-src", src_path.to_str().unwrap(), duckdb)).await.unwrap();
-            svc.connect(file_info("ft-dst", dst_path.to_str().unwrap(), duckdb)).await.unwrap();
+        let _ = svc.save_connection(file_info("ft-src", src_path.to_str().unwrap(), false));
+        let _ = svc.save_connection(file_info("ft-dst", dst_path.to_str().unwrap(), false));
+        std::fs::write(&dst_path, b"").unwrap();
+        svc.connect(file_info("ft-src", src_path.to_str().unwrap(), false)).await.unwrap();
+        svc.connect(file_info("ft-dst", dst_path.to_str().unwrap(), false)).await.unwrap();
 
-            // 同文件自传被拒
-            let same = crate::transfer::transfer_table(
-                &svc,
-                ("ft-src", None, "users"),
-                ("ft-src", None, "users_copy"),
-                true,
-                true,
-                &[],
-            )
-            .await;
-            assert!(same.is_err(), "duckdb={duckdb} 同文件自传应被拒");
-            assert!(same.unwrap_err().contains("同一个数据库文件"), "duckdb={duckdb}");
+        // 同文件自传被拒
+        let same = crate::transfer::transfer_table(
+            &svc,
+            ("ft-src", None, "users"),
+            ("ft-src", None, "users_copy"),
+            true,
+            true,
+            &[],
+        )
+        .await;
+        assert!(same.is_err(), "同文件自传应被拒");
+        assert!(same.unwrap_err().contains("同一个数据库文件"));
 
-            // 传输
-            let (n, _b) = crate::transfer::transfer_table(
-                &svc,
-                ("ft-src", None, "users"),
-                ("ft-dst", None, "users"),
-                true,
-                true,
-                &[],
-            )
+        // 传输
+        let (n, _b) = crate::transfer::transfer_table(
+            &svc,
+            ("ft-src", None, "users"),
+            ("ft-dst", None, "users"),
+            true,
+            true,
+            &[],
+        )
+        .await
+        .unwrap_or_else(|e| panic!("transfer: {e}"));
+        assert_eq!(n, 2);
+
+        // 数据一致
+        let names: Vec<String> = svc
+            .run_sql("ft-dst", "SELECT name FROM users ORDER BY id".into(), None)
             .await
-            .unwrap_or_else(|e| panic!("duckdb={duckdb} transfer: {e}"));
-            assert_eq!(n, 2, "duckdb={duckdb}");
+            .unwrap()
+            .pop()
+            .unwrap()
+            .rows
+            .iter()
+            .map(|r| r[0].clone().unwrap_or_default())
+            .collect();
+        assert_eq!(names, ["张三", "李四"]);
 
-            // 数据一致
-            let names: Vec<String> = svc
-                .run_sql("ft-dst", "SELECT name FROM users ORDER BY id".into(), None)
-                .await
-                .unwrap()
-                .pop()
-                .unwrap()
-                .rows
-                .iter()
-                .map(|r| r[0].clone().unwrap_or_default())
-                .collect();
-            assert_eq!(names, ["张三", "李四"], "duckdb={duckdb}");
-
-            // 目标表自增保住:继续插入不指定 id 成功且不与已有 id 冲突
-            let ins2 = if duckdb {
-                let c = duckdb::Connection::open(&dst_path).unwrap();
-                c.execute("INSERT INTO users (name) VALUES ('迁移后新行')", []).unwrap()
-            } else {
-                let c = rusqlite::Connection::open(&dst_path).unwrap();
-                c.execute("INSERT INTO users (name) VALUES ('迁移后新行')", []).unwrap()
-            };
-            let _ = ins2;
-            let new_name: String = if duckdb {
-                duckdb::Connection::open(&dst_path).unwrap()
-                    .query_row("SELECT name FROM users WHERE name='迁移后新行'", [], |r| r.get(0))
-                    .unwrap()
-            } else {
-                rusqlite::Connection::open(&dst_path).unwrap()
-                    .query_row("SELECT name FROM users WHERE name='迁移后新行'", [], |r| r.get(0))
-                    .unwrap()
-            };
-            assert_eq!(new_name, "迁移后新行", "duckdb={duckdb}");
-            let _ = std::fs::remove_dir_all(&dir);
-        }
+        // 目标表自增保住:继续插入不指定 id 成功且不与已有 id 冲突
+        rusqlite::Connection::open(&dst_path)
+            .unwrap()
+            .execute("INSERT INTO users (name) VALUES ('迁移后新行')", [])
+            .unwrap();
+        let new_name: String = rusqlite::Connection::open(&dst_path)
+            .unwrap()
+            .query_row("SELECT name FROM users WHERE name='迁移后新行'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(new_name, "迁移后新行");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

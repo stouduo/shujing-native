@@ -4854,6 +4854,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
+name = "plugin-duckdb"
+version = "0.1.0"
+dependencies = [
+ "duckdb",
+ "serde_json",
+]
+
+[[package]]
 name = "png"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6206,7 +6214,6 @@ dependencies = [
  "cipher 0.5.2",
  "ctr 0.10.1",
  "digest 0.10.7",
- "duckdb",
  "futures-util",
  "getrandom 0.4.3",
  "hmac 0.12.1",

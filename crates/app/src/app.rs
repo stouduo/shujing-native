@@ -5541,11 +5541,18 @@ impl ShujingApp {
             self.conns.push(info.clone());
         }
         net::spawn(async move {
-            let _ = service.connect(info.clone()).await;
-            let tables = service
-                .list_tables(&info.id, None)
-                .await
-                .unwrap_or_default();
+            // 连接失败必须留痕(此前静默吞掉,装机排查无从下手)
+            if let Err(e) = service.connect(info.clone()).await {
+                eprintln!("[autoopen] connect 失败: {e}");
+            }
+            let tables = match service.list_tables(&info.id, None).await {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("[autoopen] list_tables 失败: {e}");
+                    Vec::new()
+                }
+            };
+            eprintln!("[autoopen] tables={}", tables.len());
             let _ = tx.send(BgEvent::AutoTables {
                 conn_id: info.id,
                 tables,

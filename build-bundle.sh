@@ -9,9 +9,11 @@ BUNDLE="/tmp/数镜.app"
 
 echo "==> release 构建"
 # 精简口径先编(mcp/cli 都是 core 的 default-features=false 消费者):
-# 一条命令同时编 app 会做 feature 并集,mcp 拿到 heavy 配置白裁(批次44 的坑)
+# 一条命令同时编 app 会做 feature 并集,mcp 拿到 heavy 配置白裁(批次44 的坑)。
+# plugin-duckdb 不依赖 core,单独编,产物留给发版 asset(不进 .app,按插件分发)
 cargo build --release -p shujing-mcp
 cargo build --release -p shujing-app
+cargo build --release -p plugin-duckdb
 
 echo "==> 组装 .app (v$VERSION)"
 rm -rf "$BUNDLE"
