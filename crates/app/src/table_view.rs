@@ -378,6 +378,11 @@ pub enum TabAction {
     ImgPickFile {
         tab_id: String,
     },
+    /// 图片转换:拖入图片文件,后台解码
+    ImgFile {
+        tab_id: String,
+        path: std::path::PathBuf,
+    },
     /// 图片转换:后台执行转换
     ImgConvert {
         tab_id: String,
@@ -5036,6 +5041,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
         TabAction::WsPing { tab_id } => app.toolbox_ws_ping(&tab_id),
         TabAction::QrSave { tab_id, fmt } => app.toolbox_qr_save(&tab_id, fmt),
         TabAction::ImgPickFile { tab_id } => app.toolbox_img_pick_file(&tab_id),
+        TabAction::ImgFile { tab_id, path } => app.toolbox_img_open_file(&tab_id, path),
         TabAction::ImgConvert { tab_id } => app.toolbox_img_convert(&tab_id),
         TabAction::ImgSave { tab_id } => app.toolbox_img_save(&tab_id),
         TabAction::OpenTransfer { conn_id, db, table } => {

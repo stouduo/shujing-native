@@ -9295,9 +9295,9 @@ fn toolbox_faker_states() {
         _ => unreachable!(),
     };
     assert_eq!(count1, count0 + 1, "点添加字段应加一行");
-    // ✕ 按钮多个同名:取节点坐标点第一个
+    // 删除按钮(图标,靠无障碍名找到)多个同名:取节点坐标点第一个
     let first_x = h
-        .query_all_by_label("✕")
+        .query_all_by_label("删除此行")
         .next()
         .expect("应有删除按钮");
     first_x.click();
@@ -9556,7 +9556,7 @@ fn toolbox_http_states() {
         _ => unreachable!(),
     };
     assert_eq!(count1, 2, "点添加头应加一行");
-    let first_x = h.query_all_by_label("✕").next().expect("应有删除按钮");
+    let first_x = h.query_all_by_label("删除此行").next().expect("应有删除按钮");
     first_x.click();
     h.run_steps(2);
     let (count2, first_name) = match Some(&h.state().borrow().toolbox) {
@@ -12626,6 +12626,114 @@ fn plugin_manager_official_driver_states_and_install_flow() {
     );
 }
 
+/// 横向溢出哨兵:页面里任何一行比页面宽,整页滚动区都会跟着内容撑宽(下一帧起
+/// 全宽元素顶到窗口边)。批次129 的 WS 地址行按估算宽度算,溢出 10pt——像素上
+/// 时间线框顶到了窗口边,节点位置完全正常。15 个工具的默认态 × 常规/最小窗口,
+/// 外加带行/带结果的填充态在最小窗口下:内容宽都不得超过视口宽
+#[test]
+fn toolbox_pages_never_overflow_horizontally() {
+    use crate::app::ToolboxTab;
+    use crate::toolbox::Tool;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tools = [
+        Tool::Codec, Tool::Timestamp, Tool::Uuid, Tool::Faker, Tool::Json, Tool::Hash, Tool::Jwt, Tool::Cron,
+        Tool::Regex, Tool::Sm4, Tool::Http, Tool::Rsa, Tool::Ws, Tool::Qr, Tool::Img,
+    ];
+    type Fill = fn(&mut ToolboxTab);
+    // 最小窗口下最容易溢出的填充态:字段行最长(SQL 多一列表名)、键值行、带结果的输出块
+    let fills: Vec<(Tool, Fill)> = vec![
+        (Tool::Faker, |tb| tb.faker.fmt = 2),
+        (Tool::Http, |tb| {
+            tb.http.method = 1;
+            tb.http.url = "https://api.example.com/v1/users".into();
+            tb.http.headers = vec![("Authorization".into(), "Bearer demo".into())];
+            tb.http.body_mode = 1;
+        }),
+        (Tool::Ws, |tb| {
+            tb.ws.address = "wss://echo.example.com/ws".into();
+            tb.ws.headers = vec![("X-Trace-Id".into(), "ws-test-001".into())];
+        }),
+        (Tool::Rsa, |tb| {
+            tb.rsa.input = "hello".into();
+            tb.rsa.op = 3;
+        }),
+        (Tool::Sm4, |tb| {
+            tb.sm4.key = "0123456789abcdeffedcba9876543210".into();
+            tb.sm4.input = "hello".into();
+        }),
+        (Tool::Regex, |tb| {
+            tb.regex.pattern = r"\\b1[3-9]\\d{9}\\b".into();
+            tb.regex.text = "call 13800138000 or 19912345678".into();
+            tb.regex.replacement = "[手机]".into();
+        }),
+        (Tool::Jwt, |tb| {
+            use base64::Engine as _;
+            let b64 = |s: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s);
+            tb.jwt.token = format!(
+                "{}.{}.c2ln",
+                b64(r#"{"alg":"HS256","typ":"JWT"}"#),
+                b64(r#"{"sub":"u1","role":"admin","iat":1700000000,"exp":4102444800}"#)
+            );
+        }),
+        (Tool::Qr, |tb| tb.qr.input = "https://example.com".into()),
+        (Tool::Hash, |tb| {
+            tb.hash.mode = 1;
+            tb.hash.hmac_key = "secret".into();
+            tb.hash.input = "hello".into();
+        }),
+    ];
+    let shot = |tool: Tool, w: f32, h: f32, fill: Option<Fill>| {
+        let mut app = test_app(vec![], 0);
+        app.open_toolbox();
+        app.auto_connect_done = true;
+        {
+            let tb = &mut app.toolbox;
+            tb.tool = tool;
+            if let Some(f) = fill {
+                f(tb);
+            }
+        }
+        crate::toolbox::take_overflow();
+        let app = std::cell::RefCell::new(app);
+        let setup = std::cell::Cell::new(false);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(w, h))
+            .with_pixels_per_point(2.0)
+            .build_state(
+                move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                    if !setup.get() {
+                        setup.set(true);
+                        ShujingApp::apply_fonts(ctx);
+                        crate::theme::set_dark(true);
+                        crate::theme::apply(ctx);
+                        return;
+                    }
+                    let mut b = app.borrow_mut();
+                    draw_app(&mut b, ctx);
+                },
+                app,
+            );
+        h.run_steps(5);
+        crate::toolbox::take_overflow()
+    };
+    let mut bad = Vec::new();
+    // 默认态:常规窗口与最小窗口(1024×640)
+    for (w, h) in [(1200.0, 720.0), (1024.0, 640.0)] {
+        for tool in tools {
+            for (name, over) in shot(tool, w, h, None) {
+                bad.push(format!("{name} 默认态 {w}×{h} 溢出 {over:.1}pt"));
+            }
+        }
+    }
+    // 填充态:最小窗口
+    for (tool, fill) in fills {
+        for (name, over) in shot(tool, 1024.0, 640.0, Some(fill)) {
+            bad.push(format!("{name} 填充态 1024×640 溢出 {over:.1}pt"));
+        }
+    }
+    assert!(bad.is_empty(), "工具页横向溢出(整页会被撑宽):\\n{}", bad.join("\\n"));
+}
+
 /// 诊断辅助(不进常规断言):把 15 个工具的默认态各渲染一张 PNG 到
 /// /tmp/shujing_toolbox/,UI 打磨批次用肉眼过一遍。#[ignore] 手动跑:
 /// cargo test -p shujing-app -- --ignored --nocapture toolbox_dump_pngs
@@ -12681,3 +12789,4 @@ fn toolbox_dump_pngs() {
     }
     println!("15 张诊断图已写入 /tmp/shujing_toolbox/");
 }
+

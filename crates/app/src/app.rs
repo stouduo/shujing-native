@@ -1711,6 +1711,22 @@ impl ShujingApp {
         self.toolbox_img_load_bytes(tab_id, path.display().to_string(), bytes);
     }
 
+    /// 图片工具·拖入文件:读盘失败如实报错,成功则走与选文件相同的加载路径
+    pub fn toolbox_img_open_file(&mut self, tab_id: &str, path: std::path::PathBuf) {
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.toast_error(ui_kit::tf!(
+                    "Cannot read {}: {e}",
+                    "读取 {} 失败:{e}",
+                    path.display()
+                ));
+                return;
+            }
+        };
+        self.toolbox_img_load_bytes(tab_id, path.display().to_string(), bytes);
+    }
+
     /// 图片工具加载字节(选文件与测试共用;对话框在 pick_file,这里只做后台解码)
     pub fn toolbox_img_load_bytes(&mut self, tab_id: &str, path: String, bytes: Vec<u8>) {
         let gen = {
