@@ -141,7 +141,7 @@ impl ShujingApp {
                         )
                         .clicked()
                         {
-                            act = Some(6);
+                            act = Some(12);
                         }
                     });
                 });
@@ -150,6 +150,10 @@ impl ShujingApp {
         if let Some(a) = menu_act {
             act = Some(a);
         }
+        // 动作码:0-6 = 上面循环里七个按钮的序号(按数组顺序)、7 设置、8-11「更多」菜单、
+        // 12 外观切换。批次101 把工具箱排在循环第 7 位(发 6)却让分发表里 6 = 切主题、
+        // 工具箱挂在没人发的 12 上——点工具箱切了主题,四个版本没人发现。
+        // 加/删按钮必须同步改这里,行为测试 appbar_buttons_dispatch_right_actions 会逐个钉住
         match act {
             Some(0) => self.conn_modal = Some(crate::app::ConnModal::new()),
             Some(1) => self.open_query_tab(None),
@@ -166,13 +170,13 @@ impl ShujingApp {
                 }
             }
             Some(5) => self.plugin_manager_open = true,
-            Some(6) => self.theme_toggle_requested = true,
+            Some(6) => self.open_toolbox(),
             Some(7) => self.settings_open = true,
             Some(8) => self.import_connections_file(),
             Some(9) => self.export_connections_encrypted(),
             Some(10) => self.import_connections_encrypted(),
             Some(11) => self.shortcuts_open = true,
-            Some(12) => self.open_toolbox(),
+            Some(12) => self.theme_toggle_requested = true,
             _ => {}
         }
     }

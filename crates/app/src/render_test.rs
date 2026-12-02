@@ -2820,6 +2820,77 @@ fn appbar_buttons_open_modals() {
     );
 }
 
+/// 顶栏按钮逐个对动作码:工具箱开工具箱标签、外观按钮请求切主题。此前工具箱
+/// 按钮在循环里发序号 6,分发表里 6 = 切主题、工具箱 = 12 而没人发 12——
+/// 点工具箱切了主题、工具箱永远打不开,四个版本没人发现(只测了标签 UI 没测入口)。
+/// 这条把「每个顶栏按钮点下去发生什么」全部钉住,新按钮加进来必须同时改这里
+#[test]
+fn appbar_buttons_dispatch_right_actions() {
+    use egui_kittest::kittest::Queryable as _;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let cell = std::cell::RefCell::new(full_app("role"));
+    let setup_done = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1200.0, 700.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup_done.get() {
+                    setup_done.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                let mut b = app.borrow_mut();
+                b.draw_app_toolbar(ctx);
+            },
+            cell,
+        );
+    h.run_steps(6);
+
+    // 工具箱 → 开工具箱标签(单实例),与切主题无关
+    let dark_before = crate::theme::is_dark();
+    h.get_by_label("工具箱").simulate_click();
+    h.run_steps(3);
+    let st = h.state().borrow();
+    assert!(
+        st.tabs
+            .iter()
+            .any(|t| matches!(t.kind, TabKind::Toolbox(_))),
+        "点顶栏工具箱按钮应打开工具箱标签"
+    );
+    assert!(
+        !st.theme_toggle_requested,
+        "点工具箱不该触发切主题(动作码与外观按钮撞过车)"
+    );
+    assert_eq!(
+        crate::theme::is_dark(),
+        dark_before,
+        "点工具箱不该改深浅主题"
+    );
+    drop(st);
+
+    // 外观切换 → 请求切主题,不开任何东西
+    h.get_by_label("切换深浅外观").simulate_click();
+    h.run_steps(3);
+    let st = h.state().borrow();
+    assert!(st.theme_toggle_requested, "点外观按钮应请求切主题");
+    let toolbox_n = st
+        .tabs
+        .iter()
+        .filter(|t| matches!(t.kind, TabKind::Toolbox(_)))
+        .count();
+    drop(st);
+    h.state().borrow_mut().theme_toggle_requested = false;
+    assert_eq!(toolbox_n, 1, "点外观按钮不该新开标签");
+
+    // 设置 → 开设置弹窗
+    h.get_by_label("设置").simulate_click();
+    h.run_steps(3);
+    assert!(h.state().borrow().settings_open, "点齿轮应打开设置");
+}
+
 /// 入口唯一:一个功能一个入口,放在它作用的层级(全局=顶栏,对象=侧栏右键菜单,
 /// 页面=页工具栏,状态栏只放状态)。此前切换外观 4 处、设置 3 处、导入导出连接 3 处、
 /// 数据传输/对比 2 处、导出 2 处、新建查询 5 处——新入口加上去时旧的没删。
