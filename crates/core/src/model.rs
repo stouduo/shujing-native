@@ -58,7 +58,7 @@ pub struct Capabilities {
     pub indexes: bool,
     /// 能生成建表语句(DDL)
     pub ddl: bool,
-    /// 支持整库备份(逐表 DDL+INSERT 流式写盘;目前 MySQL/PG/SQLite)
+    /// 支持整库备份(逐表 DDL+INSERT 流式写盘;目前 MySQL/PG/SQLite/SQL Server)
     pub backup: bool,
 }
 
@@ -113,6 +113,8 @@ impl DbType {
             },
             DbType::Mssql => Capabilities {
                 sessions: true,
+                transfer: true,
+                backup: true,
                 ..SQL_DB
             },
             // 有 SQL 和表结构;索引 = 键 + 跳数索引,建表语句 = SHOW CREATE TABLE
@@ -1077,11 +1079,15 @@ mod caps_tests {
         }
     }
 
-    /// 整库备份目前只有 MySQL/PG/SQLite(与逐表 DDL+INSERT 的实现一致)
+    /// 整库备份:MySQL/PG/SQLite + SQL Server(批次123 补齐方言:方括号引注/
+    /// OFFSET-FETCH 分页/OBJECT_DEFINITION 原文 DDL/IDENTITY_INSERT)
     #[test]
-    fn backup_only_three_dialects() {
+    fn backup_dialects() {
         for t in ALL {
-            let want = matches!(t, DbType::MySql | DbType::Postgres | DbType::Sqlite);
+            let want = matches!(
+                t,
+                DbType::MySql | DbType::Postgres | DbType::Sqlite | DbType::Mssql
+            );
             assert_eq!(t.caps().backup, want, "{t:?}");
         }
     }
@@ -1093,7 +1099,9 @@ mod caps_tests {
     fn sessions_and_indexes_unlocked_in_batch120() {
         let m = DbType::Mssql.caps();
         assert!(m.sessions, "SQL Server 应有会话面板");
-        assert!(!m.cancel && !m.transfer && !m.save_result, "SQL Server 其余差异位不变");
+        // 批次123:传输与备份也放开了;取消/存表仍无
+        assert!(m.transfer && m.backup, "SQL Server 应有传输与备份");
+        assert!(!m.cancel && !m.save_result, "SQL Server 取消/存表仍无");
         let ch = DbType::ClickHouse.caps();
         assert!(ch.indexes && ch.ddl, "ClickHouse 应有索引列表与建表语句");
         assert!(!ch.sessions && !ch.cancel && !ch.transfer, "ClickHouse 其余差异位不变");

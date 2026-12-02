@@ -828,6 +828,19 @@ pub async fn object_ddl(
     kind: &str,
     name: &str,
 ) -> Result<String, String> {
+    object_ddl_ex(backend, info, database, kind, name, false).await
+}
+
+/// `with_db`:DDL 里的表名带库名限定(备份文件回灌到别的库时用);
+/// 目前只有 SQL Server 的拼装 DDL 需要区分,其余方言的服务器原文自带限定
+pub async fn object_ddl_ex(
+    backend: &mut Backend,
+    info: &ConnInfo,
+    database: Option<&str>,
+    kind: &str,
+    name: &str,
+    with_db: bool,
+) -> Result<String, String> {
     let mysql = info.db_type == crate::model::DbType::MySql;
     // MySQL 对象限定库名:会话默认库可能与对象所在库不一致
     let qualified = |n: &str| -> String {
@@ -845,9 +858,13 @@ pub async fn object_ddl(
             ident(n, false)
         }
     };
+    // SQL Server:视图/模块取 OBJECT_DEFINITION 原文,表走元数据拼装(与结构页同一份)
+    if let Backend::Mssql(st) = backend {
+        return crate::mssql::object_ddl_ex(st, database, name, with_db).await;
+    }
     let sql = match (&info.db_type, kind) {
         (crate::model::DbType::Mongo, _)
-        | (crate::model::DbType::Mssql, _)
+        | (crate::model::DbType::Mssql, _) // 上面已提前返回,补全穷尽
         | (crate::model::DbType::Plugin, _)
         | (crate::model::DbType::Kafka, _)
         | (crate::model::DbType::Rabbit, _)

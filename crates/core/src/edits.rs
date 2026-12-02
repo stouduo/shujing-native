@@ -35,6 +35,59 @@ impl Dialect {
     fn mssql(self) -> bool {
         self == Self::Mssql
     }
+    pub fn is_mssql(self) -> bool {
+        self == Self::Mssql
+    }
+}
+
+// ---------------------------------------------------------------- 备份/传输方言
+// 备份与数据传输共用的一组 SQL 拼装。此前两处各自写死 "LIMIT n OFFSET m" 与
+// mysql-bool 引注,SQL Server 全部语法错:LIMIT 不存在、DROP TABLE IF EXISTS
+// 不存在、自增列回填要先开 IDENTITY_INSERT。按方言出语句,别处不要再手拼
+
+/// 备份/传输里的标识符引注(MySQL 反引号;SQL Server 方括号——双引号要靠
+/// QUOTED_IDENTIFIER,方括号无条件成立;其余双引号)
+pub fn dump_quote(dialect: Dialect, name: &str) -> String {
+    if dialect.is_mssql() {
+        format!("[{}]", name.replace(']', "]]"))
+    } else {
+        quote(name, dialect.mysql())
+    }
+}
+
+/// 备份/传输里的表引用。SQL Server 两段式名字是「架构.表」,限定库要三段式
+/// db..table(架构取默认),与数据页 page_table_ref 同一纪律
+pub fn dump_table_ref(database: Option<&str>, table: &str, dialect: Dialect) -> String {
+    let db = database.map(str::trim).filter(|s| !s.is_empty());
+    match (dialect.is_mssql(), db) {
+        (true, Some(db)) => format!("{}..{}", dump_quote(dialect, db), dump_quote(dialect, table)),
+        (_, Some(db)) => format!(
+            "{}.{}",
+            dump_quote(dialect, db),
+            dump_quote(dialect, table)
+        ),
+        (_, None) => dump_quote(dialect, table),
+    }
+}
+
+/// 备份/传输的分页读取:整表按批取 n 行。offset 翻页要有稳定顺序:
+/// 给了排序列按它排,没给时 SQL Server 用 (SELECT NULL)(不改变自然顺序),
+/// 其余方言 LIMIT/OFFSET 不要求 ORDER BY
+pub fn dump_page_sql(table_ref: &str, order: Option<&str>, limit: usize, offset: u64, dialect: Dialect) -> String {
+    match (dialect.is_mssql(), order) {
+        (true, order) => format!(
+            "SELECT * FROM {table_ref} ORDER BY {} OFFSET {offset} ROWS FETCH NEXT {limit} ROWS ONLY",
+            order.unwrap_or("(SELECT NULL)")
+        ),
+        (false, Some(o)) => format!("SELECT * FROM {table_ref} ORDER BY {o} LIMIT {limit} OFFSET {offset}"),
+        (false, None) => format!("SELECT * FROM {table_ref} LIMIT {limit} OFFSET {offset}"),
+    }
+}
+
+/// 备份/传输的字符串字面量(MySQL 转义反斜杠;SQL Server 用 N'' 保 Unicode——
+/// varchar 列会按代码页转换,中文写进 varchar 变 ??? 的教训见批次75)
+pub fn dump_literal(v: &str, dialect: Dialect) -> String {
+    literal(v, dialect)
 }
 
 /// 供组合模块引用的标识符引注(mysql=反引号,其余双引号)

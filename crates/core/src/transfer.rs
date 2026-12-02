@@ -1,24 +1,8 @@
 //! 数据传输:同类型连接间整表迁移(建表[可选先删]+分批 INSERT 流式搬运)。
 //! 跨类型传输涉及类型映射,留给后续版本。
 
-use crate::model::{Backend, ConnInfo, DbType};
+use crate::model::{Backend, DbType};
 use crate::Service;
-
-pub(crate) fn sql_literal(v: &str, mysql: bool) -> String {
-    if mysql {
-        format!("'{}'", v.replace('\\', "\\\\").replace('\'', "''"))
-    } else {
-        format!("'{}'", v.replace('\'', "''"))
-    }
-}
-
-pub(crate) fn qualified(table: &str, db: Option<&str>, mysql: bool) -> String {
-    let t = crate::edits::quote(table, mysql);
-    match db.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(d) => format!("{}.{}", crate::edits::quote(d, mysql), t),
-        None => t,
-    }
-}
 
 /// 整表传输:返回(搬运行数, 批次数)
 pub async fn transfer_table(
@@ -47,7 +31,7 @@ pub async fn transfer_table(
             DbType::Mongo => {
                 Err(i18n::t!("Mongo document migration is not supported yet (collections cannot be expressed in SQL)", "Mongo 文档迁移暂不支持(集合结构无法用 SQL 表达)").into())
             }
-            DbType::Mssql | DbType::ClickHouse => {
+            DbType::ClickHouse => {
                 Err(i18n::t!("Transfer is not supported for this type yet (export SQL and import instead)", "该类型传输暂不支持(建议导出 SQL + 导入)").into())
             }
             _ => Err(i18n::t!("Middleware data sources do not support SQL transfer", "中间件数据源不支持 SQL 传输").into()),
@@ -57,18 +41,37 @@ pub async fn transfer_table(
     service.connect_by_id(dc).await?;
 
     let mysql = dst_info.db_type == DbType::MySql;
-    let dst_full = qualified(dt, ddb, mysql);
+    let dialect = crate::edits::Dialect::of(dst_info.db_type);
+    let mssql = dialect.is_mssql();
+    let dst_full = crate::edits::dump_table_ref(ddb, dt, dialect);
     let mapped = !col_map.is_empty();
 
     // 1) 建表:同构模式自动建;映射模式目标表须已存在(跳过建表/先删)
     let st_struct = service.get_table_structure(sc, st, sdb.map(str::to_string)).await?;
     let cols = crate::designer::columns_from_structure(&st_struct);
-    let create = crate::designer::designer_sql(dst_info.db_type, true, dt, &cols, &[]);
-    let create_sql = create
-        .create
-        .ok_or(i18n::t!("Cannot generate the CREATE statement (schema incomplete)", "无法生成建表语句(结构不完整)"))?
-        .trim_end_matches(';')
-        .to_string();
+    // 自增列:与 MySQL 的 extra="auto_increment" 同口径,回填原值要开 IDENTITY_INSERT
+    let has_identity = st_struct.columns.iter().any(|c| c.extra == "auto_increment");
+    let create_sql = if mssql {
+        // SQL Server 的建表走结构页同一份元数据拼装(含 IDENTITY):与目标建出
+        // 的表自增属性一致;设计器拼装版对 Mssql 没有自增
+        let src_obj = service
+            .get_object_ddl(sc, sdb.map(str::to_string), "table", st)
+            .await?;
+        if src_obj.trim().is_empty() {
+            return Err(i18n::t!("Cannot fetch the source table definition (OBJECT_DEFINITION returned empty)", "取不到源表定义(OBJECT_DEFINITION 返回空)").into());
+        }
+        src_obj
+            .trim()
+            .trim_end_matches(';')
+            .replace(&crate::edits::dump_quote(dialect, st), &crate::edits::dump_quote(dialect, dt))
+    } else {
+        let create = crate::designer::designer_sql(dst_info.db_type, true, dt, &cols, &[]);
+        create
+            .create
+            .ok_or(i18n::t!("Cannot generate the CREATE statement (schema incomplete)", "无法生成建表语句(结构不完整)"))?
+            .trim_end_matches(';')
+            .to_string()
+    };
 
     if mapped {
         // 映射模式:目标表由用户准备;drop_first/建表都跳过(没有可靠的重建语义)
@@ -80,8 +83,31 @@ pub async fn transfer_table(
                 .map_err(|e| i18n::tf!("The target table is unreachable ({e}); mapping mode requires it to exist", "目标表不可达({e});映射模式要求目标表已存在"))?;
         }
     } else {
-        // 目标侧可能带库限定:CREATE 生成的表名不带库,统一补
-        let create_stmt = if let Some(d) = ddb.map(str::trim).filter(|s| !s.is_empty()) {
+        // 目标侧可能带库限定:CREATE 生成的表名不带库,统一补。
+        // SQL Server 原文是 [schema].[table] 两段式:补库要插在架构前
+        // ([db]..[table] 的 "架构取默认" 写法不能用在 CREATE 里)
+        let create_stmt = if mssql {
+            if ddb.map(str::trim).filter(|s| !s.is_empty()).is_some() {
+                // 原文首行形如 CREATE TABLE [dbo].[users] (:取架构段)
+                let dq = crate::edits::dump_quote(dialect, ddb.unwrap().trim());
+                let qt = crate::edits::dump_quote(dialect, dt);
+                // 把 [schema].[table] 整体换成 [db].[schema].[table]
+                let two_part = create_sql
+                    .split_once("CREATE TABLE ")
+                    .and_then(|(_, rest)| {
+                        let name = rest.split_whitespace().next()?;
+                        name.rsplit_once('.')
+                    })
+                    .map(|(schema, _)| format!("{schema}.{qt}"));
+                match two_part {
+                    Some(two) => create_sql.replacen(&two, &format!("{dq}.{two}"), 1),
+                    None => create_sql.replacen(&qt, &dst_full, 1),
+                }
+                .replace(&crate::edits::dump_quote(dialect, st), &crate::edits::dump_quote(dialect, dt))
+            } else {
+                create_sql
+            }
+        } else if ddb.map(str::trim).filter(|s| !s.is_empty()).is_some() {
             // 表名出现在 "CREATE TABLE `t`" 或 "CREATE TABLE \"t\"" 首个引注处
             let qt = crate::edits::quote(dt, mysql);
             create_sql.replacen(&qt, &dst_full, 1)
@@ -112,11 +138,11 @@ pub async fn transfer_table(
     let order = (!pk_cols.is_empty()).then(|| {
         let list: Vec<String> = pk_cols
             .iter()
-            .map(|c| crate::edits::quote(c, mysql))
+            .map(|c| crate::edits::dump_quote(dialect, c))
             .collect();
-        format!(" ORDER BY {}", list.join(", "))
+        list.join(", ")
     });
-    let src_full = qualified(st, sdb, mysql);
+    let src_full = crate::edits::dump_table_ref(sdb, st, dialect);
     let src_cols: Vec<String> = st_struct.columns.iter().map(|c| c.name.clone()).collect();
     // 列写入计划:(源值下标, 目标列名)。同构=恒等;映射=按 col_map 配对(未映射跳过)
     let plan: Vec<(usize, String)> = if mapped {
@@ -142,19 +168,20 @@ pub async fn transfer_table(
     }
     let quoted_cols: Vec<String> = plan
         .iter()
-        .map(|(_, d)| crate::edits::quote(d, mysql))
+        .map(|(_, d)| crate::edits::dump_quote(dialect, d))
         .collect();
 
+    // SQL Server 自增列:显式回填原值要先开 IDENTITY_INSERT。它是**会话级**
+    // 设置,而数镜的连接池轮发连接——ON 和 INSERT 必须同一会话,所以不能分开
+    // 执行:把 ON/OFF 用 GO 分批拼进每一批的文本里,一批一次发出(mssql::query
+    // 按 GO 切批逐批发送,同一连接)
+    let identity_wrap = mssql && has_identity && !mapped;
     let batch = 500;
     let mut offset: u64 = 0;
     let mut total: u64 = 0;
     let mut batches: u64 = 0;
     loop {
-        let mut sql = format!("SELECT * FROM {src_full}");
-        if let Some(o) = &order {
-            sql.push_str(o);
-        }
-        sql.push_str(&format!(" LIMIT {batch} OFFSET {offset}"));
+        let sql = crate::edits::dump_page_sql(&src_full, order.as_deref(), batch, offset, dialect);
         let rs = service
             .run_sql_db(sc, sql, Some(batch), sdb)
             .await?
@@ -170,7 +197,7 @@ pub async fn transfer_table(
                 .iter()
                 .map(|(i, _)| match row.get(*i) {
                     None | Some(None) => "NULL".to_string(),
-                    Some(Some(s)) => sql_literal(s, mysql),
+                    Some(Some(s)) => crate::edits::dump_literal(s, dialect),
                 })
                 .collect();
             inserts.push(format!(
@@ -181,9 +208,21 @@ pub async fn transfer_table(
         }
         let _ = &inserts;
         // 逐条执行(多语句拼接在事务外有半提交风险;每批一个隐式事务足够,
-        // 传输是幂等可重跑的操作:失败重跑先勾"先删除目标表")
-        for stmt in &inserts {
-            service.run_sql_db(dc, stmt.clone(), None, ddb).await?;
+        // 传输是幂等可重跑的操作:失败重跑先勾"先删除目标表")。
+        // SQL Server + 自增列:本批 INSERT 与 IDENTITY_INSERT 的 ON/OFF 用 GO
+        // 拼成一个多批文本一次发出(会话级设置跟着连接走)
+        if identity_wrap {
+            let mut batch_text = format!("SET IDENTITY_INSERT {dst_full} ON;\nGO\n");
+            for stmt in &inserts {
+                batch_text.push_str(stmt);
+                batch_text.push_str("\nGO\n");
+            }
+            batch_text.push_str(&format!("SET IDENTITY_INSERT {dst_full} OFF;\nGO\n"));
+            service.run_sql_db(dc, batch_text, None, ddb).await?;
+        } else {
+            for stmt in &inserts {
+                service.run_sql_db(dc, stmt.clone(), None, ddb).await?;
+            }
         }
         let n = rs.rows.len() as u64;
         total += n;

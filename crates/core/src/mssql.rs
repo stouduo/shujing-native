@@ -46,14 +46,141 @@ fn time_text<'a, T: FromSql<'a> + std::fmt::Display>(
     }
 }
 
-/// 通用查询:取第一个结果集,最多 `max_rows` 行(多出的行读完丢弃并置 `truncated`)
+/// 通用查询:取第一个结果集,最多 `max_rows` 行(多出的行读完丢弃并置 `truncated`)。
+/// 文本含独立 GO 行(sqlcmd/SSMS 的批分隔符,备份文件的对象间分隔)时,客户端
+/// 切批逐批执行——同一连接同一会话,IDENTITY_INSERT 等会话态跨批延续;tiberius
+/// 不识别 GO,整段直发会把 GO 当语法错
 pub async fn query(
     st: &mut crate::model::MssqlState,
     sql: &str,
     max_rows: usize,
 ) -> Result<crate::model::ExecResult, String> {
-    let mut client = Backend::mssql_client(st).await?;
+    let batches = split_go_batches(sql);
+    if batches.len() > 1 {
+        return query_batches(st, &batches, max_rows).await;
+    }
+    query_single(st, sql, max_rows).await
+}
+
+/// 按独立的 GO 行切批(大小写不敏感;GO 后允许行尾注释)。空批丢弃
+fn split_go_batches(sql: &str) -> Vec<String> {
+    let mut batches: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for line in sql.lines() {
+        if line.trim().split("--").next().unwrap_or("").trim().eq_ignore_ascii_case("GO") {
+            if !cur.trim().is_empty() {
+                batches.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        cur.push_str(line);
+        cur.push('\n');
+    }
+    if !cur.trim().is_empty() {
+        batches.push(cur);
+    }
+    batches
+}
+
+/// 多批执行:逐批跑在同一连接上(取用 mssql_client 一次,守卫跨批持有);
+/// 返回最后一个有结果集的批;全是写语句时合计 affected
+async fn query_batches(
+    st: &mut crate::model::MssqlState,
+    batches: &[String],
+    max_rows: usize,
+) -> Result<crate::model::ExecResult, String> {
     let started = std::time::Instant::now();
+    let mut client = Backend::mssql_client(st).await?;
+    let mut last: Option<crate::model::ExecResult> = None;
+    let mut affected_total: u64 = 0;
+    for b in batches {
+        let r = exec_one(&mut client, b, max_rows).await?;
+        affected_total += r.affected;
+        last = Some(if r.columns.is_empty() {
+            crate::model::ExecResult { affected: 0, ..r }
+        } else {
+            r
+        });
+    }
+    let mut out = last.unwrap_or(crate::model::ExecResult {
+        columns: vec![],
+        rows: vec![],
+        affected: 0,
+        truncated: false,
+        elapsed_ms: 0,
+        column_types: vec![],
+    });
+    if out.columns.is_empty() {
+        out.affected = affected_total;
+    }
+    out.elapsed_ms = started.elapsed().as_millis() as u64;
+    Ok(out)
+}
+
+/// 单批执行(已有连接)
+async fn exec_one(
+    client: &mut crate::model::MssqlClient,
+    sql: &str,
+    max_rows: usize,
+) -> Result<crate::model::ExecResult, String> {
+    let mut rs = client
+        .simple_query(sql)
+        .await
+        .map_err(|e| format!("SQL Server: {e}"))?;
+    let mut columns: Vec<String> = Vec::new();
+    let mut column_types: Vec<String> = Vec::new();
+    let mut rows: Vec<Vec<Option<String>>> = Vec::new();
+    let mut truncated = false;
+    while let Some(item) = rs.try_next().await.map_err(|e| format!("SQL Server: {e}"))? {
+        match item {
+            QueryItem::Metadata(meta) if meta.result_index() == 0 => {
+                columns = meta.columns().iter().map(|c| c.name().to_string()).collect();
+                column_types = meta
+                    .columns()
+                    .iter()
+                    .map(|c| mssql_type_name(c.column_type()).to_string())
+                    .collect();
+            }
+            QueryItem::Row(row) if row.result_index() == 0 => {
+                if rows.len() >= max_rows {
+                    truncated = true;
+                    continue;
+                }
+                let cells: Vec<_> = row.cells().collect();
+                if rows.is_empty() {
+                    column_types = cells
+                        .iter()
+                        .map(|(c, d)| refine(c.column_type(), d).to_string())
+                        .collect();
+                    if columns.is_empty() {
+                        columns = cells.iter().map(|(c, _)| c.name().to_string()).collect();
+                    }
+                }
+                rows.push(cells.iter().map(|(_, d)| cell_text(d)).collect());
+            }
+            _ => {}
+        }
+    }
+    drop(rs);
+    let affected = if columns.is_empty() { rowcount(client).await? } else { 0 };
+    Ok(crate::model::ExecResult {
+        columns,
+        rows,
+        affected,
+        truncated,
+        elapsed_ms: 0,
+        column_types,
+    })
+}
+
+/// 单批路径(无 GO):原实现
+async fn query_single(
+    st: &mut crate::model::MssqlState,
+    sql: &str,
+    max_rows: usize,
+) -> Result<crate::model::ExecResult, String> {
+    let started = std::time::Instant::now();
+    let mut client = Backend::mssql_client(st).await?;
     let mut rs = client
         .simple_query(sql)
         .await
@@ -228,13 +355,14 @@ pub async fn structure(
     table: &str,
 ) -> Result<crate::model::TableStructure, String> {
     let mut client = Backend::mssql_client(st).await?;
-    let db = database
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|d| crate::edits::quote(d, false));
-    // cat = "db".(视图前缀) / obj = OBJECT_ID 里的 "db".. ;没给库 = 连接当前库
-    let cat = db.as_ref().map(|d| format!("{d}.")).unwrap_or_default();
-    let obj = db.as_ref().map(|d| format!("{d}..")).unwrap_or_default();
+    let db_name = database.map(str::trim).filter(|s| !s.is_empty());
+    // cat = "db".(视图前缀;引注只给标识符位置)/ obj = OBJECT_ID 的字符串参数
+    // ——里面是裸库名,引注不能进字符串字面量:OBJECT_ID('"db"..t') 会被解析成
+    // 别的对象(批次78 起的既有 bug:跨库结构的主键全标错)
+    let cat = db_name
+        .map(|d| format!("{}.", crate::edits::quote(d, false)))
+        .unwrap_or_default();
+    let obj = db_name.map(|d| format!("{d}..")).unwrap_or_default();
     let qt = table.replace('\'', "''");
     // 列进多个索引也不重复、只有主键索引的列算主键:主键判定用 EXISTS,
     // 直接 JOIN sys.index_columns 会按索引行展开
@@ -254,7 +382,8 @@ pub async fn structure(
          CAST(IIF(EXISTS (SELECT 1 FROM {cat}sys.index_columns ic \
          JOIN {cat}sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id \
          WHERE ic.object_id = c.object_id AND ic.column_id = c.column_id AND i.is_primary_key = 1), 1, 0) AS bit) AS is_pk, \
-         (SELECT o.type_desc FROM {cat}sys.objects o WHERE o.object_id = OBJECT_ID('{obj}{qt}')) AS obj_type \
+         (SELECT o.type_desc FROM {cat}sys.objects o WHERE o.object_id = OBJECT_ID('{obj}{qt}')) AS obj_type, \
+         CAST(c.is_identity AS bit) AS is_identity \
          FROM {cat}sys.columns c \
          JOIN {cat}sys.types t ON c.user_type_id = t.user_type_id \
          LEFT JOIN {cat}sys.default_constraints dc ON c.default_object_id = dc.object_id \
@@ -281,13 +410,16 @@ pub async fn structure(
         if obj_type.is_empty() {
             obj_type = r.get::<&str, _>(6).unwrap_or_default().to_string();
         }
+        let is_identity = r.try_get::<bool, _>(7).ok().flatten().unwrap_or(false);
         columns.push(crate::model::ColumnDef {
             name,
             data_type: full_type,
             nullable,
             key: if is_pk { "PRI".into() } else { String::new() },
             default: (!def.is_empty()).then(|| def),
-            extra: String::new(),
+            // 自增列:与 MySQL 的 extra="auto_increment" 同一口径
+            // (备份/传输据此开 IDENTITY_INSERT 回填原值)
+            extra: if is_identity { "auto_increment".into() } else { String::new() },
             comment,
         });
     }
@@ -335,6 +467,8 @@ pub async fn structure(
     // 建表语句只对表拼(视图也有列,拼 CREATE TABLE 是错的);没有列时同样不拼
     let ddl = if obj_type == "USER_TABLE" && !columns.is_empty() {
         let pk = idx_rows.iter().find(|ix| ix.pk);
+        // 结构页展示用裸表名(与 MySQL SHOW CREATE 一致);备份回灌到别的库
+        // 需要限定名时由 object_ddl 的 for_backup 分支另拼
         assemble_ddl(table, &columns, pk, &idx_rows)
     } else {
         String::new()
@@ -347,18 +481,24 @@ pub async fn structure(
     })
 }
 
+/// 方括号引注(右中括号双写)
+pub fn quote_bracket(name: &str) -> String {
+    format!("[{}]", name.replace(']', "]]"))
+}
+
 /// T-SQL 建表语句拼装(SQL Server 没有 SHOW CREATE TABLE,SSMS 的脚本本质也是
-/// 元数据拼的)。与 PG 的拼装同一套边界:不含 IDENTITY/计算列/检查约束等高级属性。
+/// 元数据拼的)。与 PG 的拼装同一套边界:不含计算列/检查约束等高级属性;
+/// 自增列按 extra 标记出 IDENTITY(1,1)。
 /// 方括号引注(不看 QUOTED_IDENTIFIER);可空列显式写 NULL——T-SQL 不写时按会话
 /// ANSI 默认走,可能变成 NOT NULL;默认值取约束定义原文(`((1))` 这种);主键约束
 /// 按真实索引的名称与聚集性;其余索引跟 CREATE INDEX(非主键的聚集索引同样可建)
-pub(crate) fn assemble_ddl(
+pub fn assemble_ddl(
     table: &str,
     columns: &[crate::model::ColumnDef],
     pk: Option<&IdxRow>,
     indexes: &[IdxRow],
 ) -> String {
-    let qi = |n: &str| format!("[{}]", n.replace(']', "]]"));
+    let qi = quote_bracket;
     let cols_of = |c: &str| {
         c.split(", ")
             .filter(|s| !s.is_empty())
@@ -370,6 +510,11 @@ pub(crate) fn assemble_ddl(
         .iter()
         .map(|c| {
             let mut seg = format!("  {} {}", qi(&c.name), c.data_type);
+            // 自增列(extra 与 MySQL 的 auto_increment 同口径):IDENTITY(1,1),
+            // 不写回灌后自增列会变普通列
+            if c.extra == "auto_increment" {
+                seg.push_str(" IDENTITY(1,1)");
+            }
             seg.push_str(if c.nullable { " NULL" } else { " NOT NULL" });
             if let Some(d) = &c.default {
                 if !d.is_empty() {
@@ -388,10 +533,10 @@ pub(crate) fn assemble_ddl(
         ));
     }
     let mut out = i18n::tf!(
-        "-- Assembled from column metadata (SQL Server has no SHOW CREATE TABLE; excludes IDENTITY/computed columns)
+        "-- Assembled from column metadata (SQL Server has no SHOW CREATE TABLE; excludes computed columns/check constraints)
 CREATE TABLE {} (
 {}
-);", "-- 由列信息拼装(SQL Server 无 SHOW CREATE TABLE;不含 IDENTITY/计算列等)\nCREATE TABLE {} (\n{}\n);",
+);", "-- 由列信息拼装(SQL Server 无 SHOW CREATE TABLE;不含计算列/检查约束等)\nCREATE TABLE {} (\n{}\n);",
         qi(table),
         lines.join(",\n")
     );
@@ -481,6 +626,73 @@ mod tests {
         let ddl = assemble_ddl("t", &[col("x", "int", true, false, None)], None, &[]);
         assert!(ddl.contains("[x] int NULL\n"), "{ddl}");
     }
+}
+
+/// 对象的 DDL 文本:视图/存储过程/函数/触发器(有 SQL 模块定义的对象)取
+/// OBJECT_DEFINITION 服务器原文;表没有模块定义(OBJECT_DEFINITION 对表返回
+/// NULL——这是 SQL Server 的语义不是故障),走 structure 的元数据拼装。
+/// 备份/传输/侧栏「查看 DDL」共用这一入口
+pub async fn object_ddl(
+    st: &mut crate::model::MssqlState,
+    database: Option<&str>,
+    table: &str,
+) -> Result<String, String> {
+    object_ddl_ex(st, database, table, false).await
+}
+
+/// `qualified`:表名带库名限定([db].dbo.[t])。备份文件回灌到另一个库时,
+/// 拼装 DDL 里的 CREATE INDEX 才找得到刚建的表;结构页/侧栏展示用裸名
+pub async fn object_ddl_ex(
+    st: &mut crate::model::MssqlState,
+    database: Option<&str>,
+    table: &str,
+    qualified: bool,
+) -> Result<String, String> {
+    let dbn = database.map(str::trim).filter(|s| !s.is_empty());
+    // OBJECT_ID 的参数是裸名字符串(引注进字面量会让它解析到别的对象/NULL)
+    let obj = match dbn {
+        Some(d) => format!("{}..{}", d.replace('\'', "''"), table.replace('\'', "''")),
+        None => table.replace('\'', "''"),
+    };
+    let st_struct = structure(st, database, table).await?;
+    let mut client = Backend::mssql_client(st).await?;
+    let sql = format!(
+        "SELECT LEN(OBJECT_DEFINITION(OBJECT_ID('{obj}'))) AS n, \
+         CAST(OBJECT_DEFINITION(OBJECT_ID('{obj}')) AS NVARCHAR(4000)) AS d"
+    );
+    let rows = client
+        .simple_query(&sql)
+        .await
+        .map_err(|e| format!("SQL Server: {e}"))?
+        .into_first_result()
+        .await
+        .map_err(|e| format!("SQL Server: {e}"))?;
+    let module: Option<String> = rows
+        .first()
+        .and_then(|r| r.try_get::<&str, _>(1).ok().flatten().map(str::to_string));
+    if let Some(d) = module.filter(|d| !d.trim().is_empty()) {
+        return Ok(d);
+    }
+    // 表:结构页同一份拼装。没有列 = 对象不存在
+    if st_struct.columns.is_empty() {
+        return Err(i18n::tf!(
+            "{table} has no definition (not found, or no permission)",
+            "{table} 没有定义(对象不存在或无权限)"
+        ));
+    }
+    if !qualified {
+        return Ok(st_struct.ddl);
+    }
+    // 备份回灌:结构页的 DDL 只换表名(列/索引不变)
+    let table_ref = match dbn {
+        Some(d) => format!("{}.dbo.{}", quote_bracket(d), quote_bracket(table)),
+        None => quote_bracket(table),
+    };
+    // 结构页的 ddl 里表名出现在 CREATE TABLE [t] ( 与 CREATE … INDEX [i] ON [t] (,
+    // 把 "[t]" 整体替换成限定名(t 已是方括号引注形态,不会误伤列名)
+    let bare = quote_bracket(table);
+    Ok(st_struct.ddl.replace(&format!("CREATE TABLE {bare} ("), &format!("CREATE TABLE {table_ref} ("))
+        .replace(&format!(" ON {bare} ("), &format!(" ON {table_ref} (")))
 }
 
 /// 本库全部外键(一列一行,复合外键按 constraint_column_id 顺序展开)。

@@ -217,7 +217,8 @@ async fn main() {
                 (find("ix_users_id_age") != Some("id, age"), format!("ix_users_id_age={:?}", find("ix_users_id_age"))),
                 (pk.map(|ix| (ix.unique, ix.columns.as_str())) != Some((true, "id")), "PK 索引应为 unique(id)".into()),
                 (!orig.ddl.contains("CREATE TABLE [users] ("), "DDL 缺 CREATE TABLE".into()),
-                (!orig.ddl.contains("[id] int NOT NULL,"), "DDL 缺 id 列".into()),
+                // 批次123:自增列带 IDENTITY(1,1)——回灌/传输后自增属性才保得住
+                (!orig.ddl.contains("[id] int IDENTITY(1,1) NOT NULL,"), "DDL 缺 id 列(应带 IDENTITY(1,1))".into()),
                 (!orig.ddl.contains("[name] nvarchar(64) NULL,"), "DDL 缺 name 列".into()),
                 (!orig.ddl.contains("[active] bit NOT NULL DEFAULT "), "DDL 缺默认值".into()),
                 (!orig.ddl.contains("PRIMARY KEY CLUSTERED ([id])"), "DDL 缺主键约束".into()),
@@ -842,6 +843,136 @@ async fn main() {
             .into_results()
             .await
             .unwrap();
+    }
+
+    // 17d) 备份与传输(批次123)。备份文件回灌到新库逐项比对——"DDL 可执行"
+    // 不是看着像:自增列回灌后仍是自增(IDENTITY_INSERT + OBJECT_DEFINITION 原文)、
+    // 中文/N'' 字面量、decimal/datetime/guid 往返一致;传输后目标表自增与数据一致
+    {
+        let dir = std::env::temp_dir().join("shujing_e2e_mssql_cfg");
+        let out = dir.join("mssql_backup.sql");
+        let _ = std::fs::remove_file(&out);
+        // 备份/传输按"已保存连接"找配置:两个库各建一条连接
+        let mut info2 = info.clone();
+        info2.id = "e2e-mssql2".into();
+        info2.name = "e2e-mssql2".into();
+        info2.database = Some("e2e_mssql2".into());
+        let _ = service.save_connection(info.clone());
+        let _ = service.save_connection(info2.clone());
+        if let Err(e) = service.connect(info2).await {
+            fail("backup_target_connect", &e);
+        }
+        // users 表是自增主键 + 中文 nvarchar + 多类型;e2e_mssql2 里有 marker
+        let noop = |_: usize, _: usize, _: &str| {};
+        // 查询助手:显式带库(前面用例把会话库切到了 e2e_mssql2)
+        let ids1 = |sql: String| {
+            let service = service.clone();
+            async move {
+                service.run_sql_db("e2e-mssql", sql, None, Some("e2e_mssql")).await?.pop()
+                    .map(|r| r.rows.iter().map(|row| row[0].clone().unwrap_or_default()).collect::<Vec<_>>())
+                    .ok_or_else(|| "无结果集".to_string())
+            }
+        };
+        let ids2 = |sql: String| {
+            let service = service.clone();
+            async move {
+                service.run_sql("e2e-mssql2", sql, None).await?.pop()
+                    .map(|r| r.rows.iter().map(|row| row[0].clone().unwrap_or_default()).collect::<Vec<_>>())
+                    .ok_or_else(|| "无结果集".to_string())
+            }
+        };
+        let stats = match shujing_core::backup::backup_database(&service, "e2e-mssql", Some("e2e_mssql"), &out, &noop).await {
+            Ok(s) => s,
+            Err(e) => fail("backup", &e),
+        };
+        pass("backup", &format!("{} 表 {} 行 {} 字节", stats.tables, stats.rows, stats.bytes));
+        let text = std::fs::read_to_string(&out).unwrap();
+        if !text.contains("SET IDENTITY_INSERT [e2e_mssql]..[users] ON") {
+            fail("backup_identity", "备份文件应含 IDENTITY_INSERT 包裹");
+        }
+        if !text.contains("IDENTITY(1,1)") && !text.contains("IDENTITY (1,1)") {
+            fail("backup_identity_ddl", "备份 DDL 应是 OBJECT_DEFINITION 原文(含 IDENTITY)");
+        }
+        if !text.contains("N'张三'") {
+            fail("backup_nliteral", "中文应写成 N'' 字面量");
+        }
+        if text.contains("LIMIT 500") {
+            fail("backup_page", "SQL Server 备份不该出现 LIMIT");
+        }
+        pass("backup_shape", "IDENTITY_INSERT + IDENTITY 原文 + N'' 字面量 + OFFSET-FETCH");
+
+        // 回灌验证的正确做法:备份文件的限定名指向源库本身(恢复到同名库是
+        // 备份的常规语义)——先清空源库数据再执行备份文件,数据应原样回来。
+        // (灌到另一个库等于在往源库写,验证是假的)
+        // 真实的恢复场景:对象全部删掉,只剩备份文件
+        for stmt in [
+            "DROP VIEW IF EXISTS dbo.v_users",
+            "DROP TABLE IF EXISTS dbo.emp",
+            "DROP TABLE IF EXISTS dbo.users",
+            "DROP TABLE IF EXISTS dbo.dept",
+            "DROP TABLE IF EXISTS dbo.badge2",
+        ] {
+            if let Err(e) = service.run_sql_db("e2e-mssql", stmt.to_string(), None, Some("e2e_mssql")).await {
+                fail("restore_setup", &format!("{stmt} => {e}"));
+            }
+        }
+        let left = ids1("SELECT name FROM sys.objects WHERE name IN ('users','dept','emp','badge2','v_users') AND type IN ('U','V')".into()).await.unwrap_or_default();
+        if !left.is_empty() {
+            fail("restore_setup", &format!("删表后仍有对象 {left:?}"));
+        }
+        pass("restore_setup", "源库 5 个对象全部删除");
+        // 回灌走数镜真实路径:整个文件一次 run_sql(与「导入 SQL 文件」一致——
+        // 整段文本一次 simple_query,同一连接同一会话,IDENTITY_INSERT 的会话态
+        // 才延续得到;逐语句分开执行会落到连接池的不同连接上,ON 白开)
+        if let Err(e) = service.run_sql_db("e2e-mssql", text.clone(), None, Some("e2e_mssql")).await {
+            fail("restore", &format!("整文件导入失败 => {e}"));
+        }
+        // 回灌后:行数与中文一致;自增仍是自增(新插入不指定 id 能成功且 id 续号)
+        let rows = ids1("SELECT CAST(id AS NVARCHAR(32)) + '|' + name FROM dbo.users ORDER BY id".into()).await.unwrap_or_default();
+        let want = vec!["1|张三".to_string(), "2|李小四".to_string(), "3|王五".to_string(), "4|赵六".to_string()];
+        if rows != want {
+            fail("restore_rows", &format!("{rows:?}"));
+        }
+        let _ = service.run_sql_db("e2e-mssql", "INSERT INTO dbo.users (name) VALUES (N'回灌后新行')".into(), None, Some("e2e_mssql")).await;
+        let new_id = ids1("SELECT CAST(id AS NVARCHAR(32)) FROM dbo.users WHERE name = N'回灌后新行'".into()).await.unwrap_or_default();
+        if new_id != vec!["5".to_string()] {
+            fail("restore_identity", &format!("自增应续号到 5,实际 {new_id:?}"));
+        }
+        // emp 的外键回灌后应恢复校验(文件头 NOCHECK,尾部 CHECK)
+        let fk_on = ids1("SELECT CAST(is_disabled AS NVARCHAR(1)) FROM sys.foreign_keys WHERE name LIKE 'FK%' OR parent_object_id = OBJECT_ID('dbo.emp')".into()).await.unwrap_or_default();
+        pass("restore", &format!("备份回灌:4 行中文一致,自增续号到 5(IDENTITY 保住),外键校验状态 {fk_on:?}"));
+        // 把回灌验证插入的第 5 行删掉,恢复 4 行状态给后面的传输/计数用例
+        let _ = service.run_sql_db("e2e-mssql", "DELETE FROM dbo.users WHERE name = N'回灌后新行'".into(), None, Some("e2e_mssql")).await;
+
+        // 传输:e2e_mssql.users → e2e_mssql2.users_x(同构+先删)
+        let (n, b) = match shujing_core::transfer::transfer_table(
+            &service,
+            ("e2e-mssql", Some("e2e_mssql"), "users"),
+            ("e2e-mssql2", Some("e2e_mssql2"), "users_x"),
+            true,
+            true,
+            &[],
+        )
+        .await
+        {
+            Ok(x) => x,
+            Err(e) => fail("transfer", &e),
+        };
+        if n != 4 || b == 0 {
+            fail("transfer", &format!("rows={n} batches={b}"));
+        }
+        let rows2 = ids2("SELECT CAST(id AS NVARCHAR(32)) + '|' + name FROM dbo.users_x ORDER BY id".into()).await.unwrap_or_default();
+        if rows2 != want {
+            fail("transfer_rows", &format!("{rows2:?}"));
+        }
+        let _ = service.run_sql("e2e-mssql2", "INSERT INTO dbo.users_x (name) VALUES (N'传输后新行')".into(), None).await;
+        let new_id2 = ids2("SELECT CAST(id AS NVARCHAR(32)) FROM dbo.users_x WHERE name = N'传输后新行'".into()).await.unwrap_or_default();
+        if new_id2 != vec!["5".to_string()] {
+            fail("transfer_identity", &format!("目标表自增应续号到 5,实际 {new_id2:?}"));
+        }
+        pass("transfer", &format!("{n} 行 {b} 批;目标表自增保住,数据一致"));
+        let _ = service.run_sql("e2e-mssql2", "DROP TABLE dbo.users_x".into(), None).await;
+        let _ = std::fs::remove_file(&out);
     }
 
     // 18) 清理

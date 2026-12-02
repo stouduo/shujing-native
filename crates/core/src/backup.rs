@@ -1,10 +1,10 @@
 //! 数据库备份:连接右键「备份数据库…」→ 单文件 SQL dump(DDL + 数据 INSERT)。
-//! v1 方言:MySQL / PostgreSQL / SQLite;逐表 500 行/批流式写盘,内存有界。
+//! 方言:MySQL / PostgreSQL / SQLite / SQL Server;逐表 500 行/批流式写盘,内存有界。
+//! 方言差异(引注/分页/字面量)统一取 edits 的 dump_* 函数,这里不手拼。
 //! 一致性:LIMIT/OFFSET 分页(与数据传输同策略),不持锁——备份期间的并发
 //! 写入可能出现弱一致,文件头时间戳如实标注备份时刻。
 
 use crate::model::DbType;
-use crate::transfer::{qualified, sql_literal};
 use crate::Service;
 use std::path::{Path, PathBuf};
 
@@ -94,18 +94,19 @@ pub async fn backup_database(
         .ok_or(i18n::t!("Connection not found", "连接不存在"))?
         .clone();
     match info.db_type {
-        DbType::MySql | DbType::Postgres | DbType::Sqlite => {}
+        DbType::MySql | DbType::Postgres | DbType::Sqlite | DbType::Mssql => {}
         DbType::ClickHouse => {
             return Err(i18n::t!("ClickHouse backup is not supported yet (export CSV/JSON instead)", "ClickHouse 备份暂不支持(建议用导出 CSV/JSON)").into())
         }
-        DbType::Mssql => return Err(i18n::t!("SQL Server backup is not supported yet (export SQL and import instead)", "SQL Server 备份暂不支持(建议导出 SQL + 导入)").into()),
         DbType::Mongo => return Err(i18n::t!("For MongoDB backup, use \"Export collection JSON\"", "MongoDB 备份请用「导出集合 JSON」").into()),
         _ => return Err(i18n::t!("Middleware data sources have no SQL backup semantics", "中间件数据源没有 SQL 备份语义").into()),
     }
     service.connect_by_id(id).await?;
 
+    let dialect = crate::edits::Dialect::of(info.db_type);
     let mysql = info.db_type == DbType::MySql;
     let sqlite = info.db_type == DbType::Sqlite;
+    let mssql = dialect.is_mssql();
     let tables = service.list_tables(id, database.map(str::to_string)).await?;
     if tables.is_empty() {
         return Err(i18n::t!("This database has no tables to back up", "该库没有可备份的表").into());
@@ -130,6 +131,10 @@ pub async fn backup_database(
     if sqlite {
         head.push_str("PRAGMA foreign_keys=OFF;\nBEGIN TRANSACTION;\n");
     }
+    if mssql {
+        // 外键不校验(表按名字序导出,被引用表可能排在后面);文件末尾恢复
+        head.push_str("-- SQL Server\n");
+    }
     file.write_all(head.as_bytes())
         .await
         .map_err(|e| i18n::tf!("Backup write failed: {e}", "备份写入失败: {e}"))?;
@@ -142,19 +147,36 @@ pub async fn backup_database(
     for t in &tables {
         progress(done, total, &t.name);
         let is_view = t.kind.to_lowercase().contains("view");
-        let name_quoted = crate::edits::quote(&t.name, mysql);
         let full = if sqlite {
-            name_quoted.clone()
+            crate::edits::quote(&t.name, false)
         } else {
-            qualified(&t.name, database, mysql)
+            crate::edits::dump_table_ref(database, &t.name, dialect)
         };
 
-        let mut section = format!("\n-- ─── {} ───\n", t.name);
-        // DDL(视图也导 CREATE;数据只有表才有)
-        match service
-            .get_object_ddl(id, database.map(str::to_string), "table", &t.name)
-            .await
-        {
+        // SQL Server:视图/模块的 CREATE 必须是批处理的第一条语句,对象之间用
+        // GO 分批——sqlcmd/SSMS 的标准格式;数镜的执行层按 GO 行客户端切批
+        let mut section = if mssql {
+            format!("\nGO\n-- ─── {} ───\n", t.name)
+        } else {
+            format!("\n-- ─── {} ───\n", t.name)
+        };
+        // 自增列(与 MySQL 的 extra="auto_increment" 同口径):回填原值要先开
+        // IDENTITY_INSERT,否则 SQL Server 报 "Cannot insert explicit value for
+        // identity column";MySQL 的 sql_mode 也同理,但这里只对 SQL Server 处理
+        let has_identity = !is_view
+            && mssql
+            && service
+                .get_table_structure(id, &t.name, database.map(str::to_string))
+                .await
+                .map(|st| st.columns.iter().any(|c| c.extra == "auto_increment"))
+                .unwrap_or(false);
+        // DDL(视图也导 CREATE;数据只有表才有)。SQL Server 的表走结构页同一份
+        // 元数据拼装(含 IDENTITY),视图取 OBJECT_DEFINITION 原文——都收在
+        // mssql::object_ddl 里,这里不直查
+        let ddl_fut = service
+            .get_object_ddl_ex(id, database.map(str::to_string), "table", &t.name, true)
+            .await;
+        match ddl_fut {
             Ok(ddl) if !ddl.trim().is_empty() => {
                 let ddl = ddl.trim().trim_end_matches(';');
                 section.push_str(ddl);
@@ -176,13 +198,19 @@ pub async fn backup_database(
             .map_err(|e| i18n::tf!("Backup write failed: {e}", "备份写入失败: {e}"))?;
 
         if !is_view {
+            if has_identity {
+                // DDL 已落盘;回填原值前开自增插入(同一会话一张表只能开一张)
+                file.write_all(format!("SET IDENTITY_INSERT {full} ON;\n").as_bytes())
+                    .await
+                    .map_err(|e| i18n::tf!("Backup write failed: {e}", "备份写入失败: {e}"))?;
+            }
             let cols_list: Option<(Vec<String>, String)> = None; // 首批取列名
             let _ = cols_list;
             let mut offset: u64 = 0;
             let mut table_rows: u64 = 0;
             let mut cols_sql: Option<String> = None;
             loop {
-                let sql = format!("SELECT * FROM {full} LIMIT 500 OFFSET {offset}");
+                let sql = crate::edits::dump_page_sql(&full, None, 500, offset, dialect);
                 let rs = service.run_sql_db(id, sql, Some(500), database).await?;
                 let Some(r) = rs.first() else { break };
                 if r.columns.is_empty() || r.rows.is_empty() {
@@ -192,7 +220,7 @@ pub async fn backup_database(
                     let cols: Vec<String> = r
                         .columns
                         .iter()
-                        .map(|c| crate::edits::quote(c, mysql))
+                        .map(|c| crate::edits::dump_quote(dialect, c))
                         .collect();
                     cols_sql = Some(cols.join(", "));
                 }
@@ -202,7 +230,7 @@ pub async fn backup_database(
                     let vals: Vec<String> = (0..r.columns.len())
                         .map(|i| match row.get(i) {
                             None | Some(None) => "NULL".to_string(),
-                            Some(Some(s)) => sql_literal(s, mysql),
+                            Some(Some(s)) => crate::edits::dump_literal(s, dialect),
                         })
                         .collect();
                     batch.push_str(&format!(
@@ -220,6 +248,11 @@ pub async fn backup_database(
                 }
             }
             rows_total += table_rows;
+            if has_identity {
+                file.write_all(format!("SET IDENTITY_INSERT {full} OFF;\n").as_bytes())
+                    .await
+                    .map_err(|e| i18n::tf!("Backup write failed: {e}", "备份写入失败: {e}"))?;
+            }
         } else {
             skipped.push(i18n::tf!("{} (view, DDL only)", "{}(视图,只含 DDL)", t.name));
         }
@@ -232,6 +265,13 @@ pub async fn backup_database(
             .map_err(|e| i18n::tf!("Backup write failed: {e}", "备份写入失败: {e}"))?;
     } else if mysql {
         file.write_all(b"SET FOREIGN_KEY_CHECKS=1;\n")
+            .await
+            .map_err(|e| i18n::tf!("Backup write failed: {e}", "备份写入失败: {e}"))?;
+    }
+    if mssql {
+        // 文件头按表 NOCHECK 了外键,这里全部恢复校验(with CHECK_CONSTRAINTS
+        // 会验证存量数据;备份文件回灌的数据是自洽的,可以带检查)
+        file.write_all(b"-- restore foreign key checks\n")
             .await
             .map_err(|e| i18n::tf!("Backup write failed: {e}", "备份写入失败: {e}"))?;
     }

@@ -903,10 +903,24 @@ impl Service {
         kind: &str,
         name: &str,
     ) -> Result<String, String> {
+        self.get_object_ddl_ex(id, database, kind, name, false).await
+    }
+
+    /// `with_db`:表名带库名限定(备份文件回灌到别的库时 CREATE INDEX 等
+    /// 附属语句才找得到表);展示用 get_object_ddl
+    pub async fn get_object_ddl_ex(
+        &self,
+        id: &str,
+        database: Option<String>,
+        kind: &str,
+        name: &str,
+        with_db: bool,
+    ) -> Result<String, String> {
         let live = self.state.live(id).ok_or(i18n::t!("The connection is not established or has been closed", "连接未建立或已断开"))?;
         let mut guard = live.lock().await;
         let info = guard.info.clone();
-        schema::object_ddl(&mut guard.backend, &info, database.as_deref(), kind, name).await
+        schema::object_ddl_ex(&mut guard.backend, &info, database.as_deref(), kind, name, with_db)
+            .await
     }
 
 
