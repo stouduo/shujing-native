@@ -4,6 +4,11 @@
 use crate::model::{Backend, DbType};
 use crate::Service;
 
+/// 按方言引注标识符(dump_quote 的转发;给本文件的序列名用)
+fn dump_ident(dialect: crate::edits::Dialect, name: &str) -> String {
+    crate::edits::dump_quote(dialect, name)
+}
+
 /// 整表传输:返回(搬运行数, 批次数)
 pub async fn transfer_table(
     service: &Service,
@@ -22,15 +27,19 @@ pub async fn transfer_table(
     if src_info.db_type != dst_info.db_type {
         return Err(i18n::t!("Only transfers between the same database type are supported (cross-type needs type mapping)", "仅支持相同数据库类型之间的传输(跨类型需要类型映射)").into());
     }
-    // 能力矩阵统一判定(此前七个散装 if;文案差异保留 SQLite/Mongo 特例)
+    // 文件库的传输 = 库文件到库文件(不是网络传输),同名文件自传等于自己拷自己
+    if matches!(src_info.db_type, DbType::Sqlite | DbType::DuckDB) {
+        let same_file = src_info.file_path.as_deref()
+            .zip(dst_info.file_path.as_deref())
+            .map(|(a, b)| a == b)
+            .unwrap_or(false);
+        if same_file {
+            return Err(i18n::t!("Source and target are the same database file", "源与目标是同一个数据库文件").into());
+        }
+    }
+    // 能力矩阵统一判定(Mongo 走 transfer_collection 文档通道,不经这里)
     if !src_info.db_type.caps().transfer {
         return match src_info.db_type {
-            DbType::Sqlite => {
-                Err(i18n::t!("SQLite is a single-file database and has no network transfer; export SQL and import instead", "SQLite 是单文件库,不支持网络传输;请用导出 SQL + 导入").into())
-            }
-            DbType::Mongo => {
-                Err(i18n::t!("Mongo document migration is not supported yet (collections cannot be expressed in SQL)", "Mongo 文档迁移暂不支持(集合结构无法用 SQL 表达)").into())
-            }
             DbType::ClickHouse => {
                 Err(i18n::t!("Transfer is not supported for this type yet (export SQL and import instead)", "该类型传输暂不支持(建议导出 SQL + 导入)").into())
             }
@@ -46,12 +55,41 @@ pub async fn transfer_table(
     let dst_full = crate::edits::dump_table_ref(ddb, dt, dialect);
     let mapped = !col_map.is_empty();
 
+    // DuckDB 的自增是序列引用(DEFAULT nextval('seq')),建表原文复制到另一个
+    // 文件后序列不跟着走——先把源库的序列建到目标(START 取 last_value+1,
+    // 续号不冲突);SQLite 的 AUTOINCREMENT 是 rowid 别名,无独立对象不用管
+    if dst_info.db_type == DbType::DuckDB {
+        let seq_sql = "SELECT sequence_name, last_value FROM duckdb_sequences() WHERE database_name = current_database()";
+        let rs = service.run_sql_db(sc, seq_sql.to_string(), Some(500), sdb).await?;
+        if let Some(r) = rs.first() {
+            for row in &r.rows {
+                let name = row.first().cloned().flatten().unwrap_or_default();
+                let last = row.get(1).cloned().flatten().unwrap_or_default();
+                if name.is_empty() {
+                    continue;
+                }
+                let start = last.parse::<i64>().map(|v| v + 1).unwrap_or(1);
+                let _ = service.run_sql_db(
+                    dc,
+                    format!("CREATE SEQUENCE IF NOT EXISTS {} START {start}", dump_ident(dialect, &name)),
+                    None,
+                    ddb,
+                )
+                .await;
+            }
+        }
+    }
+
     // 1) 建表:同构模式自动建;映射模式目标表须已存在(跳过建表/先删)
     let st_struct = service.get_table_structure(sc, st, sdb.map(str::to_string)).await?;
     let cols = crate::designer::columns_from_structure(&st_struct);
     // 自增列:与 MySQL 的 extra="auto_increment" 同口径,回填原值要开 IDENTITY_INSERT
     let has_identity = st_struct.columns.iter().any(|c| c.extra == "auto_increment");
-    let create_sql = if mssql {
+    // 建表原文方言:Mssql(OBJECT_DEFINITION 不支持表)/SQLite(sqlite_master.sql)/
+    // DuckDB(duckdb_tables().sql)——原文含自增/序列属性,设计器拼装版会丢;
+    // 其余方言走设计器拼装
+    let ddl_from_source = matches!(dst_info.db_type, DbType::Mssql | DbType::Sqlite | DbType::DuckDB);
+    let create_sql = if ddl_from_source {
         // SQL Server 的建表走结构页同一份元数据拼装(含 IDENTITY):与目标建出
         // 的表自增属性一致;设计器拼装版对 Mssql 没有自增
         let src_obj = service
@@ -241,4 +279,147 @@ pub async fn transfer_table(
     // 空表也要保证批次计数语义
     let _ = Backend::session_db; // 引用防 unused(实际逻辑在 impl 内)
     Ok((total, batches.max(if total == 0 { 0 } else { 1 })))
+}
+
+#[cfg(test)]
+mod file_transfer_tests {
+    use crate::model::{ConnInfo, DbType};
+    use crate::Service;
+
+    fn file_info(id: &str, path: &str, duckdb: bool) -> ConnInfo {
+        ConnInfo {
+            id: id.into(),
+            name: id.into(),
+            db_type: if duckdb { DbType::DuckDB } else { DbType::Sqlite },
+            host: None,
+            port: None,
+            user: None,
+            password: None,
+            database: None,
+            file_path: Some(path.into()),
+            color: None,
+            read_only: false,
+            perm: None,
+            group: None,
+            plugin: None,
+            ssh: None,
+        }
+    }
+
+    /// 文件库传输闭环:源文件建表灌数据(自增)→ 传输到目标文件 → 数据一致、
+    /// 目标表自增属性保住(继续插入不指定 id 成功);同文件自传被拒。
+    /// SQLite 与 DuckDB 各跑一遍(建表原文路径 sqlite_master.sql / duckdb_tables().sql)
+    #[tokio::test]
+    async fn file_db_transfer_roundtrip() {
+        for duckdb in [false, true] {
+            let dir = std::env::temp_dir().join(format!(
+                "shujing_ft_{}_{}",
+                if duckdb { "duck" } else { "lite" },
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let ext = if duckdb { "duckdb" } else { "sqlite" };
+            let svc = Service::new(&dir);
+            let src_path = dir.join(format!("src.{ext}"));
+            let dst_path = dir.join(format!("dst.{ext}"));
+
+            // 源库:直连建表灌数据(duckdb 空文件无效,必须由引擎创建)
+            if duckdb {
+                let seed = duckdb::Connection::open(&src_path).unwrap();
+                // DuckDB 的自增是序列引用(独立对象);传输的序列前置段会把它
+                // 一并搬到目标库(START 取 last_value+1)
+                seed.execute_batch(
+                    // DuckDB 自增=序列引用(DEFAULT nextval('seq'),独立对象);
+                // GENERATED ... AS IDENTITY 语法 DuckDB 不支持(实测)
+                "CREATE SEQUENCE seq_users START 1;
+                 CREATE TABLE users (id BIGINT PRIMARY KEY DEFAULT nextval('seq_users'), name VARCHAR);",
+                )
+                .unwrap();
+                seed.execute("INSERT INTO users (name) VALUES (?)", [&"张三"]).unwrap();
+                seed.execute("INSERT INTO users (name) VALUES (?)", [&"李四"]).unwrap();
+                drop(seed);
+            } else {
+                let seed = rusqlite::Connection::open(&src_path).unwrap();
+                seed.execute_batch(
+                    "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT);",
+                )
+                .unwrap();
+                seed.execute("INSERT INTO users (name) VALUES (?)", ["张三"]).unwrap();
+                seed.execute("INSERT INTO users (name) VALUES (?)", ["李四"]).unwrap();
+                drop(seed);
+            }
+
+            let _ = svc.save_connection(file_info("ft-src", src_path.to_str().unwrap(), duckdb));
+            let _ = svc.save_connection(file_info("ft-dst", dst_path.to_str().unwrap(), duckdb));
+            // 目标文件先由引擎落成有效库(同款拒绝不存在文件的防护)
+            if duckdb {
+                duckdb::Connection::open(&dst_path).unwrap().execute_batch("SELECT 1;").unwrap();
+            } else {
+                std::fs::write(&dst_path, b"").unwrap();
+            }
+            svc.connect(file_info("ft-src", src_path.to_str().unwrap(), duckdb)).await.unwrap();
+            svc.connect(file_info("ft-dst", dst_path.to_str().unwrap(), duckdb)).await.unwrap();
+
+            // 同文件自传被拒
+            let same = crate::transfer::transfer_table(
+                &svc,
+                ("ft-src", None, "users"),
+                ("ft-src", None, "users_copy"),
+                true,
+                true,
+                &[],
+            )
+            .await;
+            assert!(same.is_err(), "duckdb={duckdb} 同文件自传应被拒");
+            assert!(same.unwrap_err().contains("同一个数据库文件"), "duckdb={duckdb}");
+
+            // 传输
+            let (n, _b) = crate::transfer::transfer_table(
+                &svc,
+                ("ft-src", None, "users"),
+                ("ft-dst", None, "users"),
+                true,
+                true,
+                &[],
+            )
+            .await
+            .unwrap_or_else(|e| panic!("duckdb={duckdb} transfer: {e}"));
+            assert_eq!(n, 2, "duckdb={duckdb}");
+
+            // 数据一致
+            let names: Vec<String> = svc
+                .run_sql("ft-dst", "SELECT name FROM users ORDER BY id".into(), None)
+                .await
+                .unwrap()
+                .pop()
+                .unwrap()
+                .rows
+                .iter()
+                .map(|r| r[0].clone().unwrap_or_default())
+                .collect();
+            assert_eq!(names, ["张三", "李四"], "duckdb={duckdb}");
+
+            // 目标表自增保住:继续插入不指定 id 成功且不与已有 id 冲突
+            let ins2 = if duckdb {
+                let c = duckdb::Connection::open(&dst_path).unwrap();
+                c.execute("INSERT INTO users (name) VALUES ('迁移后新行')", []).unwrap()
+            } else {
+                let c = rusqlite::Connection::open(&dst_path).unwrap();
+                c.execute("INSERT INTO users (name) VALUES ('迁移后新行')", []).unwrap()
+            };
+            let _ = ins2;
+            let new_name: String = if duckdb {
+                duckdb::Connection::open(&dst_path).unwrap()
+                    .query_row("SELECT name FROM users WHERE name='迁移后新行'", [], |r| r.get(0))
+                    .unwrap()
+            } else {
+                rusqlite::Connection::open(&dst_path).unwrap()
+                    .query_row("SELECT name FROM users WHERE name='迁移后新行'", [], |r| r.get(0))
+                    .unwrap()
+            };
+            assert_eq!(new_name, "迁移后新行", "duckdb={duckdb}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }

@@ -1055,6 +1055,34 @@ impl Service {
         self.run_sql_db(id, sql, max_rows, None).await
     }
 
+    /// Mongo 集合级文档迁移(数据传输的 Mongo 通道;两个连接都须在线)
+    pub async fn transfer_collection(
+        &self,
+        src: &str,
+        dst: &str,
+        src_db: Option<&str>,
+        dst_db: Option<&str>,
+        collection: &str,
+        dst_collection: &str,
+        with_data: bool,
+        drop_first: bool,
+    ) -> Result<(u64, u64), String> {
+        use crate::model::Backend;
+        self.connect_by_id(src).await?;
+        self.connect_by_id(dst).await?;
+        let disconnected = || i18n::t!("The connection is not established or has been closed", "连接未建立或已断开");
+        let a_conn = self.state.live(src).ok_or_else(disconnected)?;
+        let b_conn = self.state.live(dst).ok_or_else(disconnected)?;
+        let mut a = a_conn.lock().await;
+        let mut b = b_conn.lock().await;
+        match (&mut a.backend, &mut b.backend) {
+            (Backend::Mongo(sa), Backend::Mongo(sb)) => {
+                crate::mongo::transfer_collection(sa, sb, src_db, dst_db, collection, dst_collection, with_data, drop_first).await
+            }
+            _ => Err(i18n::t!("Mongo document migration requires both connections to be MongoDB", "Mongo 文档迁移要求两个连接都是 MongoDB").into()),
+        }
+    }
+
     /// 带会话库的执行:库上下文在同一把连接锁内设置并生效,
     /// 避免多个查询标签并发时"先 USE 后执行"两步被交错到错误的库
 

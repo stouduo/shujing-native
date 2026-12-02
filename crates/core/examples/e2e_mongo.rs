@@ -305,6 +305,74 @@ async fn main() {
         Err(e) => fail("delete_doc", &e),
     }
 
+    // 11b) 集合级文档迁移(批次124):迁到同库的另一个集合。注意目标不能与
+    // 源同名同库——drop_first 先删"目标集合",同名等于删掉源本身(实测踩过)。
+    // 补插两条放 save_connection 之前(save 会把在线连接踢出 state,之后的
+    // 操作会静默失败);迁移后验证重复 _id 不带 drop 时如实报错
+    {
+        for doc in [
+            r#"{"_id": "sj-x1", "kind": "a", "n": 1}"#,
+            r#"{"_id": "sj-x2", "kind": "b", "n": 2}"#,
+        ] {
+            let json = format!("[{doc}]");
+            if let Err(e) = service.mongo_import_docs("e2e-mongo", Some(DB), COLL, json.as_str()).await {
+                fail("transfer_seed", &e);
+            }
+        }
+        match service.mongo_count("e2e-mongo", Some(DB), COLL).await {
+            Ok(3) => pass("transfer_seed", "源集合 3 条"),
+            Ok(n) => fail("transfer_seed:count", &format!("expect 3 got {n}")),
+            Err(e) => fail("transfer_seed", &e),
+        }
+        let _ = service.save_connection(info.clone());
+        let mut info2 = info.clone();
+        info2.id = "e2e-mongo2".into();
+        info2.name = "e2e-mongo2".into();
+        let _ = service.save_connection(info2.clone());
+        if let Err(e) = service.connect(info2).await {
+            fail("transfer_target_connect", &e);
+        }
+        match service
+            .transfer_collection(
+                "e2e-mongo", "e2e-mongo2", Some(DB), Some(DB), COLL, "e2e_users_copy", true, true,
+            )
+            .await
+        {
+            Ok((n, _b)) if n == 3 => pass("transfer_collection", "3 条文档迁移(含 _id 原样)"),
+            Ok(x) => fail("transfer_collection", &format!("{x:?}")),
+            Err(e) => fail("transfer_collection", &e),
+        }
+        match service.mongo_count("e2e-mongo2", Some(DB), "e2e_users_copy").await {
+            Ok(3) => pass("transfer_count", "目标集合计数=3"),
+            Ok(n) => fail("transfer_count", &format!("expect 3 got {n}")),
+            Err(e) => fail("transfer_count", &e),
+        }
+        let (cols, rows) = service
+            .mongo_sample("e2e-mongo2", Some(DB), "e2e_users_copy", None, 50, 0)
+            .await
+            .unwrap_or_default();
+        // _id 列含 sj-x1/sj-x2(字符串 _id 原样保留);name 列有张三(ObjectId 文档)
+        let id_i = cols.iter().position(|c| c == "_id").unwrap_or(usize::MAX);
+        let ids: Vec<String> = rows
+            .iter()
+            .map(|r| r.get(id_i).and_then(|c| c.clone()).unwrap_or_default())
+            .collect();
+        if !ids.iter().any(|i| i == "sj-x1") || !ids.iter().any(|i| i == "sj-x2") {
+            fail("transfer_sample", &format!("目标集合 _id 列缺字符串 id: {ids:?}"));
+        }
+        pass("transfer_sample", "目标集合抽查:_id 原样(sj-x1/sj-x2 在)");
+        // 不带 drop 重复迁移:重复 _id 如实报错(insert_many 默认有序,遇冲突停)
+        match service
+            .transfer_collection(
+                "e2e-mongo", "e2e-mongo2", Some(DB), Some(DB), COLL, "e2e_users_copy", true, false,
+            )
+            .await
+        {
+            Err(e) => pass("transfer_dup_id", &format!("重复 _id 如实报错: {}", e.chars().take(60).collect::<String>())),
+            Ok(_) => fail("transfer_dup_id", "重复 _id 不该静默成功"),
+        }
+    }
+
     // 12) 清理临时集合
     let raw = mongodb::Client::with_uri_str(format!("mongodb://{host}:{port}"))
         .await

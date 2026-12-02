@@ -188,8 +188,70 @@ async fn main() {
         Ok(_) => fail("cancel_semantics", "不该成功"),
     }
 
-    // 清理
-    drop(service);
-    let _ = std::fs::remove_dir_all(&dir);
-    println!("\n全部通过 ✓");
+    // 9) 文件库传输:src.db → dst.db(同类型文件到文件,批次124)。
+    // 建表原文(sqlite_master.sql)含 AUTOINCREMENT,目标表自增属性一致
+    {
+        let dst_path = dir.join("dst.db");
+        std::fs::write(&dst_path, b"").unwrap(); // 空文件(连接拒绝自动新建,先落盘)
+        let _ = service.save_connection(info.clone()); // transfer 按"已保存连接"找配置
+        let mut dst_info = info.clone();
+        dst_info.id = "e2e-sqlite-dst".into();
+        dst_info.name = "e2e-sqlite-dst".into();
+        dst_info.file_path = Some(dst_path.to_string_lossy().to_string());
+        let _ = service.save_connection(dst_info.clone());
+        service.connect(dst_info.clone()).await.unwrap();
+        // 同文件自传防护
+        match shujing_core::transfer::transfer_table(
+            &service,
+            ("e2e-sqlite", None, "users"),
+            ("e2e-sqlite", None, "users_copy"),
+            true,
+            true,
+            &[],
+        )
+        .await
+        {
+            Err(e) if e.contains("同一个数据库文件") => pass("transfer_same_file", "同文件自传被拒"),
+            Err(e) => fail("transfer_same_file", &e),
+            Ok(_) => fail("transfer_same_file", "不该成功"),
+        }
+        let (n, b) = match shujing_core::transfer::transfer_table(
+            &service,
+            ("e2e-sqlite", None, "users"),
+            ("e2e-sqlite-dst", None, "users"),
+            true,
+            true,
+            &[],
+        )
+        .await
+        {
+            Ok(x) => x,
+            Err(e) => fail("transfer", &e),
+        };
+        if n == 0 {
+            fail("transfer", "0 行");
+        }
+        pass("transfer", &format!("{n} 行 {b} 批(src.db → dst.db)"));
+        // 目标文件自增保住:不指定 id 插入能成功
+        let r = service.run_sql("e2e-sqlite-dst", "INSERT INTO users (name, age) VALUES ('迁移后新行', 1)".into(), None).await;
+        match r {
+            Ok(_) => {
+                let id: Option<String> = service
+                    .run_sql("e2e-sqlite-dst", "SELECT CAST(id AS TEXT) FROM users WHERE name='迁移后新行'".into(), None)
+                    .await
+                    .unwrap()
+                    .pop()
+                    .and_then(|r| r.rows.first().and_then(|row| row[0].clone()));
+                match id {
+                    Some(id) if id != "1" => pass("transfer_autoinc", &format!("目标表自增续号到 {id}")),
+                    other => fail("transfer_autoinc", &format!("id={other:?}")),
+                }
+            }
+            Err(e) => fail("transfer_autoinc", &e),
+        }
+        drop(service);
+        let _ = std::fs::remove_dir_all(&dir);
+        println!("\n全部通过 ✓");
+        return;
+    }
 }

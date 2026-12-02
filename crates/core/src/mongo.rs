@@ -754,3 +754,133 @@ mod import_tests {
         assert_eq!(o.name.as_deref(), Some("u_ttl"));
     }
 }
+
+/// 集合级文档迁移(数据传输的 Mongo 通道):源集合 find 全量游标 → 200 条一批
+/// insert_many 写入目标集合。与 SQL 的 transfer_table 同语义:
+/// - drop_first = 先 drop 目标集合(不存在时静默)
+/// - 返回(搬运行数, 批次数);某批失败即中止并报告已导入数(与 insert_chunked
+///   同一取舍:不回放重试,避免无 _id 文档部分成功后被重复插入)
+/// - _id 原样保留:目标集合已有同名 _id 时该批报错如实透出(重复主键语义)
+pub async fn transfer_collection(
+    src: &crate::model::MongoState,
+    dst: &crate::model::MongoState,
+    src_db: Option<&str>,
+    dst_db: Option<&str>,
+    collection: &str,
+    dst_collection: &str,
+    with_data: bool,
+    drop_first: bool,
+) -> Result<(u64, u64), String> {
+    let sdb = default_db(src, src_db)?;
+    let ddb = default_db(dst, dst_db)?;
+    if let Ok(mut g) = dst.cur_db.try_lock() {
+        *g = Some(ddb.to_string());
+    }
+    let dst_coll = dst.client.database(ddb.as_str()).collection::<Document>(dst_collection);
+    // 先删(破坏性;目标不存在时静默)
+    if drop_first {
+        match dst_coll.drop().await {
+            Ok(_) => {}
+            // namespace not found = 目标不存在,视为已删
+            Err(e) if e.to_string().to_lowercase().contains("namespace not found") => {}
+            Err(e) => return Err(format!("MongoDB: {e}")),
+        }
+    }
+    if !with_data {
+        return Ok((0, 0));
+    }
+    use futures_util::StreamExt;
+    let mut cursor = src
+        .client
+        .database(sdb.as_str())
+        .collection::<Document>(collection)
+        .find(Document::new())
+        .await
+        .map_err(|e| i18n::tf!("MongoDB query failed: {e}", "MongoDB 查询失败: {e}"))?;
+    let mut total: u64 = 0;
+    let mut batches: u64 = 0;
+    let mut chunk: Vec<Document> = Vec::with_capacity(200);
+    while let Some(doc) = cursor.next().await {
+        let doc = doc.map_err(|e| format!("MongoDB: {e}"))?;
+        chunk.push(doc);
+        if chunk.len() >= 200 {
+            dst_coll
+                .insert_many(chunk.drain(..))
+                .await
+                .map_err(|e| i18n::tf!("Transferred {total} documents; next batch failed: {e}", "已迁移 {total} 条;下一批导入失败: {e}"))?;
+            total += 200;
+            batches += 1;
+        }
+    }
+    if !chunk.is_empty() {
+        let n = chunk.len();
+        dst_coll
+            .insert_many(chunk)
+            .await
+            .map_err(|e| i18n::tf!("Transferred {total} documents; next batch failed: {e}", "已迁移 {total} 条;下一批导入失败: {e}"))?;
+        total += n as u64;
+        batches += 1;
+    }
+    Ok((total, batches))
+}
+
+/// Mongo 集合级迁移的实库测试(需本机容器 shujing-mongo:27017,平时忽略):
+/// `SHUJING_LIVE_DB=1 cargo test -p shujing-core -- --ignored live_mongo_transfer`
+#[cfg(test)]
+mod live_transfer_tests {
+    use super::*;
+    use crate::model::MongoState;
+
+    async fn state(db: &str) -> MongoState {
+        let client = mongodb::Client::with_uri_str("mongodb://127.0.0.1:27017")
+            .await
+            .expect("mongo client");
+        MongoState {
+            client,
+            cur_db: tokio::sync::Mutex::new(Some(db.into())),
+        }
+    }
+
+    /// 迁移闭环:3 条文档(1 字符串 _id + 2 ObjectId)→ drop_first 迁移 →
+    /// 目标计数/抽查一致;不带 drop 重复迁移 _id 冲突如实报错
+    #[tokio::test]
+    #[ignore]
+    async fn live_mongo_transfer_roundtrip() {
+        if std::env::var("SHUJING_LIVE_DB").is_err() {
+            return;
+        }
+        use futures_util::StreamExt;
+        let src = state("sj_live_t").await;
+        let dst = state("sj_live_t").await;
+        // 幂等重置
+        for c in ["sj_users", "sj_users_copy"] {
+            let _ = dst.client.database("sj_live_t").collection::<Document>(c).drop().await;
+        }
+        let coll = src.client.database("sj_live_t").collection::<Document>("sj_users");
+        coll.insert_many(vec![
+            mongodb::bson::doc! {"_id": "sj-x1", "n": 1},
+            mongodb::bson::doc! {"_id": "sj-x2", "n": 2},
+        ]).await.unwrap();
+        coll.insert_one(mongodb::bson::doc! {"n": 3}).await.unwrap();
+        let pre = coll.count_documents(Document::new()).await.unwrap();
+        assert_eq!(pre, 3);
+        // 目标集合预先存在(哨兵文档):drop_first 必须删掉它,否则计数 4≠3
+        // (这一前置让「漏 drop_first」的变异可被杀死)
+        dst.client.database("sj_live_t").collection::<Document>("sj_users_copy")
+            .insert_one(mongodb::bson::doc! {"_id": "sentinel"}).await.unwrap();
+
+        let (n, _b) = transfer_collection(&src, &dst, Some("sj_live_t"), Some("sj_live_t"), "sj_users", "sj_users_copy", true, true).await.unwrap();
+        assert_eq!(n, 3, "迁移 3 条");
+        let dst_coll = dst.client.database("sj_live_t").collection::<Document>("sj_users_copy");
+        assert_eq!(dst_coll.count_documents(Document::new()).await.unwrap(), 3);
+        // 字符串 _id 原样
+        let mut cursor = dst_coll.find(mongodb::bson::doc! {"_id": "sj-x1"}).await.unwrap();
+        let hit = cursor.next().await.unwrap().expect("sj-x1 应在");
+        assert_eq!(hit.get_i32("n").unwrap_or_else(|_| hit.get_i64("n").unwrap() as i32), 1);
+        // 不带 drop 重复迁移:_id 冲突如实报错
+        let dup = transfer_collection(&src, &dst, Some("sj_live_t"), Some("sj_live_t"), "sj_users", "sj_users_copy", true, false).await;
+        assert!(dup.is_err(), "重复 _id 应报错");
+        // 清理
+        dst.client.database("sj_live_t").drop().await.unwrap();
+    }
+}

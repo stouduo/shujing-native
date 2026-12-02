@@ -43,7 +43,8 @@ pub struct Capabilities {
     pub sql: bool,
     /// 有表结构语义(结构页/数据字典/字段来源)
     pub schema: bool,
-    /// 支持跨连接数据传输(同类型)
+    /// 支持跨连接数据传输(同类型;SQL 型走 transfer_table,Mongo 走
+    /// transfer_collection 文档通道,SQLite/DuckDB 为文件库到文件库)
     pub transfer: bool,
     /// 支持结果集存为新表
     pub save_result: bool,
@@ -102,13 +103,16 @@ impl DbType {
                 backup: true,
                 ..SQL_DB
             },
-            DbType::DuckDB => Capabilities {
-                save_result: true,
-                ..SQL_DB
-            },
             DbType::Sqlite => Capabilities {
+                // 批次124:文件库到文件库的传输(同文件自传有防护)
+                transfer: true,
                 save_result: true,
                 backup: true,
+                ..SQL_DB
+            },
+            DbType::DuckDB => Capabilities {
+                transfer: true,
+                save_result: true,
                 ..SQL_DB
             },
             DbType::Mssql => Capabilities {
@@ -121,6 +125,8 @@ impl DbType {
             DbType::ClickHouse => SQL_DB,
             DbType::Mongo => Capabilities {
                 sql: false,
+                // 集合级文档迁移(find 游标 → insert_many,批次124)
+                transfer: true,
                 ..SQL_DB
             },
             DbType::Redis | DbType::Kafka | DbType::Rabbit | DbType::Mqtt => Capabilities {
@@ -1101,6 +1107,9 @@ mod caps_tests {
         assert!(m.sessions, "SQL Server 应有会话面板");
         // 批次123:传输与备份也放开了;取消/存表仍无
         assert!(m.transfer && m.backup, "SQL Server 应有传输与备份");
+        // 取消不做的原因:SQL Server 没有 KILL QUERY(语句级中断,MySQL/PG 的
+        // 取消等价物);KILL 整会话会断掉连接池里的连接,tiberius 池没有逐槽
+        // 重建机制——做了就是把"取消查询"变成"杀掉自己的连接"
         assert!(!m.cancel && !m.save_result, "SQL Server 取消/存表仍无");
         let ch = DbType::ClickHouse.caps();
         assert!(ch.indexes && ch.ddl, "ClickHouse 应有索引列表与建表语句");
@@ -1110,6 +1119,17 @@ mod caps_tests {
             let c = t.caps();
             assert!(c.sessions && c.cancel && c.transfer && c.save_result && c.backup, "{t:?}");
         }
+        // 批次124:文件库传输(SQLite↔SQLite / DuckDB↔DuckDB,同文件自传有防护);
+        // 取消仍是 MySQL/PG 专属(SQLite/DuckDB 同步进程内执行没有取消语义);
+        // Mongo 的传输=集合级文档通道,但同样没有取消
+        for t in [DbType::Sqlite, DbType::DuckDB] {
+            let c = t.caps();
+            assert!(c.transfer, "{t:?} 应有文件库传输");
+            assert!(!c.cancel && !c.sessions, "{t:?} 取消/会话仍无");
+        }
+        let mg = DbType::Mongo.caps();
+        assert!(mg.transfer && !mg.sql, "Mongo: 文档迁移开、SQL 面仍关");
+        assert!(!mg.cancel && !mg.sessions && !mg.backup, "Mongo 其余位不变");
         // 会话面板仍然只有这三家
         for t in ALL {
             let want = matches!(t, DbType::MySql | DbType::Postgres | DbType::Mssql);

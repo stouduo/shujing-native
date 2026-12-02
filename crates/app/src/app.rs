@@ -3980,20 +3980,42 @@ impl ShujingApp {
         self.transfer.as_mut().unwrap().running = true;
         let tx = self.event_tx.clone();
         let service = self.service.clone();
+        // Mongo 走集合级文档通道(find 游标 → insert_many);SQL 型走语句通道
+        let is_mongo = service
+            .list_saved_connections()
+            .iter()
+            .find(|c| c.id == state.src_conn)
+            .map(|c| c.db_type == shujing_core::DbType::Mongo)
+            .unwrap_or(false);
         net::spawn(async move {
-            let result = shujing_core::transfer::transfer_table(
-                &service,
-                (&state.src_conn, state.src_db.as_deref(), &state.src_table),
-                (
-                    &state.dst_conn,
-                    if state.dst_db.is_empty() { None } else { Some(state.dst_db.as_str()) },
-                    &state.dst_table,
-                ),
-                state.with_data,
-                state.drop_first,
-                &state.mapping.clone().unwrap_or_default(),
-            )
-            .await;
+            let result = if is_mongo {
+                service
+                    .transfer_collection(
+                        &state.src_conn,
+                        &state.dst_conn,
+                        state.src_db.as_deref(),
+                        if state.dst_db.is_empty() { None } else { Some(state.dst_db.as_str()) },
+                        &state.src_table,
+                        &state.dst_table,
+                        state.with_data,
+                        state.drop_first,
+                    )
+                    .await
+            } else {
+                shujing_core::transfer::transfer_table(
+                    &service,
+                    (&state.src_conn, state.src_db.as_deref(), &state.src_table),
+                    (
+                        &state.dst_conn,
+                        if state.dst_db.is_empty() { None } else { Some(state.dst_db.as_str()) },
+                        &state.dst_table,
+                    ),
+                    state.with_data,
+                    state.drop_first,
+                    &state.mapping.clone().unwrap_or_default(),
+                )
+                .await
+            };
             let _ = tx.send(BgEvent::TransferDone { result });
         });
     }
