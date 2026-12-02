@@ -57,7 +57,6 @@ impl ShujingApp {
                         ui_kit::t!("Compare Data…", "数据对比…"),
                         ui_kit::t!("Compare Structure…", "结构对比…"),
                         ui_kit::t!("Plugins", "插件管理"),
-                        ui_kit::t!("Toolbox", "工具箱"),
                     ];
                     // 数据对比与结构对比是两件事,图标也要分开(此前共用一个)
                     for (i, icon) in [
@@ -67,7 +66,6 @@ impl ShujingApp {
                         &icons::COMPARE,
                         &icons::FILE_DIFF,
                         &icons::BLOCKS,
-                        &icons::WAND,
                     ]
                     .into_iter()
                     .enumerate()
@@ -150,9 +148,8 @@ impl ShujingApp {
         if let Some(a) = menu_act {
             act = Some(a);
         }
-        // 动作码:0-6 = 上面循环里七个按钮的序号(按数组顺序)、7 设置、8-11「更多」菜单、
-        // 12 外观切换。批次101 把工具箱排在循环第 7 位(发 6)却让分发表里 6 = 切主题、
-        // 工具箱挂在没人发的 12 上——点工具箱切了主题,四个版本没人发现。
+        // 动作码:0-5 = 上面循环里六个按钮的序号(按数组顺序)、7 设置、8-11「更多」菜单、
+        // 12 外观切换。工具箱的顶栏入口已删(批次128,唯一入口在侧栏「链接」上方)。
         // 加/删按钮必须同步改这里,行为测试 appbar_buttons_dispatch_right_actions 会逐个钉住
         match act {
             Some(0) => self.conn_modal = Some(crate::app::ConnModal::new()),
@@ -170,7 +167,6 @@ impl ShujingApp {
                 }
             }
             Some(5) => self.plugin_manager_open = true,
-            Some(6) => self.open_toolbox(),
             Some(7) => self.settings_open = true,
             Some(8) => self.import_connections_file(),
             Some(9) => self.export_connections_encrypted(),

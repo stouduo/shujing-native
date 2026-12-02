@@ -184,10 +184,47 @@ impl ShujingApp {
         let p = theme::c();
         let w = ui.available_width();
 
-        // 侧栏不再有头部行:新建连接在顶部应用工具栏,连接的导入/导出在它的"更多"菜单里
-        // (以前这两样在这里各有一份,是重复入口,还让侧栏顶上看着像第二条工具栏)。
-        // 搜索框落在标签栏那一行,和标签垂直居中对齐
+        // 工具箱入口(批次128:全局工具不属于任何连接,放「链接」上方,
+        // 不再混进标签页 tablist;顶栏 WAND 已删,这里唯一入口)
         ui.add_space(((theme::tabbar_h() - 28.0) / 2.0).max(0.0));
+        {
+            let sel = self.toolbox_view;
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
+            let p = theme::c();
+            if resp.hovered() || sel {
+                ui.painter().rect_filled(
+                    rect,
+                    egui::CornerRadius::same(theme::radius_ctrl() as u8),
+                    if sel { p.selected_row } else { p.hover },
+                );
+            }
+            let color = if sel { p.text } else { p.text2 };
+            crate::icons::paint_icon(
+                ui.painter(),
+                &crate::icons::WAND,
+                egui::pos2(rect.left() + 14.0, rect.center().y),
+                15.0,
+                if sel { p.accent } else { color },
+            );
+            ui.painter().text(
+                egui::pos2(rect.left() + 28.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                ui_kit::t!("Toolbox", "工具箱"),
+                egui::FontId::proportional(theme::fs_px(12.0)),
+                color,
+            );
+            if resp.clicked() {
+                self.open_toolbox();
+            }
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Button,
+                    true,
+                    ui_kit::t!("Toolbox", "工具箱").to_owned(),
+                )
+            });
+            ui.add_space(6.0);
+        }
 
         // 表搜索(原型常驻)
         theme::search_box(

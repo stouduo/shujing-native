@@ -629,7 +629,6 @@ pub(crate) fn draw_tabs(app: &mut ShujingApp, ctx: &egui::Context) {
                                 TabKind::Mqtt(_) => 10,
                                 TabKind::Kv(_) => 11,
                                 TabKind::Session(_) => 8,
-                                TabKind::Toolbox(_) => 12,
                                 TabKind::Er(_) => 5,
                                 TabKind::Ddl(_) => 6,
                             };
@@ -1183,8 +1182,7 @@ pub(crate) fn draw_table_view(
     tab_id: &str,
     tab: &mut TableTab,
     conns: &[shujing_core::ConnInfo],
-) -> Vec<TabAction> {
-    let mut actions = Vec::new();
+) -> Vec<TabAction>  {    let mut actions = Vec::new();
     let tab_id_s = tab_id.to_string();
     let p = theme::c();
     let mysql_quote_flag = crate::app::mysql_quote(conns, &tab.conn_id);
@@ -6568,7 +6566,14 @@ impl eframe::App for ShujingApp {
         self.draw_sidebar_panel(ctx);
         draw_tabs(self, ctx);
 
-        // 内容
+        // 内容(工具箱视图优先:它不在标签页里,标签条上没有它——点任意标签即离开)
+        if self.toolbox_view {
+            let actions = crate::toolbox::draw_toolbox_view(ctx, "toolbox", &mut self.toolbox);
+            for a in actions {
+                execute_tab_action(self, ctx, a);
+            }
+            return;
+        }
         if self.tabs.is_empty() {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(theme::c().bg))
@@ -6690,7 +6695,6 @@ impl eframe::App for ShujingApp {
                 TabKind::Mqtt(m) => crate::mqtt_console::draw_mqtt_view(ctx, &tab_id, m),
                 TabKind::Kv(k) => crate::kv_console::draw_kv_view(ctx, &tab_id, k),
                 TabKind::Session(s) => crate::sessions::draw_sessions_view(ctx, &tab_id, s),
-                TabKind::Toolbox(tb) => crate::toolbox::draw_toolbox_view(ctx, &tab_id, tb),
                 TabKind::Ddl(d) => structure::draw_ddl_view(ctx, &tab_id, d),
             };
             for a in actions {

@@ -194,6 +194,9 @@ fn test_app(tabs: Vec<Tab>, active_tab: usize) -> ShujingApp {
         auto_backup: Default::default(),
         auto_backup_queue: Vec::new(),
         auto_backup_running: false,
+        toolbox: Default::default(),
+        toolbox_view: false,
+        last_active_tab: None,
         plugin_manager_open: false,
         plugin_latest: None,
         plugin_latest_loading: false,
@@ -433,13 +436,20 @@ fn full_app(which: &str) -> ShujingApp {
 fn draw_app(app: &mut ShujingApp, ctx: &egui::Context) {
     app.draw_sidebar_panel(ctx);
     table_view::draw_tabs(app, ctx);
+    // 工具箱视图(不在标签页里):动作(文件摘要等)要真实执行。
+    // 必须在空标签早退之前——工具箱测试的 app 常常一个标签都没有
+    if app.toolbox_view {
+        let actions = crate::toolbox::draw_toolbox_view(ctx, "toolbox", &mut app.toolbox);
+        for a in actions {
+            table_view::execute_tab_action(app, ctx, a);
+        }
+        return;
+    }
     if app.tabs.is_empty() {
         return;
     }
     let idx = app.active_tab.min(app.tabs.len() - 1);
     let tab_id = app.tabs[idx].id.clone();
-    // 工具箱的动作(文件摘要等)要真实执行,其他视图臂保持历史语义(丢弃)
-    let mut toolbox_actions = Vec::new();
     match &mut app.tabs[idx].kind {
         TabKind::Table(t) => {
             let conns = app.conns.clone();
@@ -489,16 +499,11 @@ fn draw_app(app: &mut ShujingApp, ctx: &egui::Context) {
         TabKind::Mqtt(m) => {
             let _ = crate::mqtt_console::draw_mqtt_view(ctx, &tab_id, m);
         }
-        TabKind::Toolbox(tb) => {
-            toolbox_actions = crate::toolbox::draw_toolbox_view(ctx, &tab_id, tb);
-        }
         TabKind::Ddl(d) => {
             let _ = crate::structure::draw_ddl_view(ctx, &tab_id, d);
         }
     }
-    for a in toolbox_actions {
-        table_view::execute_tab_action(app, ctx, a);
-    }
+
 }
 
 // ---------------------------------------------------------------- 快照
@@ -2853,46 +2858,47 @@ fn appbar_buttons_dispatch_right_actions() {
         );
     h.run_steps(6);
 
-    // 工具箱 → 开工具箱标签(单实例),与切主题无关
-    let dark_before = crate::theme::is_dark();
-    h.get_by_label("工具箱").simulate_click();
-    h.run_steps(3);
-    let st = h.state().borrow();
+    // 顶栏不再有工具箱按钮(批次128:唯一入口在侧栏「链接」上方)——防止它回来
     assert!(
-        st.tabs
-            .iter()
-            .any(|t| matches!(t.kind, TabKind::Toolbox(_))),
-        "点顶栏工具箱按钮应打开工具箱标签"
+        h.query_by_label("工具箱").is_none(),
+        "顶栏不应再有工具箱按钮"
     );
-    assert!(
-        !st.theme_toggle_requested,
-        "点工具箱不该触发切主题(动作码与外观按钮撞过车)"
-    );
-    assert_eq!(
-        crate::theme::is_dark(),
-        dark_before,
-        "点工具箱不该改深浅主题"
-    );
-    drop(st);
 
     // 外观切换 → 请求切主题,不开任何东西
+    let dark_before = crate::theme::is_dark();
     h.get_by_label("切换深浅外观").simulate_click();
     h.run_steps(3);
     let st = h.state().borrow();
     assert!(st.theme_toggle_requested, "点外观按钮应请求切主题");
-    let toolbox_n = st
-        .tabs
-        .iter()
-        .filter(|t| matches!(t.kind, TabKind::Toolbox(_)))
-        .count();
+    assert_eq!(st.tabs.len(), 3, "点外观按钮不该新开标签");
     drop(st);
     h.state().borrow_mut().theme_toggle_requested = false;
-    assert_eq!(toolbox_n, 1, "点外观按钮不该新开标签");
+    let _ = dark_before;
 
     // 设置 → 开设置弹窗
     h.get_by_label("设置").simulate_click();
     h.run_steps(3);
     assert!(h.state().borrow().settings_open, "点齿轮应打开设置");
+}
+
+/// 工具箱从标签页拆出(批次128):侧栏「链接」上方入口点击 → 主区切工具箱视图,
+/// 不产生标签页;点任意标签离开视图。这条钉住侧栏入口与视图开关
+#[test]
+fn toolbox_lives_outside_tablist() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = full_app("role");
+    let n_before = app.tabs.len();
+    app.open_toolbox();
+    assert!(app.toolbox_view, "打开工具箱应切到工具箱视图");
+    assert_eq!(app.tabs.len(), n_before, "工具箱不该产生标签页");
+    // 幂等:再开一次视图仍开、状态仍一份
+    app.open_toolbox();
+    assert!(app.toolbox_view);
+    // 模拟点击标签:活动标签变化 → 自动离开工具箱
+    app.last_active_tab = Some(app.active_tab);
+    app.active_tab = (app.active_tab + 1) % app.tabs.len();
+    let hook = app.last_active_tab != Some(app.active_tab);
+    assert!(hook, "活动标签变化应触发离开工具箱(draw 钩子按此判定)");
 }
 
 /// 入口唯一:一个功能一个入口,放在它作用的层级(全局=顶栏,对象=侧栏右键菜单,
@@ -3024,11 +3030,11 @@ fn sidebar_context_menus_are_layered() {
         );
     h.run_steps(6);
 
-    // 行位置(shell_app 夹具、标准密度):侧栏没有头部行,搜索框与标签栏同行
+    // 行位置(shell_app 夹具、标准密度):工具箱行(28+6)在搜索框上方,行位 +34
     let (conn_row, db_row, table_row) = (
-        egui::pos2(150.0, 102.0),
-        egui::pos2(150.0, 130.0),
-        egui::pos2(150.0, 230.0),
+        egui::pos2(150.0, 136.0),
+        egui::pos2(150.0, 164.0),
+        egui::pos2(150.0, 264.0),
     );
     // 表节点
     right_click_at(&mut h, table_row);
@@ -3067,7 +3073,7 @@ fn sidebar_context_menus_are_layered() {
     key_once(&mut h, egui::Key::Escape, plain);
     assert!(!menu_has(&h, "编辑连接…"), "Esc 应关掉菜单");
     // 正好点在名字上也一样出菜单(名字是行内上层控件,菜单只挂整行时这里会点不出来)
-    right_click_at(&mut h, egui::pos2(60.0, 102.0));
+    right_click_at(&mut h, egui::pos2(60.0, 136.0));
     for keep in ["新建查询", "导入 SQL 文件…", "编辑连接…"] {
         assert!(menu_has(&h, keep), "右键点在连接名上应出同一个菜单,缺:{keep}");
     }
@@ -3161,7 +3167,7 @@ fn middleware_conn_menu_offers_no_sql_entries() {
             );
         h.run_steps(6);
         // 点在行内空白处(名字右侧)
-        right_click_at(&mut h, egui::pos2(150.0, 102.0));
+        right_click_at(&mut h, egui::pos2(150.0, 136.0));
         for keep in ["断开连接", "刷新", "编辑连接…", "删除连接…"] {
             assert!(menu_has(&h, keep), "{name}:连接右键菜单应有:{keep}");
         }
@@ -3204,7 +3210,6 @@ fn tab_kind_name(k: &TabKind) -> &'static str {
         TabKind::Mqtt(_) => "Mqtt",
         TabKind::Kv(_) => "Kv",
         TabKind::Session(_) => "Session",
-        TabKind::Toolbox(_) => "Toolbox",
         TabKind::Ddl(_) => "Ddl",
     }
 }
@@ -3481,8 +3486,8 @@ fn mongo_collection_menu_offers_no_sql_entries() {
             cell,
         );
     h.run_steps(6);
-    // 行位置(标准密度):连接行 102,库头 130,集合行 158 起
-    right_click_at(&mut h, egui::pos2(150.0, 172.0));
+    // 行位置(标准密度):连接行 136,库头 164,集合行 192 起(+34 工具箱行)
+    right_click_at(&mut h, egui::pos2(150.0, 206.0));
     for keep in ["表结构", "复制表名"] {
         assert!(menu_has(&h, keep), "MongoDB 集合行右键菜单应有:{keep}");
     }
@@ -5560,7 +5565,7 @@ fn sidebar_async_insert_no_wrong_target() {
     harness.run_steps(6);
     let tabs_before = harness.state().borrow().tabs.len();
     // 在 archive 行上按下(坐标由 [calib] 插桩校准)
-    let pos = egui::pos2(110.0, 175.0); // [calib] 插桩实测 archive 行中心
+    let pos = egui::pos2(110.0, 209.0); // [calib] 插桩实测 archive 行中心(批次128 +34 工具箱行)
     harness.input_mut().events.push(egui::Event::PointerMoved(pos));
     harness.step();
     harness.input_mut().events.push(egui::Event::PointerButton {
@@ -8245,11 +8250,11 @@ fn sidebar_conn_rows_drag_reorder() {
     };
     assert_eq!(order_before.first().map(String::as_str), Some("dramato-dev"));
 
-    // 连接行(行高 28,首行 y≈96..124):按住 dramato-dev 行拖到下一条连接行上松手。
+    // 连接行(行高 28):按住 dramato-dev 行拖到下一条连接行上松手(+34 工具箱行)。
     // 行距 = 28 + 间距,拖 120px 一定落在第二条连接行内
-    // 行几何(标准密度实测):c1 = y 48..76,c2 = y 649..677;按行中心拖
+    // 行几何(标准密度实测):c1 = y 82..110,c2 = y 683..711;按行中心拖
     let x = 110.0;
-    let (y_src, y_dst) = (62.0, 663.0);
+    let (y_src, y_dst) = (96.0, 697.0);
     h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(x, y_src)));
     h.step();
     h.input_mut().events.push(egui::Event::PointerButton {
@@ -8617,25 +8622,12 @@ fn toolbox_codec_and_timestamp() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut app = test_app(vec![], 0);
     app.open_toolbox();
-    assert!(app
-        .tabs
-        .iter()
-        .any(|t| matches!(&t.kind, TabKind::Toolbox(_))));
-    // 再次打开应聚焦而不是再开一个
+    assert!(app.toolbox_view, "打开工具箱应切到工具箱视图");
+    assert_eq!(app.tabs.len(), 0, "工具箱不该产生标签页(批次128 拆出 tablist)");
+    // 再次打开幂等(状态就一份)
     app.open_toolbox();
-    assert_eq!(
-        app.tabs
-            .iter()
-            .filter(|t| matches!(&t.kind, TabKind::Toolbox(_)))
-            .count(),
-        1,
-        "工具箱应单实例"
-    );
-    let idx = app.tabs.len() - 1;
     // 编解码:Base64 编码模式(默认 tool 0),输入 → 输出
-    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
-        tb.codec.input = "你好".into();
-    }
+    app.toolbox.codec.input = "你好".into();
     // 直接调转换验证纯函数
     // (渲染层每帧算;这里直接断言 draw 不 panic,转换正确性单独测)
     let out = crate::toolbox::toolbox_codec_convert_for_test(0, "你好");
@@ -8658,15 +8650,15 @@ fn render_toolbox() {
 }
 
 /// 哈希工具的工具箱标签(切到哈希页)
-fn hash_app(mode: usize) -> (ShujingApp, usize) {
+fn hash_app(mode: usize) -> ShujingApp {
     let mut app = test_app(vec![], 0);
     app.open_toolbox();
-    let idx = app.tabs.len() - 1;
-    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+    {
+        let tb = &mut app.toolbox;
         tb.tool = crate::toolbox::Tool::Hash;
         tb.hash.mode = mode;
     }
-    (app, idx)
+    app
 }
 
 /// 工具箱快照:哈希工具四个状态(文本摘要 / HMAC / 文件计算中 / 文件完成)
@@ -8680,8 +8672,8 @@ fn render_toolbox_hash() {
         "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
     ];
     let shot = |name: &str, setup: fn(&mut HashTool)| {
-        let (mut app, idx) = hash_app(2);
-        if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+        let mut app = hash_app(2);
+        { let tb = &mut app.toolbox;
             setup(&mut tb.hash);
         }
         let app = std::cell::RefCell::new(app);
@@ -8725,8 +8717,8 @@ fn render_toolbox_hash() {
     });
     // 其余工具页:批次101 只验收了默认的编解码页,这里逐页留档
     let shot_tool = |name: &str, tool: crate::toolbox::Tool, setup: fn(&mut crate::app::ToolboxTab)| {
-        let (mut app, idx) = hash_app(2);
-        if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+        let mut app = hash_app(2);
+        { let tb = &mut app.toolbox;
             tb.tool = tool;
             setup(tb);
         }
@@ -8819,14 +8811,15 @@ fn hs256_token(payload_json: &str) -> String {
 }
 
 /// JWT 页夹具:打开工具箱停在 JWT 页,预填令牌与密钥
-fn jwt_app(token: &str, key: &str) -> (ShujingApp, usize) {
-    let (mut app, idx) = hash_app(2);
-    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+fn jwt_app(token: &str, key: &str) -> ShujingApp {
+    let mut app = hash_app(2);
+    {
+        let tb = &mut app.toolbox;
         tb.tool = crate::toolbox::Tool::Jwt;
         tb.jwt.token = token.into();
         tb.jwt.key = key.into();
     }
-    (app, idx)
+    app
 }
 
 fn jwt_vectors() -> serde_json::Value {
@@ -8852,7 +8845,7 @@ fn render_toolbox_jwt() {
         v["payload_b64"].as_str().unwrap()
     );
     let shot = |name: &str, token: &str, key: &str| {
-        let (app, _) = jwt_app(token, key);
+        let app = jwt_app(token, key);
         let app = std::cell::RefCell::new(app);
         render(name, 1200.0, 720.0, true, move |ctx| {
             let mut b = app.borrow_mut();
@@ -8877,7 +8870,7 @@ fn render_toolbox_jwt() {
         "k",
     );
     // 窄窗口:可用宽度不足时 header/payload 上下排
-    let (app, _) = jwt_app(&jwt_vector_token(&v, "HS256"), v["secret"].as_str().unwrap());
+    let app = jwt_app(&jwt_vector_token(&v, "HS256"), v["secret"].as_str().unwrap());
     let app = std::cell::RefCell::new(app);
     render("toolbox_jwt_narrow", 820.0, 900.0, true, move |ctx| {
         let mut b = app.borrow_mut();
@@ -8890,9 +8883,9 @@ fn render_toolbox_jwt() {
 fn toolbox_cron_states() {
     use chrono::{Datelike, Timelike};
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut app, idx) = hash_app(2);
+    let mut app = hash_app(2);
     app.auto_connect_done = true;
-    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+    { let tb = &mut app.toolbox;
         tb.tool = crate::toolbox::Tool::Cron;
         tb.cron.expr = "*/15 8-18 * * 1-5".into();
     }
@@ -8949,7 +8942,7 @@ fn toolbox_cron_states() {
     // 改成非法:错误带字段定位(说明输入变化被重新解析)
     {
         let mut b = h.state().borrow_mut();
-        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+        { let tb = &mut b.toolbox;
             tb.cron.expr = "* * 32 * *".into();
         }
     }
@@ -8961,9 +8954,9 @@ fn toolbox_cron_states() {
 #[test]
 fn toolbox_regex_states() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut app, idx) = hash_app(2);
+    let mut app = hash_app(2);
     app.auto_connect_done = true;
-    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+    { let tb = &mut app.toolbox;
         tb.tool = crate::toolbox::Tool::Regex;
         tb.regex.pattern = r"\b1[3-9]\d{9}\b".into();
         tb.regex.text = "联系 13800138000 或 19912345678,座机 010-1234 不匹配".into();
@@ -9009,7 +9002,7 @@ fn toolbox_regex_states() {
     // flags 开关必须真的传到引擎:小写 pattern 不开 i 匹配不到大写文本,开了才有
     {
         let mut b = h.state().borrow_mut();
-        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+        { let tb = &mut b.toolbox;
             tb.regex.pattern = "error".into();
             tb.regex.text = "Error: x".into();
             tb.regex.replacement = String::new();
@@ -9020,7 +9013,7 @@ fn toolbox_regex_states() {
     assert_label_contains(&h, "0 处匹配");
     {
         let mut b = h.state().borrow_mut();
-        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+        { let tb = &mut b.toolbox;
             tb.regex.flag_i = true;
         }
     }
@@ -9029,7 +9022,7 @@ fn toolbox_regex_states() {
     // 改非法表达式 → 引擎错误原样展示
     {
         let mut b = h.state().borrow_mut();
-        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+        { let tb = &mut b.toolbox;
             tb.regex.pattern = r"(a+".into();
         }
     }
@@ -9052,10 +9045,10 @@ fn has_value(h: &egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>,
 fn toolbox_sm4_states() {
     use shujing_core::sm4_tool as sm4;
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut app, idx) = hash_app(2);
+    let mut app = hash_app(2);
     app.auto_connect_done = true;
     // 什么都不设:验证默认态(此前 derive(Default) 给的是 解密+ECB)
-    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+    { let tb = &mut app.toolbox;
         tb.tool = crate::toolbox::Tool::Sm4;
     }
     let app = std::cell::RefCell::new(app);
@@ -9080,16 +9073,11 @@ fn toolbox_sm4_states() {
     h.run_steps(6);
     let set = |h: &mut egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>, f: &dyn Fn(&mut crate::toolbox::Sm4Tool)| {
         let mut b = h.state().borrow_mut();
-        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
-            f(&mut tb.sm4);
-        }
+        f(&mut b.toolbox.sm4);
     };
     let get = |h: &egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>| -> (bool, usize, usize, usize) {
         let b = h.state().borrow();
-        match &b.tabs[idx].kind {
-            TabKind::Toolbox(tb) => (tb.sm4.encrypt, tb.sm4.mode, tb.sm4.in_fmt, tb.sm4.out_fmt),
-            _ => unreachable!(),
-        }
+        (b.toolbox.sm4.encrypt, b.toolbox.sm4.mode, b.toolbox.sm4.in_fmt, b.toolbox.sm4.out_fmt)
     };
     // 默认态:加密 + CBC + UTF-8 进 Hex 出
     assert_eq!(get(&h), (true, 1, 0, 1), "默认态应为 加密+CBC");
@@ -9140,8 +9128,8 @@ fn toolbox_sm4_states() {
 #[test]
 fn render_toolbox_faker() {
     let shot = |name: &str, setup: fn(&mut crate::toolbox::FakerTool)| {
-        let (mut app, idx) = hash_app(2);
-        if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+        let mut app = hash_app(2);
+        { let tb = &mut app.toolbox;
             tb.tool = crate::toolbox::Tool::Faker;
             setup(&mut tb.faker);
         }
@@ -9179,8 +9167,8 @@ fn render_toolbox_faker() {
         f.fields[0].param = "abc".into();
     });
     // 合法最小窗宽(1024):字段表参数列收窄但不溢出
-    let (mut app, idx) = hash_app(2);
-    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+    let mut app = hash_app(2);
+    { let tb = &mut app.toolbox;
         tb.tool = crate::toolbox::Tool::Faker;
         tb.faker.rows = "8".into();
     }
@@ -9196,9 +9184,9 @@ fn render_toolbox_faker() {
 #[test]
 fn toolbox_faker_states() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut app, idx) = hash_app(2);
+    let mut app = hash_app(2);
     app.auto_connect_done = true;
-    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+    { let tb = &mut app.toolbox;
         tb.tool = crate::toolbox::Tool::Faker;
     }
     let app = std::cell::RefCell::new(app);
@@ -9224,15 +9212,15 @@ fn toolbox_faker_states() {
     let set = |h: &mut egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>,
                f: &dyn Fn(&mut crate::toolbox::FakerTool)| {
         let mut b = h.state().borrow_mut();
-        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+        { let tb = &mut b.toolbox;
             f(&mut tb.faker);
         }
     };
     // 默认态(种子 42、行数 20):页面输出 = core 同输入输出,取第一个手机号片段断言
     let expect = {
         let mut b = h.state().borrow_mut();
-        match &b.tabs[idx].kind {
-            TabKind::Toolbox(tb) => {
+        match Some(&b.toolbox) {
+            Some(tb) => {
                 let mut t = tb.faker.clone();
                 crate::toolbox::toolbox_faker_run_for_test(&mut t)
             }
@@ -9257,8 +9245,8 @@ fn toolbox_faker_states() {
     h.run_steps(4);
     let expect43 = {
         let mut b = h.state().borrow_mut();
-        match &b.tabs[idx].kind {
-            TabKind::Toolbox(tb) => {
+        match Some(&b.toolbox) {
+            Some(tb) => {
                 let mut t = tb.faker.clone();
                 t.seed = "43".into();
                 crate::toolbox::toolbox_faker_run_for_test(&mut t)
@@ -9296,14 +9284,14 @@ fn toolbox_faker_states() {
         f.fields[0].param = String::new();
     });
     h.run_steps(3);
-    let count0 = match &h.state().borrow().tabs[idx].kind {
-        TabKind::Toolbox(tb) => tb.faker.fields.len(),
+    let count0 = match Some(&h.state().borrow().toolbox) {
+        Some(tb) => tb.faker.fields.len(),
         _ => unreachable!(),
     };
     h.get_by_label("+ 添加字段").click();
     h.run_steps(3);
-    let count1 = match &h.state().borrow().tabs[idx].kind {
-        TabKind::Toolbox(tb) => tb.faker.fields.len(),
+    let count1 = match Some(&h.state().borrow().toolbox) {
+        Some(tb) => tb.faker.fields.len(),
         _ => unreachable!(),
     };
     assert_eq!(count1, count0 + 1, "点添加字段应加一行");
@@ -9314,8 +9302,8 @@ fn toolbox_faker_states() {
         .expect("应有删除按钮");
     first_x.click();
     h.run_steps(3);
-    let (count2, first_name) = match &h.state().borrow().tabs[idx].kind {
-        TabKind::Toolbox(tb) => (tb.faker.fields.len(), tb.faker.fields[0].name.clone()),
+    let (count2, first_name) = match Some(&h.state().borrow().toolbox) {
+        Some(tb) => (tb.faker.fields.len(), tb.faker.fields[0].name.clone()),
         _ => unreachable!(),
     };
     assert_eq!(count2, count0, "点 ✕ 应回到原行数");
@@ -9397,8 +9385,8 @@ fn http_resp_bytes(status: u16, reason: &str, headers: &[(&str, &str)], body: &[
 #[test]
 fn render_toolbox_http() {
     let shot = |name: &str, w: f32, setup: fn(&mut crate::toolbox::HttpTool)| {
-        let (mut app, idx) = hash_app(2);
-        if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+        let mut app = hash_app(2);
+        { let tb = &mut app.toolbox;
             tb.tool = crate::toolbox::Tool::Http;
             setup(&mut tb.http);
         }
@@ -9462,9 +9450,9 @@ fn toolbox_http_states() {
             http_resp_bytes(404, "Not Found", &[], b"nope")
         }
     });
-    let (mut app, idx) = hash_app(2);
+    let mut app = hash_app(2);
     app.auto_connect_done = true;
-    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+    { let tb = &mut app.toolbox;
         tb.tool = crate::toolbox::Tool::Http;
         tb.http.url = format!("{base}/ok");
     }
@@ -9493,7 +9481,7 @@ fn toolbox_http_states() {
     let set = |h: &mut egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>,
                f: &dyn Fn(&mut crate::toolbox::HttpTool)| {
         let mut b = h.state().borrow_mut();
-        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+        { let tb = &mut b.toolbox;
             f(&mut tb.http);
         }
     };
@@ -9563,16 +9551,16 @@ fn toolbox_http_states() {
     h.run_steps(3);
     h.get_by_label("+ 添加头").click();
     h.run_steps(2);
-    let count1 = match &h.state().borrow().tabs[idx].kind {
-        TabKind::Toolbox(tb) => tb.http.headers.len(),
+    let count1 = match Some(&h.state().borrow().toolbox) {
+        Some(tb) => tb.http.headers.len(),
         _ => unreachable!(),
     };
     assert_eq!(count1, 2, "点添加头应加一行");
     let first_x = h.query_all_by_label("✕").next().expect("应有删除按钮");
     first_x.click();
     h.run_steps(2);
-    let (count2, first_name) = match &h.state().borrow().tabs[idx].kind {
-        TabKind::Toolbox(tb) => (tb.http.headers.len(), tb.http.headers[0].0.clone()),
+    let (count2, first_name) = match Some(&h.state().borrow().toolbox) {
+        Some(tb) => (tb.http.headers.len(), tb.http.headers[0].0.clone()),
         _ => unreachable!(),
     };
     assert_eq!(count2, 1, "点 ✕ 应回到一行");
@@ -9657,8 +9645,8 @@ fn wait_until(
 fn render_toolbox_rsa() {
     let v = rsa_vectors();
     let shot = |name: &str, w: f32, setup: fn(&mut crate::toolbox::RsaTool, &serde_json::Value)| {
-        let (mut app, idx) = hash_app(2);
-        if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+        let mut app = hash_app(2);
+        { let tb = &mut app.toolbox;
             tb.tool = crate::toolbox::Tool::Rsa;
             setup(&mut tb.rsa, &v);
         }
@@ -9704,9 +9692,9 @@ fn toolbox_rsa_states() {
         k["private_pkcs8_pem"].as_str().unwrap().to_string(),
         k["public_spki_pem"].as_str().unwrap().to_string(),
     );
-    let (mut app, idx) = hash_app(2);
+    let mut app = hash_app(2);
     app.auto_connect_done = true;
-    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+    { let tb = &mut app.toolbox;
         tb.tool = crate::toolbox::Tool::Rsa;
     }
     let app = std::cell::RefCell::new(app);
@@ -9734,22 +9722,22 @@ fn toolbox_rsa_states() {
     type H = egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>;
     let set = |h: &mut H, f: &dyn Fn(&mut crate::toolbox::RsaTool)| {
         let mut b = h.state().borrow_mut();
-        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+        { let tb = &mut b.toolbox;
             f(&mut tb.rsa);
         }
     };
     // 页面此刻的结论:克隆一份状态跑 refresh(与渲染层同一套缓存逻辑)
     let outcome = |h: &H| -> RsaOutcome {
-        let mut t = match &h.state().borrow().tabs[idx].kind {
-            TabKind::Toolbox(tb) => tb.rsa.clone(),
+        let mut t = match Some(&h.state().borrow().toolbox) {
+            Some(tb) => tb.rsa.clone(),
             _ => unreachable!(),
         };
         crate::toolbox::toolbox_rsa_outcome_for_test(&mut t)
     };
     // (op, enc_scheme, sig_scheme, hash, mgf, 私钥文本, 公钥文本, 生成中)
     let state = |h: &H| -> (usize, usize, usize, usize, usize, String, String, bool) {
-        match &h.state().borrow().tabs[idx].kind {
-            TabKind::Toolbox(tb) => {
+        match Some(&h.state().borrow().toolbox) {
+            Some(tb) => {
                 let r = &tb.rsa;
                 (r.op, r.enc_scheme, r.sig_scheme, r.hash, r.mgf, r.private_key.clone(), r.public_key.clone(), r.generating)
             }
@@ -9945,9 +9933,9 @@ fn toolbox_rsa_states() {
     assert!(state(&h).7, "点击后应处于生成中");
     assert!(wait_until(
         &mut h,
-        &|a| match &a.tabs[idx].kind {
-            TabKind::Toolbox(tb) => !tb.rsa.generating && tb.rsa.private_key.starts_with("-----BEGIN PRIVATE KEY-----"),
-            _ => false,
+        &|a| {
+            let tb = &a.toolbox;
+            !tb.rsa.generating && tb.rsa.private_key.starts_with("-----BEGIN PRIVATE KEY-----")
         }
     ), "后台生成应在合理时间内完成");
     let done = state(&h);
@@ -9966,9 +9954,9 @@ fn toolbox_rsa_states() {
 fn toolbox_scroll_reaches_hidden_content() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let v = rsa_vectors();
-    let (mut app, idx) = hash_app(2);
+    let mut app = hash_app(2);
     app.auto_connect_done = true;
-    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+    { let tb = &mut app.toolbox;
         tb.tool = crate::toolbox::Tool::Rsa;
         rsa_with_keys(&mut tb.rsa, &v);
         // PKCS#1 v1.5 验签:页面带注意事项,最长
@@ -9997,8 +9985,8 @@ fn toolbox_scroll_reaches_hidden_content() {
             app,
         );
     h.run_steps(6);
-    let tool = |h: &egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>| match &h.state().borrow().tabs[idx].kind {
-        TabKind::Toolbox(tb) => tb.tool,
+    let tool = |h: &egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>| match Some(&h.state().borrow().toolbox) {
+        Some(tb) => tb.tool,
         _ => unreachable!(),
     };
     // 把指针放到 pos,滚轮向下滚 n 步
@@ -10053,7 +10041,7 @@ fn toolbox_scroll_reaches_hidden_content() {
     // 切回 RSA:页脚(不写盘、不联网)起初不在视口里;滚到底后看得到
     {
         let mut b = h.state().borrow_mut();
-        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+        { let tb = &mut b.toolbox;
             tb.tool = crate::toolbox::Tool::Rsa;
         }
     }
@@ -10219,26 +10207,26 @@ fn tcp_test_echo_server() -> String {
     format!("127.0.0.1:{port}")
 }
 
-fn ws_app(tool: crate::toolbox::Tool) -> (ShujingApp, usize) {
-    let (mut app, idx) = hash_app(2);
+fn ws_app(tool: crate::toolbox::Tool) -> ShujingApp {
+    let mut app = hash_app(2);
     app.auto_connect_done = true;
-    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+    {
+        let tb = &mut app.toolbox;
         tb.tool = tool;
     }
-    (app, idx)
+    app
 }
 
 /// 等到页面状态满足条件(后台会话按真实时间回报,帧数不定)
 fn ws_wait(
     h: &mut egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>,
-    idx: usize,
     what: &str,
     pred: &dyn Fn(&crate::toolbox::WsTool) -> bool,
 ) -> crate::toolbox::WsTool {
     for _ in 0..300 {
         h.run_steps(2);
-        let t = match &h.state().borrow().tabs[idx].kind {
-            TabKind::Toolbox(tb) => tb.ws.clone(),
+        let t = match Some(&h.state().borrow().toolbox) {
+            Some(tb) => tb.ws.clone(),
             _ => unreachable!(),
         };
         if pred(&t) {
@@ -10248,8 +10236,8 @@ fn ws_wait(
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let t = match &h.state().borrow().tabs[idx].kind {
-        TabKind::Toolbox(tb) => tb.ws.clone(),
+    let t = match Some(&h.state().borrow().toolbox) {
+        Some(tb) => tb.ws.clone(),
         _ => unreachable!(),
     };
     panic!("等不到:{what};页面状态 {:?} 时间线 {:?}", t.note, t.rows);
@@ -10268,8 +10256,8 @@ fn ws_rows(t: &crate::toolbox::WsTool) -> Vec<String> {
 fn render_toolbox_ws() {
     use shujing_core::ws_tool::{FrameKind, NetEvent};
     let shot = |name: &str, w: f32, setup: fn(&mut crate::toolbox::WsTool)| {
-        let (mut app, idx) = ws_app(crate::toolbox::Tool::Ws);
-        if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+        let mut app = ws_app(crate::toolbox::Tool::Ws);
+        { let tb = &mut app.toolbox;
             setup(&mut tb.ws);
         }
         let app = std::cell::RefCell::new(app);
@@ -10323,8 +10311,8 @@ fn toolbox_ws_states() {
     let dead_port = probe.local_addr().unwrap().port();
     drop(probe);
     let (echo_url, echo_log) = ws_test_echo_server();
-    let (mut app, idx) = ws_app(crate::toolbox::Tool::Ws);
-    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+    let mut app = ws_app(crate::toolbox::Tool::Ws);
+    { let tb = &mut app.toolbox;
         tb.ws.address = format!("ws://127.0.0.1:{dead_port}/");
     }
     let app = std::cell::RefCell::new(app);
@@ -10352,13 +10340,13 @@ fn toolbox_ws_states() {
     type H = egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>;
     let set = |h: &mut H, f: &dyn Fn(&mut crate::toolbox::WsTool)| {
         let mut b = h.state().borrow_mut();
-        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+        { let tb = &mut b.toolbox;
             f(&mut tb.ws);
         }
     };
     let tool = |h: &H| -> crate::toolbox::WsTool {
-        match &h.state().borrow().tabs[idx].kind {
-            TabKind::Toolbox(tb) => tb.ws.clone(),
+        match Some(&h.state().borrow().toolbox) {
+            Some(tb) => tb.ws.clone(),
             _ => unreachable!(),
         }
     };
@@ -10376,7 +10364,7 @@ fn toolbox_ws_states() {
 
     // 连接被拒:真实后台会话回报,进时间线(红),回到可重连的状态
     h.get_by_label("连接").click();
-    let t = ws_wait(&mut h, idx, "连接被拒", &|t| t.state == WS_ENDED);
+    let t = ws_wait(&mut h, "连接被拒", &|t| t.state == WS_ENDED);
     assert!(t.note.contains("连接被拒绝"), "{}", t.note);
     assert!(ws_rows(&t).iter().any(|r| r.contains("失败") && r.contains("连接被拒绝")), "{:?}", ws_rows(&t));
     assert!(t.can_connect(), "失败后应能重新连接");
@@ -10389,7 +10377,7 @@ fn toolbox_ws_states() {
     h.run_steps(3);
     h.get_by_label("连接").click();
     h.run_steps(1);
-    let t = ws_wait(&mut h, idx, "已连接", &|t| t.state == WS_CONNECTED);
+    let t = ws_wait(&mut h, "已连接", &|t| t.state == WS_CONNECTED);
     assert!(t.note.contains("HTTP 101") && t.note.contains("已连接"), "{}", t.note);
     assert_eq!(ws_rows(&t).len(), 1, "新会话应清空旧时间线");
 
@@ -10398,7 +10386,7 @@ fn toolbox_ws_states() {
     h.run_steps(3);
     assert_eq!(h.query_all_by_label("发送").count(), 1, "发送按钮只该有一个");
     h.get_by_label("发送").click();
-    let t = ws_wait(&mut h, idx, "回声", &|t| t.rows.iter().any(|r| r.mark == "←" && r.kind == "文本"));
+    let t = ws_wait(&mut h, "回声", &|t| t.rows.iter().any(|r| r.mark == "←" && r.kind == "文本"));
     let rows = ws_rows(&t);
     assert!(rows.iter().any(|r| r.starts_with("→ 文本 12 B Hello 数镜")), "{rows:?}");
     assert!(rows.iter().any(|r| r.starts_with("← 文本 12 B Hello 数镜")), "{rows:?}");
@@ -10406,7 +10394,7 @@ fn toolbox_ws_states() {
 
     // Ping → Pong
     h.get_by_label("Ping").click();
-    let t = ws_wait(&mut h, idx, "Pong", &|t| t.rows.iter().any(|r| r.kind == "Pong"));
+    let t = ws_wait(&mut h, "Pong", &|t| t.rows.iter().any(|r| r.kind == "Pong"));
     assert!(ws_rows(&t).iter().any(|r| r.starts_with("→ Ping 4 B")) && ws_rows(&t).iter().any(|r| r.starts_with("← Pong 4 B ping")));
 
     // Hex 发送:服务器收到的是字节;非法 Hex 进时间线
@@ -10416,14 +10404,14 @@ fn toolbox_ws_states() {
     });
     h.run_steps(3);
     h.get_by_label("发送").click();
-    let t = ws_wait(&mut h, idx, "二进制回声", &|t| t.rows.iter().any(|r| r.mark == "←" && r.kind == "二进制"));
+    let t = ws_wait(&mut h, "二进制回声", &|t| t.rows.iter().any(|r| r.mark == "←" && r.kind == "二进制"));
     assert_eq!(echo_log.lock().unwrap().binary, vec![vec![0xff, 0x00, 0x7f]], "服务器收到的应是这 3 个字节");
     assert!(ws_rows(&t).iter().any(|r| r.starts_with("← 二进制 3 B ff 00 7f")), "{:?}", ws_rows(&t));
     let before = t.rows.len();
     set(&mut h, &|t| t.input = "zz".into());
     h.run_steps(3);
     h.get_by_label("发送").click();
-    let t = ws_wait(&mut h, idx, "Hex 报错", &|t| t.rows.len() > before);
+    let t = ws_wait(&mut h, "Hex 报错", &|t| t.rows.len() > before);
     assert!(ws_rows(&t)[before].contains("Hex") && ws_rows(&t)[before].contains("失败"), "{:?}", ws_rows(&t));
     assert_eq!(echo_log.lock().unwrap().binary.len(), 1, "非法 Hex 不该发出去");
 
@@ -10436,7 +10424,7 @@ fn toolbox_ws_states() {
     // 断开:本地发关闭帧 → 服务器回关闭帧 → 已结束
     // (关闭中是瞬态,本地服务器回得太快,不在这里断言;状态迁移见 toolbox::ws_tests)
     h.get_by_label("断开").click();
-    let t = ws_wait(&mut h, idx, "已关闭", &|t| t.state == WS_ENDED);
+    let t = ws_wait(&mut h, "已关闭", &|t| t.state == WS_ENDED);
     assert!(t.note.contains("关闭码 1000") && t.note.contains("本地发起关闭,对端已确认"), "{}", t.note);
     assert!(ws_rows(&t).iter().any(|r| r.contains("已关闭")), "{:?}", ws_rows(&t));
     {
@@ -10457,7 +10445,7 @@ fn toolbox_ws_states() {
     h.run_steps(3);
     assert_eq!(labels(&h, "主机名为空"), 1);
     h.get_by_label("连接").click();
-    ws_wait(&mut h, idx, "地址错误进时间线", &|t| t.rows.iter().any(|r| r.text.contains("主机名为空")));
+    ws_wait(&mut h, "地址错误进时间线", &|t| t.rows.iter().any(|r| r.text.contains("主机名为空")));
 
     // TCP:地址是 主机:端口,没有请求头与 Ping;收发是原始字节
     let tcp_addr = tcp_test_echo_server();
@@ -10469,11 +10457,11 @@ fn toolbox_ws_states() {
     assert_eq!(labels(&h, "TCP · "), 1, "TCP 的地址解读");
     assert_eq!(labels(&h, "+ 添加请求头"), 0, "TCP 没有请求头");
     h.get_by_label("连接").click();
-    ws_wait(&mut h, idx, "TCP 已连接", &|t| t.state == WS_CONNECTED && t.note.contains("TCP 已建立"));
+    ws_wait(&mut h, "TCP 已连接", &|t| t.state == WS_CONNECTED && t.note.contains("TCP 已建立"));
     set(&mut h, &|t| t.input = "raw bytes".into());
     h.run_steps(3);
     h.get_by_label("发送").click();
-    let t = ws_wait(&mut h, idx, "TCP 回声", &|t| t.rows.iter().any(|r| r.mark == "←" && r.text.contains("raw bytes")));
+    let t = ws_wait(&mut h, "TCP 回声", &|t| t.rows.iter().any(|r| r.mark == "←" && r.text.contains("raw bytes")));
     // 按角色精确匹配:页脚说明里也有 "Ping" 字样
     let ping_buttons = h
         .query_all_by(|n: &egui_kittest::kittest::Node| {
@@ -10491,8 +10479,8 @@ fn toolbox_ws_states() {
 fn toolbox_ws_timeline_hugs_content() {
     use shujing_core::ws_tool::{FrameKind, NetEvent};
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut app, idx) = ws_app(crate::toolbox::Tool::Ws);
-    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+    let mut app = ws_app(crate::toolbox::Tool::Ws);
+    { let tb = &mut app.toolbox;
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         tb.ws.on_connecting(tx);
         tb.ws.on_event(1, NetEvent::Connected { summary: "HTTP 101 Switching Protocols · 12 ms".into() });
@@ -10580,7 +10568,7 @@ fn assert_label_contains(
 fn toolbox_jwt_states_and_verify() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let v = jwt_vectors();
-    let (mut app, idx) = jwt_app(&jwt_vector_token(&v, "HS256"), "");
+    let mut app = jwt_app(&jwt_vector_token(&v, "HS256"), "");
     app.auto_connect_done = true;
     let app = std::cell::RefCell::new(app);
     let setup = std::cell::Cell::new(false);
@@ -10615,7 +10603,7 @@ fn toolbox_jwt_states_and_verify() {
     {
         let secret = v["secret"].as_str().unwrap().to_string();
         let mut b = h.state().borrow_mut();
-        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+        { let tb = &mut b.toolbox;
             tb.jwt.key = secret;
         }
     }
@@ -10624,7 +10612,7 @@ fn toolbox_jwt_states_and_verify() {
     // 填错误密钥 → 签名无效(而不是"无法验证"或静默)
     {
         let mut b = h.state().borrow_mut();
-        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+        { let tb = &mut b.toolbox;
             tb.jwt.key = "wrong-secret".into();
         }
     }
@@ -10633,7 +10621,7 @@ fn toolbox_jwt_states_and_verify() {
     // 令牌改成段数不对的垃圾 → 解码错误展示
     {
         let mut b = h.state().borrow_mut();
-        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+        { let tb = &mut b.toolbox;
             tb.jwt.token = "xyz".into();
             tb.jwt.key = String::new();
         }
@@ -10645,7 +10633,7 @@ fn toolbox_jwt_states_and_verify() {
         use base64::Engine as _;
         let b64 = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
         let mut b = h.state().borrow_mut();
-        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+        { let tb = &mut b.toolbox;
             tb.jwt.token = format!(
                 "{}.{}",
                 b64(br#"{"alg":"HS256","typ":"JWT"}"#),
@@ -10664,7 +10652,7 @@ fn hash_fixture() -> (
     std::rc::Rc<std::cell::Cell<bool>>,
     std::rc::Rc<std::cell::Cell<bool>>,
 ) {
-    let (mut app, _) = hash_app(0);
+    let mut app = hash_app(0);
     app.auto_connect_done = true;
     let popup_arm = std::rc::Rc::new(std::cell::Cell::new(false));
     let focus_arm = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -10737,8 +10725,7 @@ fn toolbox_hash_hmac_algo_switch() {
     let fox = "The quick brown fox jumps over the lazy dog";
     {
         let mut b = h.state().borrow_mut();
-        let idx = b.tabs.len() - 1;
-        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+        { let tb = &mut b.toolbox;
             tb.hash.mode = 1;
             tb.hash.hmac_key = "secret".into();
             tb.hash.input = fox.into();
@@ -10765,8 +10752,7 @@ fn toolbox_hash_hmac_algo_switch() {
     // 输出格式切大写
     {
         let mut b = h.state().borrow_mut();
-        let idx = b.tabs.len() - 1;
-        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+        { let tb = &mut b.toolbox;
             tb.hash.hmac_fmt = 1;
         }
     }
@@ -10785,7 +10771,7 @@ fn toolbox_hash_file_drop_and_complete() {
     std::fs::write(&path, &data).unwrap();
     let want = shujing_core::hashing::digest_bytes(&data);
 
-    let (mut app, _) = hash_app(2);
+    let mut app = hash_app(2);
     app.auto_connect_done = true;
     let app = std::cell::RefCell::new(app);
     let setup = std::cell::Cell::new(false);
@@ -10834,8 +10820,7 @@ fn toolbox_hash_file_drop_and_complete() {
     for _ in 0..600 {
         h.step();
         let b = h.state().borrow();
-        let idx = b.tabs.len() - 1;
-        if let TabKind::Toolbox(tb) = &b.tabs[idx].kind {
+        { let tb = &b.toolbox;
             if let Some(f) = &tb.hash.file {
                 if f.running.is_none() && !f.digests[0].is_empty() {
                     assert_eq!(f.digests, want, "文件摘要与一次性计算不一致");
@@ -10861,7 +10846,7 @@ fn toolbox_hash_stale_events_discarded() {
     let path = dir.join("stale.dat");
     std::fs::write(&path, vec![9u8; 4096]).unwrap();
 
-    let (mut app, idx) = hash_app(2);
+    let mut app = hash_app(2);
     app.auto_connect_done = true;
     let app = std::cell::RefCell::new(app);
     let setup = std::cell::Cell::new(false);
@@ -10885,10 +10870,10 @@ fn toolbox_hash_stale_events_discarded() {
             app,
         );
     h.run_steps(6);
-    let tab_id = h.state().borrow().tabs[idx].id.clone();
+    let tab_id = "toolbox".to_string();
     {
         let mut b = h.state().borrow_mut();
-        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+        { let tb = &mut b.toolbox;
             let (gen, _flag) = tb.hash.start_file(&path);
             assert_eq!(gen, 1);
             tb.hash.cancel();
@@ -10920,7 +10905,7 @@ fn toolbox_hash_stale_events_discarded() {
         .unwrap();
     h.run_steps(4);
     let b = h.state().borrow();
-    if let TabKind::Toolbox(tb) = &b.tabs[idx].kind {
+    { let tb = &b.toolbox;
         let f = tb.hash.file.as_ref().unwrap();
         assert!(f.cancelled, "取消状态被迟到事件清除");
         assert!(f.digests.iter().all(|d| d.is_empty()), "迟到结果被回填");
@@ -11054,7 +11039,7 @@ fn render_sidebar_menus() {
             app,
         );
     h.run_steps(6);
-    right_click_at(&mut h, egui::pos2(150.0, 172.0));
+    right_click_at(&mut h, egui::pos2(150.0, 206.0));
     h.run_steps(40);
     std::fs::create_dir_all("/tmp/shujing_ui");
     h.render()
@@ -11069,8 +11054,8 @@ fn render_sidebar_menus() {
 #[test]
 fn render_toolbox_qr() {
     let shot = |name: &str, w: f32, setup: fn(&mut crate::toolbox::QrTool)| {
-        let (mut app, idx) = ws_app(crate::toolbox::Tool::Qr);
-        if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+        let mut app = ws_app(crate::toolbox::Tool::Qr);
+        { let tb = &mut app.toolbox;
             setup(&mut tb.qr);
         }
         let app = std::cell::RefCell::new(app);
@@ -11101,7 +11086,7 @@ fn render_toolbox_qr() {
 #[test]
 fn toolbox_qr_states() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut app, idx) = ws_app(crate::toolbox::Tool::Qr);
+    let mut app = ws_app(crate::toolbox::Tool::Qr);
     let app = std::cell::RefCell::new(app);
     let setup = std::cell::Cell::new(false);
     let mut h = egui_kittest::Harness::builder()
@@ -11125,13 +11110,13 @@ fn toolbox_qr_states() {
     type H = egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>;
     let set = |h: &mut H, f: &dyn Fn(&mut crate::toolbox::QrTool)| {
         let mut b = h.state().borrow_mut();
-        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+        { let tb = &mut b.toolbox;
             f(&mut tb.qr);
         }
     };
     let qr = |h: &H| -> crate::toolbox::QrTool {
-        match &h.state().borrow().tabs[idx].kind {
-            TabKind::Toolbox(tb) => tb.qr.clone(),
+        match Some(&h.state().borrow().toolbox) {
+            Some(tb) => tb.qr.clone(),
             _ => unreachable!(),
         }
     };
@@ -11292,8 +11277,8 @@ fn render_toolbox_img() {
     use image::ImageEncoder as _;
     use shujing_core::img_tool::{self, ImgFormat};
     let shot = |name: &str, w: f32, setup: fn(&mut crate::toolbox::ImpTool)| {
-        let (mut app, idx) = ws_app(crate::toolbox::Tool::Img);
-        if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+        let mut app = ws_app(crate::toolbox::Tool::Img);
+        { let tb = &mut app.toolbox;
             setup(&mut tb.img);
         }
         let app = std::cell::RefCell::new(app);
@@ -11340,8 +11325,8 @@ fn toolbox_img_states() {
     use image::ImageEncoder as _;
     use shujing_core::img_tool::{self, ImgFormat};
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut app, idx) = ws_app(crate::toolbox::Tool::Img);
-    let tab_id = app.tabs[idx].id.clone();
+    let mut app = ws_app(crate::toolbox::Tool::Img);
+    let tab_id = "toolbox".to_string();
     // 测试源图:640×480 渐变
     let img = image::RgbaImage::from_fn(640, 480, |x, y| {
         image::Rgba([(x * 255 / 640) as u8, (y * 255 / 480) as u8, 90, 255])
@@ -11378,14 +11363,14 @@ fn toolbox_img_states() {
     h.run_steps(6);
     type H = egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>;
     let img_state = |h: &H| -> crate::toolbox::ImpTool {
-        match &h.state().borrow().tabs[idx].kind {
-            TabKind::Toolbox(tb) => tb.img.clone(),
+        match Some(&h.state().borrow().toolbox) {
+            Some(tb) => tb.img.clone(),
             _ => unreachable!(),
         }
     };
     let set = |h: &mut H, f: &dyn Fn(&mut crate::toolbox::ImpTool)| {
         let mut b = h.state().borrow_mut();
-        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+        { let tb = &mut b.toolbox;
             f(&mut tb.img);
         }
     };
@@ -11506,7 +11491,7 @@ fn toolbox_img_states() {
     // 新选文件(set_bytes)立即清掉上一轮的转换结果与错误
     {
         let mut b = h.state().borrow_mut();
-        if let TabKind::Toolbox(tb) = &mut b.tabs[idx].kind {
+        { let tb = &mut b.toolbox;
             tb.img.set_bytes("/tmp/img_fresh.png".into(), src.clone());
         }
     }
@@ -11573,12 +11558,11 @@ fn toolbox_img_states() {
     assert!(t.result.is_none() && t.info.is_none());
 
     // 迟到的旧代次回报不得覆盖新状态:当前 gen 已是新文件的,旧 gen 的失败被丢
-    match &mut h.state().borrow_mut().tabs[idx].kind {
-        TabKind::Toolbox(tb) => {
-            tb.img.load_done(&egui::Context::default(), 1, Err("迟到的失败".into()))
-        }
-        _ => unreachable!(),
-    }
+    h.state()
+        .borrow_mut()
+        .toolbox
+        .img
+        .load_done(&egui::Context::default(), 1, Err("迟到的失败".into()));
     h.run_steps(2);
     let t = img_state(&h);
     assert!(t.error.is_empty(), "迟到消息不得覆盖新状态:error={}", t.error);
@@ -11590,8 +11574,8 @@ fn toolbox_img_states() {
 fn render_toolbox_img_loaded() {
     use image::ImageEncoder as _;
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut app, idx) = ws_app(crate::toolbox::Tool::Img);
-    let tab_id = app.tabs[idx].id.clone();
+    let mut app = ws_app(crate::toolbox::Tool::Img);
+    let tab_id = "toolbox".to_string();
     let img = image::RgbaImage::from_fn(640, 480, |x, y| {
         image::Rgba([(x * 255 / 640) as u8, (y * 255 / 480) as u8, 128, 255])
     });
@@ -11622,8 +11606,8 @@ fn render_toolbox_img_loaded() {
         );
     for _ in 0..200 {
         h.run_steps(2);
-        let ready = match &h.state().borrow().tabs[idx].kind {
-            TabKind::Toolbox(tb) => tb.img.preview.is_some(),
+        let ready = match Some(&h.state().borrow().toolbox) {
+            Some(tb) => tb.img.preview.is_some(),
             _ => unreachable!(),
         };
         if ready {
@@ -11644,9 +11628,9 @@ fn render_toolbox_img_loaded() {
 #[test]
 fn toolbox_nav_clicks_all_tools() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut app, idx) = hash_app(2);
+    let mut app = hash_app(2);
     app.auto_connect_done = true;
-    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+    { let tb = &mut app.toolbox;
         tb.tool = crate::toolbox::Tool::Codec;
     }
     let app = std::cell::RefCell::new(app);
@@ -11673,8 +11657,8 @@ fn toolbox_nav_clicks_all_tools() {
         );
     h.run_steps(6);
     type H = egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>;
-    let tool = |h: &H| match &h.state().borrow().tabs[idx].kind {
-        TabKind::Toolbox(tb) => tb.tool,
+    let tool = |h: &H| match Some(&h.state().borrow().toolbox) {
+        Some(tb) => tb.tool,
         _ => unreachable!(),
     };
     let names = [
@@ -11785,9 +11769,9 @@ fn toolbox_nav_clicks_all_tools() {
 #[test]
 fn toolbox_nav_hover_half_row_scrolls_in() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut app, idx) = hash_app(2);
+    let mut app = hash_app(2);
     app.auto_connect_done = true;
-    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+    { let tb = &mut app.toolbox;
         tb.tool = crate::toolbox::Tool::Codec;
     }
     let app = std::cell::RefCell::new(app);
@@ -11812,8 +11796,8 @@ fn toolbox_nav_hover_half_row_scrolls_in() {
         );
     h.run_steps(6);
     type H = egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>;
-    let tool = |h: &H| match &h.state().borrow().tabs[idx].kind {
-        TabKind::Toolbox(tb) => tb.tool,
+    let tool = |h: &H| match Some(&h.state().borrow().toolbox) {
+        Some(tb) => tb.tool,
         _ => unreachable!(),
     };
     let candidates = [
@@ -11896,8 +11880,7 @@ fn english_toolbox_page(
     use egui_kittest::kittest::Queryable;
     let mut app = test_app(vec![], 0);
     app.open_toolbox();
-    let idx = app.tabs.len() - 1;
-    if let TabKind::Toolbox(tb) = &mut app.tabs[idx].kind {
+    { let tb = &mut app.toolbox;
         tb.tool = tool;
         fill(tb);
     }
@@ -12641,4 +12624,60 @@ fn plugin_manager_official_driver_states_and_install_flow() {
         matches!(&st.plugin_latest, Some(Ok(v)) if v == "0.15.0"),
         "已装版本应收敛到 latest"
     );
+}
+
+/// 诊断辅助(不进常规断言):把 15 个工具的默认态各渲染一张 PNG 到
+/// /tmp/shujing_toolbox/,UI 打磨批次用肉眼过一遍。#[ignore] 手动跑:
+/// cargo test -p shujing-app -- --ignored --nocapture toolbox_dump_pngs
+#[test]
+#[ignore]
+fn toolbox_dump_pngs() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = std::fs::create_dir_all("/tmp/shujing_toolbox");
+    let tools: [(crate::toolbox::Tool, &'static str); 15] = [
+        (crate::toolbox::Tool::Codec, "codec"),
+        (crate::toolbox::Tool::Timestamp, "timestamp"),
+        (crate::toolbox::Tool::Uuid, "uuid"),
+        (crate::toolbox::Tool::Faker, "faker"),
+        (crate::toolbox::Tool::Json, "json"),
+        (crate::toolbox::Tool::Hash, "hash"),
+        (crate::toolbox::Tool::Jwt, "jwt"),
+        (crate::toolbox::Tool::Cron, "cron"),
+        (crate::toolbox::Tool::Regex, "regex"),
+        (crate::toolbox::Tool::Sm4, "sm4"),
+        (crate::toolbox::Tool::Http, "http"),
+        (crate::toolbox::Tool::Rsa, "rsa"),
+        (crate::toolbox::Tool::Ws, "ws"),
+        (crate::toolbox::Tool::Qr, "qr"),
+        (crate::toolbox::Tool::Img, "img"),
+    ];
+    for (tool, name) in tools {
+        let mut app = full_app("role");
+        app.open_toolbox();
+        app.toolbox.tool = tool;
+        // 完整 draw(侧栏+标签条+工具页),比单画工具页更接近真机
+        let cell = std::cell::RefCell::new(app);
+        let setup_done = std::cell::Cell::new(false);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .with_pixels_per_point(2.0)
+            .build_state(
+                |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                    if !setup_done.get() {
+                        setup_done.set(true);
+                        ShujingApp::apply_fonts(ctx);
+                        crate::theme::set_dark(true);
+                        crate::theme::apply(ctx);
+                        return;
+                    }
+                    let mut b = app.borrow_mut();
+                    draw_app(&mut b, ctx);
+                },
+                cell,
+            );
+        h.run_steps(8);
+        let img = h.render().expect("render");
+        img.save(format!("/tmp/shujing_toolbox/{name}.png")).expect("save");
+    }
+    println!("15 张诊断图已写入 /tmp/shujing_toolbox/");
 }

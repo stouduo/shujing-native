@@ -546,7 +546,6 @@ pub struct MqttTab {
 }
 
 impl MqttTab {
-    /// 用于 tabs 的独立实例(状态从零)
     pub fn clone_shell(&self, _new_id: &str) -> MqttTab {
         MqttTab {
             conn_id: self.conn_id.clone(),
@@ -657,10 +656,6 @@ impl Drop for ToolboxTab {
 }
 
 impl ToolboxTab {
-    /// 用于 tabs 的独立实例(状态从零)
-    pub fn clone_shell(&self, _new_id: &str) -> ToolboxTab {
-        ToolboxTab::default()
-    }
 }
 
 impl Default for ToolboxTab {
@@ -962,8 +957,6 @@ pub enum TabKind {
     Kv(KvTab),
     /// 服务器会话面板(不参与会话恢复)
     Session(SessionsTab),
-    /// 开发工具箱(不参与会话恢复)
-    Toolbox(ToolboxTab),
     Ddl(DdlTab),
 }
 

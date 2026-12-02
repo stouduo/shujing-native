@@ -1388,6 +1388,18 @@ fn multiline_box(
     width: f32,
     rows: usize,
 ) -> egui::Response {
+    multiline_box_hinted(ui, id_salt, text, width, rows, "")
+}
+
+/// 多行输入框带占位提示(空态引导;工具页输出区用)
+pub fn multiline_box_hinted(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    text: &mut String,
+    width: f32,
+    rows: usize,
+    hint: &str,
+) -> egui::Response {
     let p = c();
     let h = (rows.max(2) as f32 * 17.0 + 12.0).min(260.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::hover());
@@ -1420,6 +1432,7 @@ fn multiline_box(
                                 .frame(false)
                                 .margin(egui::Margin::symmetric(10, 6))
                                 .font(egui::FontId::proportional(fs_px(13.0)))
+                                .hint_text(hint)
                                 .desired_width(rect.width() - 20.0)
                                 .desired_rows(rows),
                         )

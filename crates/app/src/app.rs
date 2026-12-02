@@ -549,6 +549,12 @@ pub struct ShujingApp {
     pub auto_backup_running: bool,
     pub plugin_run: Option<crate::app::PluginRunState>,
     pub query_history: Option<crate::app::HistoryState>,
+    /// 工具箱(单实例,不在标签页里;批次128 从 tablist 拆出)
+    pub toolbox: crate::app::ToolboxTab,
+    /// 工具箱视图开关:开时主区画工具箱(标签条仍画,点标签即离开)
+    pub toolbox_view: bool,
+    /// 上一帧的活动标签:变化即用户切换/新开了标签 → 自动离开工具箱视图
+    pub last_active_tab: Option<usize>,
     pub plugin_manager_open: bool,
     /// 官方插件:latest 版本(打开弹窗时后台拉一次;None=未拉,Err=网络失败)
     pub plugin_latest: Option<Result<String, String>>,
@@ -727,6 +733,9 @@ impl ShujingApp {
             auto_backup_running: false,
             plugin_run: None,
             query_history: None,
+            toolbox: Default::default(),
+            toolbox_view: false,
+            last_active_tab: None,
             plugin_manager_open: false,
             plugin_latest: None,
             plugin_latest_loading: false,
@@ -773,59 +782,35 @@ impl ShujingApp {
             // 工具箱哈希页(装机包真机自截图用)
             Ok("toolbox-hash") => {
                 app.open_toolbox();
-                let idx = app
-                    .tabs
-                    .iter()
-                    .position(|t| matches!(&t.kind, TabKind::Toolbox(_)));
-                if let Some(i) = idx {
-                    app.active_tab = i;
-                    if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
-                        tb.tool = crate::toolbox::Tool::Hash;
-                        tb.hash.input = "hello 数镜".into();
-                    }
-                }
+                app.toolbox_view = true;
+                app.toolbox.tool = crate::toolbox::Tool::Hash;
+                app.toolbox.hash.input = "hello 数镜".into();
             }
             Ok("toolbox-faker") => {
                 app.open_toolbox();
-                let idx = app
-                    .tabs
-                    .iter()
-                    .position(|t| matches!(&t.kind, TabKind::Toolbox(_)));
-                if let Some(i) = idx {
-                    app.active_tab = i;
-                    if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
-                        tb.tool = crate::toolbox::Tool::Faker;
-                        tb.faker.rows = "8".into();
-                    }
-                }
+                app.toolbox_view = true;
+                app.toolbox.tool = crate::toolbox::Tool::Faker;
+                app.toolbox.faker.rows = "8".into();
             }
             Ok("toolbox-img") => {
                 app.open_toolbox();
-                let idx = app
-                    .tabs
-                    .iter()
-                    .position(|t| matches!(&t.kind, TabKind::Toolbox(_)));
-                if let Some(i) = idx {
-                    app.active_tab = i;
-                    if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
-                        tb.tool = crate::toolbox::Tool::Img;
-                        // 装机包真机全链路:SHUJING_IMG_SRC 加载源图进页面;
-                        // SHUJING_IMG_SAVE 按页面默认参数(JPEG q85、等比宽 160)
-                        // 真转换真写文件,供与 sips/直接调用逐字节对拍
-                        if let Ok(src) = std::env::var("SHUJING_IMG_SRC") {
-                            if let Ok(bytes) = std::fs::read(&src) {
-                                tb.img.set_bytes(src.clone(), bytes);
-                                if let Ok(save) = std::env::var("SHUJING_IMG_SAVE") {
-                                    if let Ok(out) = shujing_core::img_tool::convert(
-                                        &std::fs::read(&src).unwrap_or_default(),
-                                        shujing_core::img_tool::ImgFormat::Jpeg,
-                                        85,
-                                        Some((160, 0)),
-                                    ) {
-                                        if let Err(e) = std::fs::write(&save, out.bytes) {
-                                            eprintln!("IMG_SAVE_FAIL {e}");
-                                        }
-                                    }
+                app.toolbox_view = true;
+                app.toolbox.tool = crate::toolbox::Tool::Img;
+                // 装机包真机全链路:SHUJING_IMG_SRC 加载源图进页面;
+                // SHUJING_IMG_SAVE 按页面默认参数(JPEG q85、等比宽 160)
+                // 真转换真写文件,供与 sips/直接调用逐字节对拍
+                if let Ok(src) = std::env::var("SHUJING_IMG_SRC") {
+                    if let Ok(bytes) = std::fs::read(&src) {
+                        app.toolbox.img.set_bytes(src.clone(), bytes);
+                        if let Ok(save) = std::env::var("SHUJING_IMG_SAVE") {
+                            if let Ok(out) = shujing_core::img_tool::convert(
+                                &std::fs::read(&src).unwrap_or_default(),
+                                shujing_core::img_tool::ImgFormat::Jpeg,
+                                85,
+                                Some((160, 0)),
+                            ) {
+                                if let Err(e) = std::fs::write(&save, out.bytes) {
+                                    eprintln!("IMG_SAVE_FAIL {e}");
                                 }
                             }
                         }
@@ -834,30 +819,22 @@ impl ShujingApp {
             }
             Ok("toolbox-qr") => {
                 app.open_toolbox();
-                let idx = app
-                    .tabs
-                    .iter()
-                    .position(|t| matches!(&t.kind, TabKind::Toolbox(_)));
-                if let Some(i) = idx {
-                    app.active_tab = i;
-                    if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
-                        tb.tool = crate::toolbox::Tool::Qr;
-                        tb.qr.input =
-                            "https://example.com/query?order=20261129&store=明日科技".into();
-                        // 装机包真机全链路:给了 SHUJING_QR_SAVE 就按页面默认参数
-                        // 真编码、真写 PNG(绕过对话框),供与测试产出逐字节对拍
-                        if let Ok(save) = std::env::var("SHUJING_QR_SAVE") {
-                            let ecc = shujing_core::qr_tool::ALL_ECC[tb.qr.ecc].1;
-                            if let Ok(m) =
-                                shujing_core::qr_tool::encode(tb.qr.input.trim(), ecc)
-                            {
-                                let (scale, quiet) = (tb.qr.export_scale(), tb.qr.export_quiet());
-                                if let Ok(bytes) = ShujingApp::toolbox_qr_bytes(0, &m, scale, quiet)
-                                {
-                                    if let Err(e) = std::fs::write(&save, bytes) {
-                                        eprintln!("QR_SAVE_FAIL {e}");
-                                    }
-                                }
+                app.toolbox_view = true;
+                app.toolbox.tool = crate::toolbox::Tool::Qr;
+                app.toolbox.qr.input =
+                    "https://example.com/query?order=20261129&store=明日科技".into();
+                // 装机包真机全链路:给了 SHUJING_QR_SAVE 就按页面默认参数
+                // 真编码、真写 PNG(绕过对话框),供与测试产出逐字节对拍
+                if let Ok(save) = std::env::var("SHUJING_QR_SAVE") {
+                    let ecc = shujing_core::qr_tool::ALL_ECC[app.toolbox.qr.ecc].1;
+                    if let Ok(m) =
+                        shujing_core::qr_tool::encode(app.toolbox.qr.input.trim(), ecc)
+                    {
+                        let (scale, quiet) = (app.toolbox.qr.export_scale(), app.toolbox.qr.export_quiet());
+                        if let Ok(bytes) = ShujingApp::toolbox_qr_bytes(0, &m, scale, quiet)
+                        {
+                            if let Err(e) = std::fs::write(&save, bytes) {
+                                eprintln!("QR_SAVE_FAIL {e}");
                             }
                         }
                     }
@@ -865,143 +842,78 @@ impl ShujingApp {
             }
             Ok("toolbox-ws") => {
                 app.open_toolbox();
-                let idx = app
-                    .tabs
-                    .iter()
-                    .position(|t| matches!(&t.kind, TabKind::Toolbox(_)));
-                if let Some(i) = idx {
-                    app.active_tab = i;
-                    let tab_id = app.tabs[i].id.clone();
-                    // 装机包真机自截图:给了 SHUJING_WS_URL 就真连、真发
-                    // (对手是本地起的手写 RFC 服务器),否则只展示表单
-                    let url = std::env::var("SHUJING_WS_URL")
-                        .unwrap_or_else(|_| "wss://echo.example.com/ws".to_string());
-                    if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
-                        tb.tool = crate::toolbox::Tool::Ws;
-                        tb.ws.address = url;
-                        tb.ws.input = "Hello from 数镜".into();
-                    }
-                    if std::env::var("SHUJING_WS_URL").is_ok() {
-                        app.toolbox_ws_connect(&tab_id);
-                        app.toolbox_ws_send(&tab_id);
-                    }
+                app.toolbox_view = true;
+                // 装机包真机自截图:给了 SHUJING_WS_URL 就真连、真发
+                // (对手是本地起的手写 RFC 服务器),否则只展示表单
+                let url = std::env::var("SHUJING_WS_URL")
+                    .unwrap_or_else(|_| "wss://echo.example.com/ws".to_string());
+                app.toolbox.tool = crate::toolbox::Tool::Ws;
+                app.toolbox.ws.address = url;
+                app.toolbox.ws.input = "Hello from 数镜".into();
+                if std::env::var("SHUJING_WS_URL").is_ok() {
+                    app.toolbox_ws_connect("toolbox");
+                    app.toolbox_ws_send("toolbox");
                 }
             }
             Ok("toolbox-rsa") => {
                 app.open_toolbox();
-                let idx = app
-                    .tabs
-                    .iter()
-                    .position(|t| matches!(&t.kind, TabKind::Toolbox(_)));
-                if let Some(i) = idx {
-                    app.active_tab = i;
-                    if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
-                        tb.tool = crate::toolbox::Tool::Rsa;
-                        // 装机包自截图:现生成一对 2048 位密钥(发布版约百毫秒)
-                        if let Ok(g) = shujing_core::rsa_tool::generate(2048) {
-                            tb.rsa.private_key = g.private_pem;
-                            tb.rsa.public_key = g.public_pem;
-                        }
-                        tb.rsa.input = "数镜 RSA 加解密测试".into();
-                    }
+                app.toolbox_view = true;
+                app.toolbox.tool = crate::toolbox::Tool::Rsa;
+                // 装机包自截图:现生成一对 2048 位密钥(发布版约百毫秒)
+                if let Ok(g) = shujing_core::rsa_tool::generate(2048) {
+                    app.toolbox.rsa.private_key = g.private_pem;
+                    app.toolbox.rsa.public_key = g.public_pem;
                 }
+                app.toolbox.rsa.input = "数镜 RSA 加解密测试".into();
             }
             Ok("toolbox-http") => {
                 app.open_toolbox();
-                let idx = app
-                    .tabs
-                    .iter()
-                    .position(|t| matches!(&t.kind, TabKind::Toolbox(_)));
-                if let Some(i) = idx {
-                    app.active_tab = i;
-                    if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
-                        tb.tool = crate::toolbox::Tool::Http;
-                        tb.http.method = 1; // POST
-                        tb.http.url = "https://api.example.com/v1/users".into();
-                        tb.http.headers = vec![
-                            ("Authorization".into(), "Bearer demo-token".into()),
-                            ("X-Trace-Id".into(), "shot-001".into()),
-                        ];
-                        tb.http.body_mode = 1;
-                        tb.http.body = r#"{"name":"张三","role":"admin"}"#.into();
-                    }
-                }
+                app.toolbox_view = true;
+                app.toolbox.tool = crate::toolbox::Tool::Http;
+                app.toolbox.http.method = 1; // POST
+                app.toolbox.http.url = "https://api.example.com/v1/users".into();
+                app.toolbox.http.headers = vec![
+                    ("Authorization".into(), "Bearer demo-token".into()),
+                    ("X-Trace-Id".into(), "shot-001".into()),
+                ];
+                app.toolbox.http.body_mode = 1;
+                app.toolbox.http.body = r#"{"name":"张三","role":"admin"}"#.into();
             }
             Ok("toolbox-sm4") => {
                 app.open_toolbox();
-                let idx = app
-                    .tabs
-                    .iter()
-                    .position(|t| matches!(&t.kind, TabKind::Toolbox(_)));
-                if let Some(i) = idx {
-                    app.active_tab = i;
-                    if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
-                        tb.tool = crate::toolbox::Tool::Sm4;
-                        tb.sm4.key = "0123456789abcdeffedcba9876543210".into();
-                        tb.sm4.iv = "000102030405060708090a0b0c0d0e0f".into();
-                        tb.sm4.input = "数镜 SM4 加解密测试".into();
-                    }
-                }
+                app.toolbox_view = true;
+                app.toolbox.tool = crate::toolbox::Tool::Sm4;
+                app.toolbox.sm4.key = "0123456789abcdeffedcba9876543210".into();
+                app.toolbox.sm4.iv = "000102030405060708090a0b0c0d0e0f".into();
+                app.toolbox.sm4.input = "数镜 SM4 加解密测试".into();
             }
             Ok("toolbox-regex") => {
                 app.open_toolbox();
-                let idx = app
-                    .tabs
-                    .iter()
-                    .position(|t| matches!(&t.kind, TabKind::Toolbox(_)));
-                if let Some(i) = idx {
-                    app.active_tab = i;
-                    if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
-                        tb.tool = crate::toolbox::Tool::Regex;
-                        tb.regex.pattern = r"\b1[3-9]\d{9}\b".into();
-                        tb.regex.text = "联系 13800138000 或 19912345678".into();
-                        tb.regex.replacement = "[手机]".into();
-                    }
-                }
+                app.toolbox_view = true;
+                app.toolbox.tool = crate::toolbox::Tool::Regex;
+                app.toolbox.regex.pattern = r"\b1[3-9]\d{9}\b".into();
+                app.toolbox.regex.text = "联系 13800138000 或 19912345678".into();
+                app.toolbox.regex.replacement = "[手机]".into();
             }
             Ok("toolbox-cron") => {
                 app.open_toolbox();
-                let idx = app
-                    .tabs
-                    .iter()
-                    .position(|t| matches!(&t.kind, TabKind::Toolbox(_)));
-                if let Some(i) = idx {
-                    app.active_tab = i;
-                    if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
-                        tb.tool = crate::toolbox::Tool::Cron;
-                        tb.cron.expr = "0 9 * * 1-5".into();
-                    }
-                }
+                app.toolbox_view = true;
+                app.toolbox.tool = crate::toolbox::Tool::Cron;
+                app.toolbox.cron.expr = "0 9 * * 1-5".into();
             }
             // Quartz 6 段真机自截图:秒级 + 末个工作日 + 周名/#
             Ok("toolbox-cron-quartz") => {
                 app.open_toolbox();
-                let idx = app
-                    .tabs
-                    .iter()
-                    .position(|t| matches!(&t.kind, TabKind::Toolbox(_)));
-                if let Some(i) = idx {
-                    app.active_tab = i;
-                    if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
-                        tb.tool = crate::toolbox::Tool::Cron;
-                        tb.cron.expr = "0 0 12 15W * ?".into();
-                    }
-                }
+                app.toolbox_view = true;
+                app.toolbox.tool = crate::toolbox::Tool::Cron;
+                app.toolbox.cron.expr = "0 0 12 15W * ?".into();
             }
             Ok("toolbox-jwt") => {
                 app.open_toolbox();
-                let idx = app
-                    .tabs
-                    .iter()
-                    .position(|t| matches!(&t.kind, TabKind::Toolbox(_)));
-                if let Some(i) = idx {
-                    app.active_tab = i;
-                    if let TabKind::Toolbox(tb) = &mut app.tabs[i].kind {
-                        tb.tool = crate::toolbox::Tool::Jwt;
-                        tb.jwt.token = crate::toolbox::toolbox_jwt_sample_for_shot();
-                        tb.jwt.key = "k".into();
-                    }
-                }
+                app.toolbox_view = true;
+                app.toolbox.tool = crate::toolbox::Tool::Jwt;
+                app.toolbox.jwt.token = crate::toolbox::toolbox_jwt_sample_for_shot();
+                app.toolbox.jwt.key = "k".into();
             }
             _ => {}
         }
@@ -1624,36 +1536,14 @@ impl ShujingApp {
         });
     }
 
-    /// 打开开发工具箱(单实例:已开则聚焦)
+    /// 打开开发工具箱(批次128:不再占用标签页,主区切到工具箱视图;
+    /// 点任意标签即离开)。单实例天然成立:状态就一份
     pub fn open_toolbox(&mut self) {
-        if let Some(i) = self
-            .tabs
-            .iter()
-            .position(|t| matches!(&t.kind, TabKind::Toolbox(_)))
-        {
-            self.active_tab = i;
-            return;
-        }
-        let id = format!("tb{}", rand_suffix());
-        self.tabs.push(Tab {
-            id: id.clone(),
-            title: ui_kit::t!("Toolbox", "工具箱").to_string(),
-            kind: TabKind::Toolbox(Default::default()),
-        });
-        self.active_tab = self.tabs.len() - 1;
+        self.toolbox_view = true;
     }
 
     /// 工具箱·文件摘要:进度每这么多字节报一次(大文件不至于每块一个事件)
     const HASH_PROGRESS_STEP: u64 = 64 * 1024 * 1024;
-
-    /// 工具箱标签(按 tab_id);已关闭或不是工具箱返回 None
-    fn toolbox_tab_mut(&mut self, tab_id: &str) -> Option<&mut crate::app::ToolboxTab> {
-        let tab = self.tabs.iter_mut().find(|t| t.id == tab_id)?;
-        match &mut tab.kind {
-            TabKind::Toolbox(tb) => Some(tb),
-            _ => None,
-        }
-    }
 
     /// 工具箱·文件摘要:选文件后开始计算
     pub fn toolbox_hash_pick(&mut self, tab_id: &str) {
@@ -1666,7 +1556,7 @@ impl ShujingApp {
     /// 工具箱·文件摘要:后台流式计算。进度/结果都带任务代次——
     /// 重选文件、取消或关标签之后迟到的消息按代次丢弃
     pub fn toolbox_hash_start(&mut self, tab_id: &str, path: std::path::PathBuf) {
-        let Some(tb) = self.toolbox_tab_mut(tab_id) else {
+        let tb = &mut self.toolbox; if false {
             return;
         };
         let (gen, cancel) = tb.hash.start_file(&path);
@@ -1699,9 +1589,7 @@ impl ShujingApp {
 
     /// 工具箱·HTTP 客户端:后台异步发送当前请求,结果按代次回填
     pub fn toolbox_http_send(&mut self, tab_id: &str) {
-        let Some(tb) = self.toolbox_tab_mut(tab_id) else {
-            return;
-        };
+        let tb = &mut self.toolbox;
         let timeout = match tb.http.timeout_s.trim().parse::<u64>() {
             Ok(n) if (1..=300).contains(&n) => std::time::Duration::from_secs(n),
             _ => {
@@ -1729,9 +1617,7 @@ impl ShujingApp {
 
     /// 工具箱·RSA:后台生成密钥对,结果按代次回填(4096 位要几秒,不能卡界面)
     pub fn toolbox_rsa_generate(&mut self, tab_id: &str, bits: usize) {
-        let Some(tb) = self.toolbox_tab_mut(tab_id) else {
-            return;
-        };
+        let tb = &mut self.toolbox;
         let Some(gen) = tb.rsa.start_generate(bits) else {
             return;
         };
@@ -1752,9 +1638,7 @@ impl ShujingApp {
     /// 工具箱·WebSocket/TCP:解析地址、建指令通道、后台起会话。
     /// 地址不合法时不发起,直接进时间线
     pub fn toolbox_ws_connect(&mut self, tab_id: &str) {
-        let Some(tb) = self.toolbox_tab_mut(tab_id) else {
-            return;
-        };
+        let tb = &mut self.toolbox;
         let ep = match shujing_core::ws_tool::parse_endpoint(&tb.ws.address) {
             Ok(ep) => ep,
             Err(e) => {
@@ -1787,9 +1671,7 @@ impl ShujingApp {
 
     /// 工具箱·WebSocket/TCP:发送输入框内容
     pub fn toolbox_ws_send(&mut self, tab_id: &str) {
-        let Some(tb) = self.toolbox_tab_mut(tab_id) else {
-            return;
-        };
+        let tb = &mut self.toolbox;
         if tb.ws.input.trim().is_empty() {
             return;
         }
@@ -1798,7 +1680,7 @@ impl ShujingApp {
 
     /// 工具箱·WebSocket:发一个 Ping
     pub fn toolbox_ws_ping(&mut self, tab_id: &str) {
-        if let Some(tb) = self.toolbox_tab_mut(tab_id) {
+        { let tb = &mut self.toolbox;
             tb.ws
                 .command(shujing_core::ws_tool::Command::Ping(b"ping".to_vec()));
         }
@@ -1806,7 +1688,7 @@ impl ShujingApp {
 
     /// 工具箱·WebSocket/TCP:本地发起关闭
     pub fn toolbox_ws_disconnect(&mut self, tab_id: &str) {
-        if let Some(tb) = self.toolbox_tab_mut(tab_id) {
+        { let tb = &mut self.toolbox;
             tb.ws.close();
         }
     }
@@ -1832,7 +1714,7 @@ impl ShujingApp {
     /// 图片工具加载字节(选文件与测试共用;对话框在 pick_file,这里只做后台解码)
     pub fn toolbox_img_load_bytes(&mut self, tab_id: &str, path: String, bytes: Vec<u8>) {
         let gen = {
-            let Some(tb) = self.toolbox_tab_mut(tab_id) else { return };
+            let tb = &mut self.toolbox;
             tb.img.set_bytes(path, bytes.clone());
             tb.img.bump_gen()
         };
@@ -1850,7 +1732,7 @@ impl ShujingApp {
 
     /// 工具箱·图片:后台转换(解码+缩放+编码都在 blocking 池)
     pub fn toolbox_img_convert(&mut self, tab_id: &str) {
-        let Some(tb) = self.toolbox_tab_mut(tab_id) else { return };
+        let tb = &mut self.toolbox;
         let Some(bytes) = tb.img.bytes.clone() else { return };
         let (fmt, quality, resize) = match tb.img.parse_params() {
             Ok(p) => p,
@@ -1879,14 +1761,14 @@ impl ShujingApp {
     /// 工具箱·图片:保存转换结果(对话框默认名带格式与尺寸)
     pub fn toolbox_img_save(&mut self, tab_id: &str) {
         let (bytes, fmt) = {
-            let Some(tb) = self.toolbox_tab_mut(tab_id) else { return };
+            let tb = &mut self.toolbox;
             match &tb.img.result {
                 Some(out) => (out.bytes.clone(), out.format),
                 None => return,
             }
         };
         let (w, h) = {
-            let Some(tb) = self.toolbox_tab_mut(tab_id) else { return };
+            let tb = &mut self.toolbox;
             let out = tb.img.result.as_ref().unwrap();
             (out.width, out.height)
         };
@@ -1927,14 +1809,11 @@ impl ShujingApp {
 
     /// 工具箱·二维码:保存 PNG(位图)或 SVG(矢量),文件名带版本号
     pub fn toolbox_qr_save(&mut self, tab_id: &str, fmt: usize) {
-        let Some(m) = self
-            .toolbox_tab_mut(tab_id)
-            .and_then(|tb| tb.qr.matrix.clone())
-        else {
+        let Some(m) = self.toolbox.qr.matrix.clone() else {
             return;
         };
         let (scale, quiet) = {
-            let Some(tb) = self.toolbox_tab_mut(tab_id) else { return };
+            let tb = &mut self.toolbox;
             (tb.qr.export_scale(), tb.qr.export_quiet())
         };
         let ext = if fmt == 0 { "png" } else { "svg" };
@@ -2646,7 +2525,6 @@ impl ShujingApp {
             TabKind::Kv(k) => (k.conn_id.as_str(), "", None),
             TabKind::Rabbit(r) => (r.conn_id.as_str(), "", None),
             TabKind::Kafka(k) => (k.conn_id.as_str(), "", None),
-            TabKind::Toolbox(_) => return None,
             TabKind::Table(x) => (x.conn_id.as_str(), x.table.as_str(), x.database.as_deref()),
             TabKind::Structure(x) => (x.conn_id.as_str(), x.table.as_str(), x.database.as_deref()),
             TabKind::Query(_)
@@ -3184,7 +3062,6 @@ impl ShujingApp {
                     TabKind::Mqtt(m) => m.conn_id.clone(),
                     TabKind::Kv(k) => k.conn_id.clone(),
                     TabKind::Session(s) => s.conn_id.clone(),
-                    TabKind::Toolbox(_) => String::new(),
                 })
             })
             .filter(|cid| self.conn_can_query(cid));
@@ -3201,7 +3078,6 @@ impl ShujingApp {
             TabKind::Rabbit(_) => None,
             TabKind::Mqtt(_) => None,
             TabKind::Kv(_) => None,
-            TabKind::Toolbox(_) => None,
         });
         // 指定了连接(侧栏右键"新建查询")时,取侧栏展开的库;
         // 仅限无默认库的 MySQL 连接——有默认库的连接保持 None 走默认,
@@ -3314,7 +3190,6 @@ impl ShujingApp {
                 TabKind::Mqtt(m) => m.conn_id == conn_id,
                 TabKind::Kv(k) => k.conn_id == conn_id,
                 TabKind::Session(s) => s.conn_id == conn_id,
-                TabKind::Toolbox(_) => false,
             };
             if belongs {
                 if i < self.active_tab {
@@ -5139,7 +5014,6 @@ impl ShujingApp {
                 TabKind::Mqtt(_) => {}
                 TabKind::Kv(_) => {}
                 TabKind::Session(_) => {}
-                TabKind::Toolbox(_) => {}
                 TabKind::Ddl(d) => tabs.push(SessionTab::Ddl {
                     conn: d.conn_id.clone(),
                     database: d.database.clone(),
@@ -7028,18 +6902,16 @@ impl ShujingApp {
                 }
                 BgEvent::ToolboxHashProgress { tab_id, gen, done } => {
                     if let Some(f) = self
-                        .toolbox_tab_mut(&tab_id)
-                        .and_then(|tb| tb.hash.running_mut(gen))
+                        .toolbox
+                        .hash
+                        .running_mut(gen)
                     {
                         f.done = done;
                     }
                 }
                 BgEvent::ToolboxHashDone { tab_id, gen, result } => {
-                    // 代次不匹配(已重选/取消/关标签)=迟到消息,丢弃
-                    let Some(f) = self
-                        .toolbox_tab_mut(&tab_id)
-                        .and_then(|tb| tb.hash.running_mut(gen))
-                    else {
+                    // 代次不匹配(已重选/取消)=迟到消息,丢弃
+                    let Some(f) = self.toolbox.hash.running_mut(gen) else {
                         continue;
                     };
                     f.running = None;
@@ -7054,26 +6926,26 @@ impl ShujingApp {
                     }
                 }
                 BgEvent::ToolboxHttpDone { tab_id, gen, result } => {
-                    if let Some(tb) = self.toolbox_tab_mut(&tab_id) {
+                    if let Some(tb) = Some(&mut self.toolbox) {
                         tb.http.finish(gen, result);
                         dirty = true;
                     }
                 }
                 BgEvent::ToolboxImgLoaded { tab_id, gen, result } => {
-                    if let Some(tb) = self.toolbox_tab_mut(&tab_id) {
+                    if let Some(tb) = Some(&mut self.toolbox) {
                         tb.img.load_done(ctx, gen, result);
                         dirty = true;
                     }
                 }
                 BgEvent::ToolboxImgConverted { tab_id, gen, result } => {
-                    if let Some(tb) = self.toolbox_tab_mut(&tab_id) {
+                    if let Some(tb) = Some(&mut self.toolbox) {
                         tb.img.convert_done(gen, result);
                         dirty = true;
                     }
                 }
                 BgEvent::ToolboxRsaGenDone { tab_id, gen, result } => {
                     // 代次不匹配(关标签后重开/重复点击)=迟到消息,丢弃
-                    if let Some(tb) = self.toolbox_tab_mut(&tab_id) {
+                    if let Some(tb) = Some(&mut self.toolbox) {
                         if tb.rsa.finish_generate(gen, result) {
                             dirty = true;
                         }
@@ -7081,7 +6953,7 @@ impl ShujingApp {
                 }
                 BgEvent::ToolboxWsEvent { tab_id, gen, event } => {
                     // 代次不对(上一场会话的迟到消息)由 on_event 自己丢弃
-                    if let Some(tb) = self.toolbox_tab_mut(&tab_id) {
+                    if let Some(tb) = Some(&mut self.toolbox) {
                         tb.ws.on_event(gen, event);
                         dirty = true;
                     }
