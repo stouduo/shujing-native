@@ -630,16 +630,26 @@ pub fn draw_toolbox_view(ctx: &egui::Context, tab_id: &str, tb: &mut ToolboxTab)
         // console_body_panel 只是 CentralPanel,本身不滚
         ui.add_space(6.0);
         let wide = (ui.available_width() - 16.0).clamp(420.0, 760.0);
-        let page = egui::ScrollArea::vertical()
+        egui::ScrollArea::vertical()
             .id_salt(format!("toolbox-page-scroll-{tab_id}"))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                draw_tool_page(ui, tab_id, tb, wide, &mut actions);
+                // 页面内容整体限宽 wide:块/卡片/复合行与字段共用一个右缘。
+                // 此前只有字段受限,全宽元素跟着窗口走——真机 1360 宽的窗口里
+                // 同一页"明文"框 670、输出块 870,右缘对不齐(测试窗口 1280 下看不出来)
+                // 只限宽不限高:高度沿用滚动区内容区的有限高度(视口高)。给无穷的话,
+                // 页面里按"可用高度"分配的元素会分到无穷高,cursor 加上无穷后一路 NaN
+                let page = ui.allocate_new_ui(
+                    egui::UiBuilder::new()
+                        .max_rect(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(wide, ui.available_height())))
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                    |ui| draw_tool_page(ui, tab_id, tb, wide, &mut actions),
+                );
+                // 横向溢出哨兵:页面里任何一行比 wide 宽,滚动区的内容就跟着变宽,下一帧起
+                // 整页撑到窗口边(全宽元素全变宽)。像素上才看得出来,节点位置测不出——
+                // 记下来给测试断言(批次129:WS 地址行按估算宽度算,溢出 10pt)
+                note_overflow(tb.tool, page.response.rect.width() - wide);
             });
-        // 横向溢出哨兵:页面里任何一行比页面宽,滚动区的内容就跟着变宽,下一帧起
-        // 整页撑到窗口边(全宽元素全变宽)。像素上才看得出来,节点位置测不出——
-        // 记下来给测试断言(批次129:WS 地址行按估算宽度算,溢出 10pt)
-        note_overflow(tb.tool, page.content_size.x - page.inner_rect.width());
     });
     actions
 }

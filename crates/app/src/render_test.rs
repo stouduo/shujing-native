@@ -10510,18 +10510,20 @@ fn toolbox_ws_timeline_hugs_content() {
     let img = h.render().expect("render 失败");
     let border = crate::theme::c().border;
     // 量法:深色主题下 input_bg 与页面背景同色,底色量不出框;页面内容又紧贴导航分隔线,
-    // 框的左边框与分隔线重合。所以量框的右边框那条竖线——x = 2374px(框右缘内描边),
-    // 这一列上最长的一段描边色就是时间线框(下面的内容代码框只有 110px 左右)
-    let x: u32 = 2374;
-    let is_border = |y: u32| {
+    // 框的左边框与分隔线重合。所以只量右半边的列,取"最长的一段描边色"——那就是
+    // 时间线框的右边框(下面的内容代码框只有 110px 左右)。
+    // 不写死列号:页面内容限宽 wide 之后框的右缘随窗口宽度变,写死列号量的是别的东西
+    let is_border = |x: u32, y: u32| {
         let [r, g, b, _] = img.get_pixel(x, y).0;
         [r, g, b] == [border.r(), border.g(), border.b()]
     };
     let mut longest = 0u32;
-    let mut cur = 0u32;
-    for y in 0..img.height() {
-        cur = if is_border(y) { cur + 1 } else { 0 };
-        longest = longest.max(cur);
+    for x in 1500..img.width() {
+        let mut cur = 0u32;
+        for y in 0..img.height() {
+            cur = if is_border(x, y) { cur + 1 } else { 0 };
+            longest = longest.max(cur);
+        }
     }
     // 5 行内容约 152pt:右边框去掉上下圆角 ≈ 288px;
     // 若错用收缩前的可用矩形,框高 280pt,右边框 ≈ 544px
@@ -12737,11 +12739,27 @@ fn toolbox_pages_never_overflow_horizontally() {
 /// 诊断辅助(不进常规断言):把 15 个工具的默认态各渲染一张 PNG 到
 /// /tmp/shujing_toolbox/,UI 打磨批次用肉眼过一遍。#[ignore] 手动跑:
 /// cargo test -p shujing-app -- --ignored --nocapture toolbox_dump_pngs
+///
+/// 环境变量可改拍法(前后对比时用真实窗口尺寸):
+/// SHOT_W/SHOT_H 窗口逻辑尺寸(默认 1280×800)、SHOT_PPP 像素比(默认 2)、
+/// SHOT_DIR 输出目录、SHOT_THEME=light 拍浅色、SHOT_ONLY=rsa,http 只拍这几个
+fn shot_env_f32(name: &str, default: f32) -> f32 {
+    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+}
+fn shot_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
 #[test]
 #[ignore]
 fn toolbox_dump_pngs() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = std::fs::create_dir_all("/tmp/shujing_toolbox");
+    let out_dir = shot_env("SHOT_DIR").unwrap_or_else(|| "/tmp/shujing_toolbox".to_owned());
+    let _ = std::fs::create_dir_all(&out_dir);
+    let size = egui::vec2(shot_env_f32("SHOT_W", 1280.0), shot_env_f32("SHOT_H", 800.0));
+    let ppp = shot_env_f32("SHOT_PPP", 2.0);
+    let dark = shot_env("SHOT_THEME").as_deref() != Some("light");
+    let only: Option<Vec<String>> =
+        shot_env("SHOT_ONLY").map(|v| v.split(',').map(|s| s.trim().to_owned()).collect());
     let tools: [(crate::toolbox::Tool, &'static str); 15] = [
         (crate::toolbox::Tool::Codec, "codec"),
         (crate::toolbox::Tool::Timestamp, "timestamp"),
@@ -12760,6 +12778,11 @@ fn toolbox_dump_pngs() {
         (crate::toolbox::Tool::Img, "img"),
     ];
     for (tool, name) in tools {
+        if let Some(only) = &only {
+            if !only.iter().any(|n| n == name) {
+                continue;
+            }
+        }
         let mut app = full_app("role");
         app.open_toolbox();
         app.toolbox.tool = tool;
@@ -12767,14 +12790,14 @@ fn toolbox_dump_pngs() {
         let cell = std::cell::RefCell::new(app);
         let setup_done = std::cell::Cell::new(false);
         let mut h = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(1280.0, 800.0))
-            .with_pixels_per_point(2.0)
+            .with_size(size)
+            .with_pixels_per_point(ppp)
             .build_state(
-                |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
                     if !setup_done.get() {
                         setup_done.set(true);
                         ShujingApp::apply_fonts(ctx);
-                        crate::theme::set_dark(true);
+                        crate::theme::set_dark(dark);
                         crate::theme::apply(ctx);
                         return;
                     }
@@ -12785,8 +12808,8 @@ fn toolbox_dump_pngs() {
             );
         h.run_steps(8);
         let img = h.render().expect("render");
-        img.save(format!("/tmp/shujing_toolbox/{name}.png")).expect("save");
+        img.save(format!("{out_dir}/{name}.png")).expect("save");
     }
-    println!("15 张诊断图已写入 /tmp/shujing_toolbox/");
+    println!("诊断图已写入 {out_dir}({size:?} @ {ppp}x)");
 }
 
