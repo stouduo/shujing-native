@@ -42,6 +42,8 @@ wasmi = "0.40"
 calamine = "0.28"
 # bundled=静态编入 C++ 引擎(批次126 从 core 分离到 plugin-duckdb;装机包不依赖系统 libduckdb)
 duckdb = { version = "1.20001.0", features = ["bundled"] }
+# 官方插件资产 gzip 解压(批次127;纯 rust 后端)
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [profile.release]
 strip = true

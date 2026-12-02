@@ -43,6 +43,7 @@ futures-util = { workspace = true }
 rdkafka = { workspace = true, optional = true }
 rumqttc = { workspace = true, optional = true }
 reqwest = { workspace = true }
+flate2 = { workspace = true }
 parquet = { workspace = true }
 redis = { workspace = true }
 rust_xlsxwriter = { workspace = true }

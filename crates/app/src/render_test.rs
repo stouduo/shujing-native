@@ -1,7 +1,7 @@
 //! 无头渲染自检:离屏渲染各视图存 PNG 到 /tmp/shujing_ui/,用于像素级自验收。
 //! 运行:cargo test -p shujing-app --渲染即生成,不比对快照(纯生成供人工/代理查看)。
 
-use crate::app::{ConnTree, QueryTab, ShujingApp, StructureTab, Tab, TabKind, TableTab};
+use crate::app::{BgEvent, ConnTree, QueryTab, ShujingApp, StructureTab, Tab, TabKind, TableTab};
 use crate::query;
 use crate::structure;
 use crate::table_view;
@@ -195,6 +195,10 @@ fn test_app(tabs: Vec<Tab>, active_tab: usize) -> ShujingApp {
         auto_backup_queue: Vec::new(),
         auto_backup_running: false,
         plugin_manager_open: false,
+        plugin_latest: None,
+        plugin_latest_loading: false,
+        plugin_install_busy: false,
+        plugin_install_msg: None,
         plugins: std::sync::Arc::new(shujing_core::plugins::PluginManager::load_all(std::path::Path::new("/tmp/definitely-missing-plugins-dir"))),
         data_diff: None,
         conn_crypto: None,
@@ -12565,4 +12569,76 @@ fn kafka_of<'a>(app: &'a ShujingApp, tab_id: &str) -> &'a crate::app::KafkaTab {
         TabKind::Kafka(k) => k,
         _ => unreachable!(),
     }
+}
+
+/// 插件管理·官方插件区(批次127):未安装态显示「安装」、已装旧版且 latest 更新
+/// 时显示「更新到 vX」;点击后置忙,注入 DriverInstalled(Ok) 后忙态解除、
+/// 行内结果与「已装版本」收敛到 latest。latest 预置,测试不打网络
+#[test]
+fn plugin_manager_official_driver_states_and_install_flow() {
+    use egui_kittest::kittest::Queryable as _;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = full_app("role");
+    // 预置 latest(跳过网络拉取)+ 已装旧版假驱动(v0.1.0)
+    app.plugin_manager_open = true;
+    app.plugin_latest = Some(Ok("0.15.0".into()));
+    let plugins_dir = app.config_dir.join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    shujing_core::plugins::install_driver(
+        &plugins_dir,
+        &shujing_core::plugins::OFFICIAL_DRIVERS[0],
+        b"fake-agent",
+        "0.1.0",
+    )
+    .unwrap();
+
+    let cell = std::cell::RefCell::new(app);
+    let setup_done = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(900.0, 700.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup_done.get() {
+                    setup_done.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                let mut b = app.borrow_mut();
+                b.drain_events(ctx);
+                crate::modals::draw_plugin_manager_modal(&mut b, ctx);
+            },
+            cell,
+        );
+    h.run_steps(6);
+
+    // 已装旧版 + latest 更新 → 「更新到 v0.15.0」主按钮;不放「安装」
+    assert!(h.query_by_label("更新到 v0.15.0").is_some(), "应显示可更新按钮");
+    assert!(h.query_by_label("未安装").is_none(), "已装时不应显示未安装态");
+
+    // 点击更新 → 置忙(下载通道真实发起,断言只看状态位)
+    h.get_by_label("更新到 v0.15.0").click();
+    h.run_steps(3);
+    assert!(h.state().borrow().plugin_install_busy, "点击更新应置忙");
+
+    // 注入安装完成事件 → 忙态解除、行内结果、已装版本收敛到 latest
+    h.state()
+        .borrow()
+        .event_tx
+        .send(BgEvent::DriverInstalled(Ok("0.15.0".into())))
+        .unwrap();
+    h.run_steps(6);
+    let st = h.state().borrow();
+    assert!(!st.plugin_install_busy, "收到完成事件应解除忙态");
+    assert!(
+        matches!(&st.plugin_install_msg, Some(Ok(v)) if v == "0.15.0"),
+        "行内结果应记成功: {:?}",
+        st.plugin_install_msg
+    );
+    assert!(
+        matches!(&st.plugin_latest, Some(Ok(v)) if v == "0.15.0"),
+        "已装版本应收敛到 latest"
+    );
 }

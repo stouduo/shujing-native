@@ -2720,6 +2720,9 @@ pub fn draw_plugin_manager_modal(app: &mut ShujingApp, ctx: &egui::Context) {
     let p = theme::c();
     let mut close = false;
     let mut rescan = false;
+    let mut install: Option<&'static shujing_core::plugins::OfficialDriver> = None;
+    // latest 版本懒拉:打开弹窗期间拉一次(失败也落 Some(Err),不无限重试)
+    let fetch_latest = app.plugin_latest.is_none() && !app.plugin_latest_loading;
     let drivers = shujing_core::plugins::scan_drivers(&app.config_dir.join("plugins"));
     let modal = egui::Modal::new(egui::Id::new("plugin-manager-modal"))
         .frame(theme::modal_frame())
@@ -2818,6 +2821,65 @@ pub fn draw_plugin_manager_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                 resp.on_hover_text(format!("{}\n{}", d.description, d.dir.display()));
             }
 
+            ui.add_space(10.0);
+            ui.label(theme::strong(ui_kit::t!("Official Plugins", "官方插件"), 12.5).color(p.text2));
+            ui.add_space(2.0);
+            for od in shujing_core::plugins::OFFICIAL_DRIVERS {
+                let installed = drivers
+                    .iter()
+                    .find(|d| d.db_types.iter().any(|t| t == od.key));
+                let latest = app.plugin_latest.as_ref();
+                let upgradable = match (installed, latest) {
+                    (Some(d), Some(Ok(latest))) => {
+                        shujing_core::updater::version_gt(latest, &d.version)
+                    }
+                    _ => false,
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(RichText::new(od.title).size(theme::fs_px(11.5)).color(p.text));
+                    ui.label(
+                        RichText::new(od.description)
+                            .size(theme::fs_px(10.5))
+                            .color(p.muted),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let status = match (installed, latest) {
+                            (Some(d), Some(Ok(l))) if upgradable => {
+                                (ui_kit::tf!("v{} → {} available", "v{} → 可更新到 {}", d.version, l), p.orange)
+                            }
+                            (Some(d), _) => (format!("v{}", d.version), p.green),
+                            (None, _) => (ui_kit::t!("not installed", "未安装").to_string(), p.muted),
+                        };
+                        ui.label(RichText::new(status.0).size(theme::fs_px(10.5)).color(status.1));
+                        let (label, kind) = if app.plugin_install_busy {
+                            (ui_kit::t!("Downloading…", "下载中…").to_string(), theme::BtnKind::Secondary)
+                        } else if installed.is_none() {
+                            let v = latest.and_then(|r| r.as_ref().ok()).map(|v| ui_kit::tf!(" v{}", " v{}", v)).unwrap_or_default();
+                            (format!("{}{v}", ui_kit::t!("Install", "安装")), theme::BtnKind::Primary)
+                        } else if upgradable {
+                            let l = latest.and_then(|r| r.as_ref().ok()).cloned().unwrap_or_default();
+                            (ui_kit::tf!("Update to v{}", "更新到 v{}", l), theme::BtnKind::Primary)
+                        } else {
+                            (ui_kit::t!("Reinstall", "重装").to_string(), theme::BtnKind::Secondary)
+                        };
+                        if theme::button(ui, &label, kind).clicked() {
+                            install = Some(od);
+                        }
+                    });
+                });
+                if let Some(r) = &app.plugin_install_msg {
+                    let line = match r {
+                        Ok(v) => (
+                            ui_kit::tf!("Installed v{}", "已安装 v{}", v),
+                            p.green,
+                        ),
+                        Err(e) => (format!("{}", icons::clip(e, 60)), p.red),
+                    };
+                    ui.label(RichText::new(line.0).size(theme::fs_px(10.5)).color(line.1));
+                }
+            }
+
             ui.add_space(6.0);
             theme::modal_footer(ui, |ui| {
                 if theme::button(ui, ui_kit::t!("Rescan", "重新扫描"), theme::BtnKind::Primary).clicked() {
@@ -2836,6 +2898,30 @@ pub fn draw_plugin_manager_modal(app: &mut ShujingApp, ctx: &egui::Context) {
         });
     if rescan {
         app.reload_plugins();
+    }
+    if fetch_latest {
+        app.plugin_latest_loading = true;
+        let tx = app.event_tx.clone();
+        crate::net::spawn(async move {
+            let r = shujing_core::updater::latest_tag().await;
+            let _ = tx.send(BgEvent::DriverLatest(r));
+        });
+    }
+    if let Some(od) = install {
+        if !app.plugin_install_busy {
+            app.plugin_install_busy = true;
+            app.plugin_install_msg = None;
+            let tx = app.event_tx.clone();
+            let dir = app.config_dir.join("plugins");
+            crate::net::spawn(async move {
+                let r = match shujing_core::updater::download_driver(od.asset_prefix).await {
+                    Ok(d) => shujing_core::plugins::install_driver(&dir, od, &d.bytes, &d.version)
+                        .map(|_| d.version),
+                    Err(e) => Err(e),
+                };
+                let _ = tx.send(BgEvent::DriverInstalled(r));
+            });
+        }
     }
     if close {
         app.plugin_manager_open = false;

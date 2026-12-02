@@ -77,6 +77,10 @@ enum SessionTab {
 }
 
 pub enum BgEvent {
+    /// 官方插件 latest 版本查询完成(批次127)
+    DriverLatest(Result<String, String>),
+    /// 官方插件下载+安装完成(Ok=安装到的版本)
+    DriverInstalled(Result<String, String>),
     UpdateAvailable { tag: String, url: String },
     RedisBatchDone {
         is_delete: bool,
@@ -546,6 +550,13 @@ pub struct ShujingApp {
     pub plugin_run: Option<crate::app::PluginRunState>,
     pub query_history: Option<crate::app::HistoryState>,
     pub plugin_manager_open: bool,
+    /// 官方插件:latest 版本(打开弹窗时后台拉一次;None=未拉,Err=网络失败)
+    pub plugin_latest: Option<Result<String, String>>,
+    pub plugin_latest_loading: bool,
+    /// 官方插件安装进行中(下载+写盘)
+    pub plugin_install_busy: bool,
+    /// 上次安装结果(弹窗行内展示)
+    pub plugin_install_msg: Option<Result<String, String>>,
     pub plugins: std::sync::Arc<shujing_core::plugins::PluginManager>,
     /// 数据对比弹窗
     pub data_diff: Option<DataDiffState>,
@@ -717,6 +728,10 @@ impl ShujingApp {
             plugin_run: None,
             query_history: None,
             plugin_manager_open: false,
+            plugin_latest: None,
+            plugin_latest_loading: false,
+            plugin_install_busy: false,
+            plugin_install_msg: None,
             plugins,
             data_diff: None,
             conn_crypto: None,
@@ -753,6 +768,8 @@ impl ShujingApp {
         match std::env::var("SHUJING_SHOT_MODAL").as_deref() {
             Ok("shortcuts") => app.shortcuts_open = true,
             Ok("settings") => app.settings_open = true,
+            // 插件管理(官方插件区装机自截图用)
+            Ok("plugins") => app.plugin_manager_open = true,
             // 工具箱哈希页(装机包真机自截图用)
             Ok("toolbox-hash") => {
                 app.open_toolbox();
@@ -5964,6 +5981,18 @@ impl ShujingApp {
                     if let Some(m) = self.conn_modal.as_mut() {
                         m.testing = false;
                         m.test_result = Some(result);
+                    }
+                }
+                BgEvent::DriverLatest(r) => {
+                    self.plugin_latest_loading = false;
+                    self.plugin_latest = Some(r);
+                }
+                BgEvent::DriverInstalled(r) => {
+                    self.plugin_install_busy = false;
+                    self.plugin_install_msg = Some(r.clone());
+                    if let Ok(v) = &r {
+                        // 安装成功后「已装版本」即最新,行内状态随之收敛
+                        self.plugin_latest = Some(Ok(v.clone()));
                     }
                 }
                 BgEvent::UpdateAvailable { tag, url } => {

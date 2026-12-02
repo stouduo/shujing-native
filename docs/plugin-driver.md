@@ -51,6 +51,9 @@ exec = "./agent"              # 可执行文件,相对插件目录
   按它打开库文件;网络类驱动忽略)
 - 官方插件 **DuckDB 驱动**(`db_types = ["duckdb"]`):引擎已从主程序分离
   (批次126),连接类型仍选 DuckDB,数镜自动按 db_types 找到插件拉起 sidecar
+- 官方插件安装(批次127):插件管理弹窗「官方插件」一键下载安装;资产挂在本
+  仓库 Release(`shujing-duckdb-driver-<os>-<arch>.gz`,gzip 分发,安装器按
+  魔数自动解压;下载走 api.github.com 资产端点),清单 sha256 由安装器本地计算
 - 生命周期:每个数镜连接 = 一个 agent 进程;数镜断开即 kill
 
 ## 最小示例

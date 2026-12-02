@@ -320,6 +320,83 @@ pub fn plugin_dir() -> PathBuf {
     PathBuf::from(base).join("plugins")
 }
 
+/// 官方驱动插件(批次127):随发版 Release 资产分发,插件管理弹窗一键安装
+pub struct OfficialDriver {
+    /// 能力识别键(连接路由按 db_types 含它匹配)
+    pub key: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    /// 安装目录名(plugins/<dir_name>/)
+    pub dir_name: &'static str,
+    /// Release 资产名前缀(如 shujing-duckdb-driver-macos-arm64)
+    pub asset_prefix: &'static str,
+}
+
+pub const OFFICIAL_DRIVERS: &[OfficialDriver] = &[OfficialDriver {
+    key: "duckdb",
+    title: "DuckDB 驱动",
+    description: "DuckDB 文件库引擎(批次126 从主程序分离,按需下载)",
+    dir_name: "duckdb-driver",
+    asset_prefix: "shujing-duckdb-driver-",
+}];
+
+/// sha256 十六进制(安装时写进 plugin.toml,spawn 前由既有校验路径核对)
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(bytes);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// gzip 魔数则解压,否则原样(裸二进制资产也兼容)
+fn maybe_gunzip(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
+        let mut out = Vec::new();
+        let mut dec = flate2::read::GzDecoder::new(bytes);
+        std::io::Read::read_to_end(&mut dec, &mut out).map_err(|e| e.to_string())?;
+        if dec.header().is_none() {
+            return Err("gzip 数据不完整".into());
+        }
+        Ok(out)
+    } else {
+        Ok(bytes.to_vec())
+    }
+}
+
+/// 安装/更新官方驱动插件:写 agent(chmod 755)+ 生成 plugin.toml
+/// (name/kind/db_types/exec/sha256 本地计算),返回插件目录。
+/// manifest 字段与 scan_drivers 的解析一一对应
+pub fn install_driver(
+    plugins_dir: &Path,
+    drv: &OfficialDriver,
+    exec_bytes: &[u8],
+    version: &str,
+) -> Result<PathBuf, String> {
+    let dir = plugins_dir.join(drv.dir_name);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // 资产按 gzip 分发(44MB 二进制 ≈ 18MB;官方资产名带 .gz 后缀):按魔数
+    // 自动解压,清单哈希落在解压后的 agent 内容上
+    let exec_bytes = maybe_gunzip(exec_bytes)?;
+    let agent = dir.join("agent");
+    std::fs::write(&agent, &exec_bytes).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+    }
+    let manifest = format!(
+        "name = \"{}\"\nkind = \"driver\"\nversion = \"{}\"\ndescription = \"{}\"\ndb_types = [\"{}\"]\nexec = \"./agent\"\nsha256 = \"{}\"\n",
+        drv.dir_name,
+        version,
+        drv.description,
+        drv.key,
+        sha256_hex(&exec_bytes),
+    );
+    std::fs::write(dir.join("plugin.toml"), manifest).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
 /// 扫描插件目录,提取 kind="driver" 的插件(与 transform 型 WASM 同目录共存)
 pub fn scan_drivers(dir: &Path) -> Vec<DriverPlugin> {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -691,5 +768,55 @@ impl DriverSession {
             .expect("fresh 刚放回") // 重发当前请求(读类,允许重复)
             .call(method, params)
             .await
+    }
+}
+
+#[cfg(test)]
+mod official_driver_tests {
+    //! 官方插件安装器(批次127):写盘内容与 scan_drivers 的解析一一对应
+
+    use super::*;
+
+    #[test]
+    fn install_driver_roundtrip_scan_and_sha() {
+        let dir = std::env::temp_dir().join(format!("shujing_inst_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let drv = &OFFICIAL_DRIVERS[0];
+        assert_eq!(drv.key, "duckdb");
+        let blob = b"fake-agent-bytes-123";
+        let d = install_driver(&dir, drv, blob, "0.14.1").unwrap();
+        assert_eq!(d, dir.join("duckdb-driver"));
+
+        let found = scan_drivers(&dir).pop().unwrap();
+        assert_eq!(found.name, "duckdb-driver");
+        assert_eq!(found.version, "0.14.1");
+        assert_eq!(found.db_types, vec!["duckdb".to_string()]);
+        assert_eq!(found.exec, "./agent");
+        assert_eq!(found.sha256, sha256_hex(blob), "清单哈希与内容一致");
+
+        // exec 位已置(spawn 的既有前置校验)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(d.join("agent")).unwrap().permissions().mode();
+            assert!(mode & 0o111 != 0, "agent 应有执行位");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // gzip 资产:按魔数解压,清单哈希落在解压后的内容
+        let gz = {
+            use flate2::write::GzEncoder;
+            let mut enc = GzEncoder::new(Vec::new(), flate2::Compression::default());
+            std::io::Write::write_all(&mut enc, blob).unwrap();
+            enc.finish().unwrap()
+        };
+        assert_ne!(gz, blob);
+        let d2 = install_driver(&dir, drv, &gz, "0.14.2").unwrap();
+        let found2 = scan_drivers(&dir).pop().unwrap();
+        assert_eq!(found2.version, "0.14.2");
+        assert_eq!(found2.sha256, sha256_hex(blob), "哈希落在解压后的 agent");
+        assert_eq!(std::fs::read(d2.join("agent")).unwrap(), blob, "写盘内容=解压后");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
