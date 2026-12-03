@@ -4502,9 +4502,9 @@ fn draw_data_cell(
         }
     }
 
-    if let Some((label, on)) = theme::badge_value(col_name, v) {
-        theme::paint_badge(&painter, rect.left() + 12.0, rect.center().y, &label, on);
-    } else {
+    // 状态徽章已按用户要求撤掉(批次131·三):status 类列的 0/1 就是普通值,
+    // 不再特殊标识(此前按列名画语义色小色块)
+    {
         let text = icons::cell_text(v, 512);
         let color = icons::cell_text_color(v, changed);
         let font = egui::FontId::proportional(theme::fs_data());

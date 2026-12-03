@@ -2318,26 +2318,6 @@ fn close_tab_keeps_active_tab() {
     assert_eq!(app.tabs[app.active_tab].id, active_id);
 }
 
-#[test]
-fn deleted_badge_is_inverted() {
-    use crate::theme::badge_value;
-    assert_eq!(
-        badge_value("deleted", &Some("1".into())),
-        Some(("1".to_string(), false))
-    );
-    assert_eq!(
-        badge_value("deleted", &Some("0".into())),
-        Some(("0".to_string(), true))
-    );
-    assert_eq!(
-        badge_value("status", &Some("2".into())),
-        Some(("2".to_string(), false))
-    );
-    assert_eq!(
-        badge_value("status", &Some("1".into())),
-        Some(("1".to_string(), true))
-    );
-}
 
 #[test]
 fn session_save_restore_roundtrip() {

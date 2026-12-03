@@ -235,90 +235,6 @@ pub fn paint_col_anno(
 // ---------------------------------------------------------------- 徽章
 
 /// 画状态徽章(语义色 16% 底 + 语义色文字),原型 status 列样式
-pub fn paint_badge(p: &egui::Painter, x: f32, cy: f32, label: &str, on: bool) {
-    let c = crate::theme::c();
-    let (fg, bg) = if on {
-        (c.green, crate::theme::tint(c.green, 38))
-    } else {
-        (c.red, crate::theme::tint(c.red, 38))
-    };
-    let font = crate::theme::bold(9.5);
-    let g = p.layout_no_wrap(label.to_string(), font, Color32::PLACEHOLDER);
-    let w = (g.size().x + 9.0).max(16.0);
-    let rect = egui::Rect::from_min_size(egui::pos2(x, cy - 8.0), egui::vec2(w, 16.0));
-    p.rect_filled(rect, egui::CornerRadius::same(radius_small() as u8), bg);
-    p.galley(
-        egui::pos2(
-            rect.center().x - g.size().x / 2.0,
-            rect.center().y - g.size().y / 2.0,
-        ),
-        g,
-        fg,
-    );
-}
-/// 短状态值 → 徽章(仅 status/state/enabled/active/deleted 类列)
-pub fn badge_value(col: &str, v: &Option<String>) -> Option<(String, bool)> {
-    let val = v.as_deref()?.trim();
-    if val.is_empty() || val.chars().count() > 6 {
-        return None;
-    }
-    let name = col.to_ascii_lowercase();
-    let is_state = [
-        "status",
-        "state",
-        "enabled",
-        "is_enabled",
-        "active",
-        "is_active",
-        "deleted",
-        "is_deleted",
-        "disabled",
-        "is_disabled",
-    ]
-    .iter()
-    .any(|k| name == *k || name.ends_with(&format!("_{k}")));
-    if !is_state {
-        return None;
-    }
-    let on = matches!(
-        val.to_ascii_lowercase().as_str(),
-        "1" | "true"
-            | "yes"
-            | "y"
-            | "on"
-            | "active"
-            | "enabled"
-            | "normal"
-            | "启用"
-            | "正常"
-            | "成功"
-    );
-    let off = matches!(
-        val.to_ascii_lowercase().as_str(),
-        "0" | "2"
-            | "false"
-            | "no"
-            | "n"
-            | "off"
-            | "inactive"
-            | "disabled"
-            | "deleted"
-            | "禁用"
-            | "删除"
-            | "失败"
-    );
-    // deleted/disabled 类列是反语义:1=true 表示"已删除/已禁用",应显示红色
-    let invert = ["deleted", "is_deleted", "disabled", "is_disabled"]
-        .iter()
-        .any(|k| name == *k || name.ends_with(&format!("_{k}")));
-    if on {
-        Some((val.to_string(), !invert))
-    } else if off {
-        Some((val.to_string(), invert))
-    } else {
-        None
-    }
-}
 
 // ---------------------------------------------------------------- 列宽启发式
 
@@ -453,9 +369,7 @@ pub fn paint_grid_cell_text(
     numeric: bool,
 ) {
     let p = crate::theme::c();
-    if let Some((label, on)) = badge_value(col, shown) {
-        paint_badge(painter, rect.left() + 12.0, rect.center().y, &label, on);
-    } else {
+    {
         let color = crate::icons::cell_text_color(shown, changed);
         let g = crate::icons::text_galley(
             painter,
