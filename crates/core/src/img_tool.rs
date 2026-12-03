@@ -418,6 +418,14 @@ mod tests {
 
     #[test]
     fn cross_impl_decode_matches_sips() {
+        // sips 是 macOS 自带工具,没有它(如 ubuntu CI)对拍不了:跳过
+        if matches!(
+            std::process::Command::new("sips").arg("--help").output(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        ) {
+            eprintln!("跳过:当前系统没有 sips");
+            return;
+        }
         // 跨实现对拍:我们写的 PNG 用 sips(ImageIO)转 BMP,再解码应逐像素一致
         let img = test_image(320, 240);
         let png = png_bytes(&img);

@@ -6386,6 +6386,7 @@ fn render_compact_pages() {
             cell,
         );
     harness.run_steps(6);
+    let _ = std::fs::create_dir_all("/tmp/shujing_ui");
     harness
         .render()
         .expect("render 失败")
@@ -10405,6 +10406,7 @@ fn tooltip_is_inverted() {
         }
     }
     assert!(found, "悬停后没找到反色气泡(应有文字色底的长横段)");
+    let _ = std::fs::create_dir_all("/tmp/shujing_ui");
     img.save("/tmp/shujing_ui/tooltip_tip.png").expect("save");
 }
 
@@ -12188,6 +12190,7 @@ fn i18n_english_statusbar_texts() {
         );
     h.run_steps(6);
     let img = h.render().expect("render 失败");
+    let _ = std::fs::create_dir_all("/tmp/shujing_ui");
     img.save("/tmp/shujing_ui/i18n_english.png").unwrap();
     // 英文切换生效:工具栏按钮节点(状态栏是 galley 直绘,不进节点树)
     assert!(
@@ -12242,6 +12245,7 @@ fn ai_assist_sql_block_buttons_in_english() {
             app,
         );
     h.run_steps(8);
+    let _ = std::fs::create_dir_all("/tmp/shujing_ui");
     h.render()
         .expect("render 失败")
         .save("/tmp/shujing_ui/ai_assist_en.png")
