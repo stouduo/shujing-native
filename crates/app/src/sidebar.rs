@@ -185,11 +185,20 @@ impl ShujingApp {
         let p = theme::c();
         let w = ui.available_width();
 
-        // 工具箱组(批次131:常驻侧栏的树节点,与连接同级;点开展开工具清单,
+        // 表搜索(原型常驻)
+        theme::search_box(
+            ui,
+            "side-table-search",
+            &mut self.table_filter,
+            ui_kit::t!("Search tables", "搜索表"),
+            w,
+        );
+        ui.add_space(6.0);
+
+        // 工具箱组(批次131:常驻侧栏的树节点,与连接同级;批次131·二按用户要求挪到搜索框下)
         // 每个工具是右侧独立标签,同一工具再点 = 激活。展开状态仅本会话。
         // 收起时与旧入口等高(add_space 5 + 行 28 + add_space 6 = 39),保证侧栏
         // 坐标类测试与既有节奏不变)
-        ui.add_space(((theme::tabbar_h() - 28.0) / 2.0).max(0.0));
         {
             let p = theme::c();
             let sel_active = matches!(
@@ -276,18 +285,10 @@ impl ShujingApp {
                 }
                 ui.add_space(6.0);
             } else {
-                ui.add_space(6.0);
+                // 收起:不加间隔,紧跟其下的 add_space(10) 与旧布局逐像素一致
             }
         }
 
-        // 表搜索(原型常驻)
-        theme::search_box(
-            ui,
-            "side-table-search",
-            &mut self.table_filter,
-            ui_kit::t!("Search tables", "搜索表"),
-            w,
-        );
         ui.add_space(10.0);
 
         // 底部栏(版本+主题)固定高度,滚动区让出空间
