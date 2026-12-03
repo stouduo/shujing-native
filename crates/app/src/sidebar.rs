@@ -185,42 +185,52 @@ impl ShujingApp {
         let p = theme::c();
         let w = ui.available_width();
 
-        // 工具箱入口(批次128:全局工具不属于任何连接,放「链接」上方,
-        // 不再混进标签页 tablist;顶栏 WAND 已删,这里唯一入口)
+        // 工具箱组(批次131:常驻侧栏的树节点,与连接同级;点开展开工具清单,
+        // 每个工具是右侧独立标签,同一工具再点 = 激活。展开状态仅本会话。
+        // 收起时与旧入口等高(add_space 5 + 行 28 + add_space 6 = 39),保证侧栏
+        // 坐标类测试与既有节奏不变)
         ui.add_space(((theme::tabbar_h() - 28.0) / 2.0).max(0.0));
         {
-            let sel = self.toolbox_view;
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
             let p = theme::c();
-            if resp.hovered() || sel {
+            let sel_active = matches!(
+                self.tabs.get(self.active_tab).map(|t| &t.kind),
+                Some(TabKind::Tool(_))
+            );
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), Sense::click());
+            if resp.hovered() || sel_active {
                 ui.painter().rect_filled(
                     rect,
                     egui::CornerRadius::same(theme::radius_ctrl() as u8),
                     // CPUI SidebarItem:选中 muted 全填,悬停半档
-                    if sel {
+                    if sel_active {
                         p.hover
                     } else {
                         theme::mix(p.hover, p.bg, 0.5)
                     },
                 );
             }
-            let color = if sel { p.text } else { p.text2 };
+            icons::paint_triangle(
+                ui.painter(),
+                egui::pos2(rect.left() + 14.0, rect.center().y),
+                self.toolbox_open,
+                if resp.hovered() { p.text } else { p.text2 },
+            );
             crate::icons::paint_icon(
                 ui.painter(),
                 &crate::icons::WAND,
-                egui::pos2(rect.left() + 14.0, rect.center().y),
-                15.0,
-                color,
+                egui::pos2(rect.left() + 30.0, rect.center().y),
+                14.0,
+                if sel_active { p.text } else { p.text2 },
             );
             ui.painter().text(
-                egui::pos2(rect.left() + 28.0, rect.center().y),
+                egui::pos2(rect.left() + 44.0, rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 ui_kit::t!("Toolbox", "工具箱"),
                 egui::FontId::proportional(theme::fs_px(12.0)),
-                color,
+                if sel_active { p.text } else { p.text2 },
             );
             if resp.clicked() {
-                self.open_toolbox();
+                self.toolbox_open = !self.toolbox_open;
             }
             resp.widget_info(|| {
                 egui::WidgetInfo::labeled(
@@ -229,7 +239,45 @@ impl ShujingApp {
                     ui_kit::t!("Toolbox", "工具箱").to_owned(),
                 )
             });
-            ui.add_space(6.0);
+            if self.toolbox_open {
+                ui.add_space(2.0);
+                for (_, name, tool) in crate::toolbox::tools() {
+                    let active = matches!(
+                        self.tabs.get(self.active_tab).map(|t| &t.kind),
+                        Some(TabKind::Tool(x)) if *x == tool
+                    );
+                    let (trect, tresp) =
+                        ui.allocate_exact_size(egui::vec2(w, theme::tree_row_h()), Sense::click());
+                    if active || tresp.hovered() {
+                        let hl = egui::Rect::from_min_max(
+                            egui::pos2(trect.left() - 4.0, trect.top() + 2.0),
+                            egui::pos2(trect.right() + 2.0, trect.bottom() - 2.0),
+                        );
+                        ui.painter().rect_filled(
+                            hl,
+                            egui::CornerRadius::same(theme::radius_card() as u8),
+                            if active { p.active_row } else { p.row_hover },
+                        );
+                    }
+                    let color = if active { p.text } else { p.text2 };
+                    ui.painter().text(
+                        egui::pos2(trect.left() + 30.0, trect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        name,
+                        egui::FontId::proportional(theme::fs_px(12.0)),
+                        color,
+                    );
+                    tresp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.to_owned())
+                    });
+                    if tresp.clicked() {
+                        self.open_tool_tab(tool);
+                    }
+                }
+                ui.add_space(6.0);
+            } else {
+                ui.add_space(6.0);
+            }
         }
 
         // 表搜索(原型常驻)

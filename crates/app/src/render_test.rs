@@ -195,7 +195,7 @@ fn test_app(tabs: Vec<Tab>, active_tab: usize) -> ShujingApp {
         auto_backup_queue: Vec::new(),
         auto_backup_running: false,
         toolbox: Default::default(),
-        toolbox_view: false,
+        toolbox_open: false,
         last_active_tab: None,
         plugin_manager_open: false,
         plugin_latest: None,
@@ -436,15 +436,6 @@ fn full_app(which: &str) -> ShujingApp {
 fn draw_app(app: &mut ShujingApp, ctx: &egui::Context) {
     app.draw_sidebar_panel(ctx);
     table_view::draw_tabs(app, ctx);
-    // 工具箱视图(不在标签页里):动作(文件摘要等)要真实执行。
-    // 必须在空标签早退之前——工具箱测试的 app 常常一个标签都没有
-    if app.toolbox_view {
-        let actions = crate::toolbox::draw_toolbox_view(ctx, "toolbox", &mut app.toolbox);
-        for a in actions {
-            table_view::execute_tab_action(app, ctx, a);
-        }
-        return;
-    }
     if app.tabs.is_empty() {
         return;
     }
@@ -501,6 +492,14 @@ fn draw_app(app: &mut ShujingApp, ctx: &egui::Context) {
         }
         TabKind::Ddl(d) => {
             let _ = crate::structure::draw_ddl_view(ctx, &tab_id, d);
+        }
+        TabKind::Tool(tool) => {
+            app.toolbox.tool = *tool;
+            // 动作(文件选择/拖放、后台计算)要真实执行,异步流程测试靠它
+            let actions = crate::toolbox::draw_tool_tab(ctx, &tab_id, &mut app.toolbox);
+            for a in actions {
+                table_view::execute_tab_action(app, ctx, a);
+            }
         }
     }
 
@@ -2685,10 +2684,10 @@ fn filter_bar_clicks_work() {
     // 从截图核对的实际逻辑坐标:操作符下拉 ≈ (440, 175)。
     // 表页头部现为两行(标签栏 38 + 内容头 34 + 查询栏 36 = 108),筛选栏比旧的单行
     // 工具条布局整体下移 26pt,下面的弹层/选项坐标同步 +26
-    click(&mut harness, egui::pos2(440.0, 175.0));
+    click(&mut harness, egui::pos2(440.0, 141.0));
     harness.step();
     let out = harness.output().clone();
-    let popup_rect = egui::Rect::from_min_size(egui::pos2(399.0, 196.0), egui::vec2(96.0, 250.0));
+    let popup_rect = egui::Rect::from_min_size(egui::pos2(399.0, 162.0), egui::vec2(96.0, 250.0));
     let popup_shapes = out
         .shapes
         .iter()
@@ -2696,7 +2695,7 @@ fn filter_bar_clicks_work() {
         .count();
     eprintln!("[popup-shapes] {popup_shapes}");
     // 弹层选项第一项(= )在按钮下方 ~30px;第二项(!=)≈ +28
-    click(&mut harness, egui::pos2(440.0, 231.0));
+    click(&mut harness, egui::pos2(440.0, 197.0));
     let b = harness.state();
     let conds_op = b.borrow().tabs[2]
         .table_data()
@@ -2737,8 +2736,8 @@ fn where_chip_toggles_filter_bar() {
     img.save("/tmp/shujing_ui/where_chip.png")
         .expect("保存 PNG 失败");
     // 查询栏 WHERE 芯片(取代了旧的"高级筛选"按钮):芯片紧贴查询栏左侧,
-    // x = 侧栏 220 + 边距 14 + 芯片宽 76 / 2 ≈ 272;y = 标签栏 38 + 内容头 34 + 查询栏 36 / 2 = 90
-    let pos = egui::pos2(272.0, 90.0);
+    // x = 侧栏 220 + 边距 14 + 芯片宽 76 / 2 ≈ 272;y = 标签栏 38 + 查询栏 36 / 2 = 56(批次131:内容头行删除)
+    let pos = egui::pos2(272.0, 56.0);
     harness.input_mut().events.push(egui::Event::PointerMoved(pos));
     harness.step();
     harness.input_mut().events.push(egui::Event::PointerButton {
@@ -2881,24 +2880,29 @@ fn appbar_buttons_dispatch_right_actions() {
     assert!(h.state().borrow().settings_open, "点齿轮应打开设置");
 }
 
-/// 工具箱从标签页拆出(批次128):侧栏「链接」上方入口点击 → 主区切工具箱视图,
-/// 不产生标签页;点任意标签离开视图。这条钉住侧栏入口与视图开关
+/// 工具箱是侧栏常驻树(批次131):每个工具是右侧独立标签——同一工具再点 = 激活
+/// 已有标签,不同工具并存;标签不入会话
 #[test]
-fn toolbox_lives_outside_tablist() {
+fn toolbox_tools_are_tabs() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut app = full_app("role");
-    let n_before = app.tabs.len();
-    app.open_toolbox();
-    assert!(app.toolbox_view, "打开工具箱应切到工具箱视图");
-    assert_eq!(app.tabs.len(), n_before, "工具箱不该产生标签页");
-    // 幂等:再开一次视图仍开、状态仍一份
-    app.open_toolbox();
-    assert!(app.toolbox_view);
-    // 模拟点击标签:活动标签变化 → 自动离开工具箱
-    app.last_active_tab = Some(app.active_tab);
-    app.active_tab = (app.active_tab + 1) % app.tabs.len();
-    let hook = app.last_active_tab != Some(app.active_tab);
-    assert!(hook, "活动标签变化应触发离开工具箱(draw 钩子按此判定)");
+    let mut app = test_app(vec![], 0);
+    app.open_tool_tab(crate::toolbox::Tool::Codec);
+    assert_eq!(app.tabs.len(), 1);
+    assert!(matches!(
+        app.tabs[0].kind,
+        TabKind::Tool(crate::toolbox::Tool::Codec)
+    ));
+    // 同一工具再点 = 激活,不新开
+    app.open_tool_tab(crate::toolbox::Tool::Codec);
+    assert_eq!(app.tabs.len(), 1, "同一工具再点应激活已有标签");
+    assert_eq!(app.active_tab, 0);
+    // 不同工具并存
+    app.open_tool_tab(crate::toolbox::Tool::Hash);
+    assert_eq!(app.tabs.len(), 2, "不同工具应各占一个标签");
+    assert!(matches!(
+        app.tabs.last().unwrap().kind,
+        TabKind::Tool(crate::toolbox::Tool::Hash)
+    ));
 }
 
 /// 入口唯一:一个功能一个入口,放在它作用的层级(全局=顶栏,对象=侧栏右键菜单,
@@ -3196,6 +3200,7 @@ fn middleware_conn_menu_offers_no_sql_entries() {
     }
 }
 
+
 /// 标签种类的名字(断言信息用;TabKind 没派生 Debug)
 fn tab_kind_name(k: &TabKind) -> &'static str {
     match k {
@@ -3210,6 +3215,7 @@ fn tab_kind_name(k: &TabKind) -> &'static str {
         TabKind::Mqtt(_) => "Mqtt",
         TabKind::Kv(_) => "Kv",
         TabKind::Session(_) => "Session",
+        TabKind::Tool(_) => "Tool",
         TabKind::Ddl(_) => "Ddl",
     }
 }
@@ -6699,7 +6705,7 @@ fn grid_keyboard_navigation_moves_selection() {
     };
     use egui::Key::*;
     // 点选 role 列第一行 =(0,1)
-    click_grid(&mut h, egui::pos2(380.0, 182.0));
+    click_grid(&mut h, egui::pos2(380.0, 148.0));
     // 点选本身也落一个 1×1 的矩形选区(拖选状态机的起点,既有行为)
     assert_eq!(selection(&h), (Some((0, 1)), Some(((0, 1), (0, 1)))), "点选后应选中 (0,1)");
 
@@ -6754,7 +6760,7 @@ fn grid_keyboard_edit_then_commit_moves_on() {
     let mut h = keyboard_grid_harness(8);
     let plain = egui::Modifiers::NONE;
     use egui::Key::*;
-    click_grid(&mut h, egui::pos2(380.0, 182.0));
+    click_grid(&mut h, egui::pos2(380.0, 148.0));
     assert_eq!(selection(&h).0, Some((0, 1)));
 
     // 选中格上直接打字 = 进入编辑,首字符就是打的内容
@@ -6808,7 +6814,7 @@ fn grid_keyboard_edit_then_commit_moves_on() {
     assert_eq!(selection(&h).0, Some((1, 1)));
 
     // Delete 不动主键列(与右键菜单"设为 NULL"同一条规则)
-    click_grid(&mut h, egui::pos2(285.0, 212.0));
+    click_grid(&mut h, egui::pos2(285.0, 178.0));
     assert_eq!(selection(&h).0, Some((1, 0)), "点选 id 列第二行");
     let before = snap(&h).changes.len();
     press_key(&mut h, Delete, plain);
@@ -6821,7 +6827,7 @@ fn grid_keyboard_edit_then_commit_moves_on() {
 fn grid_paste_block_and_single_value_fill() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = keyboard_grid_harness(8);
-    click_grid(&mut h, egui::pos2(380.0, 182.0));
+    click_grid(&mut h, egui::pos2(380.0, 148.0));
     assert_eq!(selection(&h).0, Some((0, 1)));
 
     // 从 Excel 那样复制来的 3×2 块:贴到以选中格为左上角的位置
@@ -7652,15 +7658,15 @@ fn cell_double_click_needs_same_cell() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = keyboard_grid_harness(8);
     // 先点 role 列第一行,紧接着点同列第二行
-    click_grid(&mut h, egui::pos2(380.0, 182.0));
+    click_grid(&mut h, egui::pos2(380.0, 148.0));
     assert_eq!(selection(&h).0, Some((0, 1)));
-    click_grid(&mut h, egui::pos2(380.0, 212.0));
+    click_grid(&mut h, egui::pos2(380.0, 178.0));
     assert_eq!(selection(&h).0, Some((1, 1)));
     assert_eq!(snap(&h).editing, None, "连点两个不同的格不应进入编辑");
 
     // 隔开双击间隔后,同一格连点两下:进入编辑
     h.run_steps(40);
-    let at = egui::pos2(380.0, 182.0);
+    let at = egui::pos2(380.0, 148.0);
     click_grid(&mut h, at);
     click_grid(&mut h, at);
     assert_eq!(snap(&h).editing, Some((0, 1)), "同一格双击应进入编辑");
@@ -8621,11 +8627,10 @@ fn zz_tmp_gap() {
 fn toolbox_codec_and_timestamp() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut app = test_app(vec![], 0);
-    app.open_toolbox();
-    assert!(app.toolbox_view, "打开工具箱应切到工具箱视图");
-    assert_eq!(app.tabs.len(), 0, "工具箱不该产生标签页(批次128 拆出 tablist)");
-    // 再次打开幂等(状态就一份)
-    app.open_toolbox();
+    app.open_tool_tab(crate::toolbox::Tool::Codec);
+    assert_eq!(app.tabs.len(), 1, "工具应是独立标签(批次131)");
+    // 再次打开幂等(标签就一份)
+    app.open_tool_tab(crate::toolbox::Tool::Codec);
     // 编解码:Base64 编码模式(默认 tool 0),输入 → 输出
     app.toolbox.codec.input = "你好".into();
     // 直接调转换验证纯函数
@@ -8641,7 +8646,7 @@ fn toolbox_codec_and_timestamp() {
 #[test]
 fn render_toolbox() {
     let mut app = test_app(vec![], 0);
-    app.open_toolbox();
+    app.open_tool_tab(crate::toolbox::Tool::Codec);
     let app = std::cell::RefCell::new(app);
     render("toolbox", 1200.0, 720.0, true, move |ctx| {
         let mut b = app.borrow_mut();
@@ -8649,13 +8654,20 @@ fn render_toolbox() {
     });
 }
 
+/// 工具状态测试通用底座:开对应工具的标签(批次131:tab 决定画哪个工具,
+/// tb.tool 每帧会被 draw 改回,不能再拿它切页)
+fn toolbox_app(tool: crate::toolbox::Tool) -> ShujingApp {
+    let mut app = test_app(vec![], 0);
+    app.open_tool_tab(tool);
+    app
+}
+
 /// 哈希工具的工具箱标签(切到哈希页)
 fn hash_app(mode: usize) -> ShujingApp {
     let mut app = test_app(vec![], 0);
-    app.open_toolbox();
+    app.open_tool_tab(crate::toolbox::Tool::Hash);
     {
         let tb = &mut app.toolbox;
-        tb.tool = crate::toolbox::Tool::Hash;
         tb.hash.mode = mode;
     }
     app
@@ -8717,9 +8729,8 @@ fn render_toolbox_hash() {
     });
     // 其余工具页:批次101 只验收了默认的编解码页,这里逐页留档
     let shot_tool = |name: &str, tool: crate::toolbox::Tool, setup: fn(&mut crate::app::ToolboxTab)| {
-        let mut app = hash_app(2);
+        let mut app = toolbox_app(tool);
         { let tb = &mut app.toolbox;
-            tb.tool = tool;
             setup(tb);
         }
         let app = std::cell::RefCell::new(app);
@@ -8812,10 +8823,9 @@ fn hs256_token(payload_json: &str) -> String {
 
 /// JWT 页夹具:打开工具箱停在 JWT 页,预填令牌与密钥
 fn jwt_app(token: &str, key: &str) -> ShujingApp {
-    let mut app = hash_app(2);
+    let mut app = toolbox_app(crate::toolbox::Tool::Jwt);
     {
         let tb = &mut app.toolbox;
-        tb.tool = crate::toolbox::Tool::Jwt;
         tb.jwt.token = token.into();
         tb.jwt.key = key.into();
     }
@@ -8883,10 +8893,9 @@ fn render_toolbox_jwt() {
 fn toolbox_cron_states() {
     use chrono::{Datelike, Timelike};
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut app = hash_app(2);
+    let mut app = toolbox_app(crate::toolbox::Tool::Cron);
     app.auto_connect_done = true;
     { let tb = &mut app.toolbox;
-        tb.tool = crate::toolbox::Tool::Cron;
         tb.cron.expr = "*/15 8-18 * * 1-5".into();
     }
     let app = std::cell::RefCell::new(app);
@@ -8954,10 +8963,9 @@ fn toolbox_cron_states() {
 #[test]
 fn toolbox_regex_states() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut app = hash_app(2);
+    let mut app = toolbox_app(crate::toolbox::Tool::Regex);
     app.auto_connect_done = true;
     { let tb = &mut app.toolbox;
-        tb.tool = crate::toolbox::Tool::Regex;
         tb.regex.pattern = r"\b1[3-9]\d{9}\b".into();
         tb.regex.text = "联系 13800138000 或 19912345678,座机 010-1234 不匹配".into();
         tb.regex.replacement = "[手机]".into();
@@ -9045,11 +9053,10 @@ fn has_value(h: &egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>,
 fn toolbox_sm4_states() {
     use shujing_core::sm4_tool as sm4;
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut app = hash_app(2);
+    let mut app = toolbox_app(crate::toolbox::Tool::Sm4);
     app.auto_connect_done = true;
     // 什么都不设:验证默认态(此前 derive(Default) 给的是 解密+ECB)
     { let tb = &mut app.toolbox;
-        tb.tool = crate::toolbox::Tool::Sm4;
     }
     let app = std::cell::RefCell::new(app);
     let setup = std::cell::Cell::new(false);
@@ -9128,9 +9135,8 @@ fn toolbox_sm4_states() {
 #[test]
 fn render_toolbox_faker() {
     let shot = |name: &str, setup: fn(&mut crate::toolbox::FakerTool)| {
-        let mut app = hash_app(2);
+        let mut app = toolbox_app(crate::toolbox::Tool::Faker);
         { let tb = &mut app.toolbox;
-            tb.tool = crate::toolbox::Tool::Faker;
             setup(&mut tb.faker);
         }
         let app = std::cell::RefCell::new(app);
@@ -9167,9 +9173,8 @@ fn render_toolbox_faker() {
         f.fields[0].param = "abc".into();
     });
     // 合法最小窗宽(1024):字段表参数列收窄但不溢出
-    let mut app = hash_app(2);
+    let mut app = toolbox_app(crate::toolbox::Tool::Faker);
     { let tb = &mut app.toolbox;
-        tb.tool = crate::toolbox::Tool::Faker;
         tb.faker.rows = "8".into();
     }
     let app = std::cell::RefCell::new(app);
@@ -9184,10 +9189,9 @@ fn render_toolbox_faker() {
 #[test]
 fn toolbox_faker_states() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut app = hash_app(2);
+    let mut app = toolbox_app(crate::toolbox::Tool::Faker);
     app.auto_connect_done = true;
     { let tb = &mut app.toolbox;
-        tb.tool = crate::toolbox::Tool::Faker;
     }
     let app = std::cell::RefCell::new(app);
     let setup = std::cell::Cell::new(false);
@@ -9385,9 +9389,8 @@ fn http_resp_bytes(status: u16, reason: &str, headers: &[(&str, &str)], body: &[
 #[test]
 fn render_toolbox_http() {
     let shot = |name: &str, w: f32, setup: fn(&mut crate::toolbox::HttpTool)| {
-        let mut app = hash_app(2);
+        let mut app = toolbox_app(crate::toolbox::Tool::Http);
         { let tb = &mut app.toolbox;
-            tb.tool = crate::toolbox::Tool::Http;
             setup(&mut tb.http);
         }
         let app = std::cell::RefCell::new(app);
@@ -9450,10 +9453,9 @@ fn toolbox_http_states() {
             http_resp_bytes(404, "Not Found", &[], b"nope")
         }
     });
-    let mut app = hash_app(2);
+    let mut app = toolbox_app(crate::toolbox::Tool::Http);
     app.auto_connect_done = true;
     { let tb = &mut app.toolbox;
-        tb.tool = crate::toolbox::Tool::Http;
         tb.http.url = format!("{base}/ok");
     }
     let app = std::cell::RefCell::new(app);
@@ -9645,9 +9647,8 @@ fn wait_until(
 fn render_toolbox_rsa() {
     let v = rsa_vectors();
     let shot = |name: &str, w: f32, setup: fn(&mut crate::toolbox::RsaTool, &serde_json::Value)| {
-        let mut app = hash_app(2);
+        let mut app = toolbox_app(crate::toolbox::Tool::Rsa);
         { let tb = &mut app.toolbox;
-            tb.tool = crate::toolbox::Tool::Rsa;
             setup(&mut tb.rsa, &v);
         }
         let app = std::cell::RefCell::new(app);
@@ -9692,10 +9693,9 @@ fn toolbox_rsa_states() {
         k["private_pkcs8_pem"].as_str().unwrap().to_string(),
         k["public_spki_pem"].as_str().unwrap().to_string(),
     );
-    let mut app = hash_app(2);
+    let mut app = toolbox_app(crate::toolbox::Tool::Rsa);
     app.auto_connect_done = true;
     { let tb = &mut app.toolbox;
-        tb.tool = crate::toolbox::Tool::Rsa;
     }
     let app = std::cell::RefCell::new(app);
     let setup = std::cell::Cell::new(false);
@@ -9948,112 +9948,6 @@ fn toolbox_rsa_states() {
     assert_eq!(outcome(&h).output, "fresh");
 }
 
-/// 工具到 12 个后最小窗高(640)放不下导航;RSA 验签页也比窗口高。
-/// 导航与页面都要能滚到底、点得着(console_body_panel 本身不滚,靠工具箱自己的两个滚动区)
-#[test]
-fn toolbox_scroll_reaches_hidden_content() {
-    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let v = rsa_vectors();
-    let mut app = hash_app(2);
-    app.auto_connect_done = true;
-    { let tb = &mut app.toolbox;
-        tb.tool = crate::toolbox::Tool::Rsa;
-        rsa_with_keys(&mut tb.rsa, &v);
-        // PKCS#1 v1.5 验签:页面带注意事项,最长
-        tb.rsa.op = 3;
-        tb.rsa.sig_scheme = 0;
-        tb.rsa.input = "hello 数镜 RSA".into();
-        tb.rsa.sig_input = rsa_vector_sig_b64(&v, "pkcs1", "sha256", "hello", None);
-    }
-    let app = std::cell::RefCell::new(app);
-    let setup = std::cell::Cell::new(false);
-    let mut h = egui_kittest::Harness::builder()
-        .with_size(egui::vec2(1024.0, 640.0))
-        .with_pixels_per_point(2.0)
-        .build_state(
-            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
-                if !setup.get() {
-                    setup.set(true);
-                    ShujingApp::apply_fonts(ctx);
-                    crate::theme::set_dark(true);
-                    crate::theme::apply(ctx);
-                    return;
-                }
-                let mut b = app.borrow_mut();
-                draw_app(&mut b, ctx);
-            },
-            app,
-        );
-    h.run_steps(6);
-    let tool = |h: &egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>| match Some(&h.state().borrow().toolbox) {
-        Some(tb) => tb.tool,
-        _ => unreachable!(),
-    };
-    // 把指针放到 pos,滚轮向下滚 n 步
-    let scroll = |h: &mut egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>,
-                  pos: egui::Pos2,
-                  n: usize| {
-        h.input_mut().events.push(egui::Event::PointerMoved(pos));
-        h.step();
-        for _ in 0..n {
-            h.input_mut().events.push(egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0.0, -200.0),
-                modifiers: Default::default(),
-            });
-            h.step();
-        }
-        h.run_steps(3);
-    };
-    // 逻辑坐标(1024×640):导航在 x 232..358,页面在 x>364
-    let (nav_pos, page_pos) = (egui::pos2(295.0, 300.0), egui::pos2(700.0, 320.0));
-
-    // 节点的屏幕矩形(逻辑坐标)。kittest 不剔除滚动区视口外的节点——它们在树里,
-    // 只是在窗口外;所以判据用坐标,不用"在不在树里"
-    let bounds_of = |h: &egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>, needle: &str| -> egui::Rect {
-        h.query_all_by(|n: &egui_kittest::kittest::Node| {
-            n.value().map_or(false, |v| v.contains(needle))
-                || n.label().map_or(false, |l| l.contains(needle))
-        })
-        .next()
-        .unwrap_or_else(|| panic!("页面上找不到 {needle}"))
-        .raw_bounds()
-        .map(|r| {
-            // accesskit 的矩形是 f64 的 x0/y0/x1/y1(逻辑坐标)
-            egui::Rect::from_min_max(
-                egui::pos2(r.x0 as f32, r.y0 as f32),
-                egui::pos2(r.x1 as f32, r.y1 as f32),
-            )
-        })
-        .unwrap()
-    };
-    // 导航:最小窗高(640)放不下,最后一项起初在窗口下方。
-    // (kittest 的 click() 对屏幕外节点也会触发,所以"够不够得着"只看坐标)
-    let last = bounds_of(&h, "HTTP 客户端");
-    assert!(last.min.y > 640.0, "导航最后一项起初应在窗口外,实际 {last:?}");
-    // 滚到底:进入视口,点得中
-    scroll(&mut h, nav_pos, 12);
-    let last = bounds_of(&h, "HTTP 客户端");
-    assert!(last.max.y <= 632.0 && last.min.y > 32.0, "滚到底后最后一项应进入视口,实际 {last:?}");
-    h.get_by_label("HTTP 客户端").click();
-    h.run_steps(3);
-    assert!(matches!(tool(&h), crate::toolbox::Tool::Http), "滚到底后应能点中最后一项");
-    // 切回 RSA:页脚(不写盘、不联网)起初不在视口里;滚到底后看得到
-    {
-        let mut b = h.state().borrow_mut();
-        { let tb = &mut b.toolbox;
-            tb.tool = crate::toolbox::Tool::Rsa;
-        }
-    }
-    h.run_steps(4);
-    let footer = bounds_of(&h, "不写盘、不联网");
-    assert!(footer.min.y > 640.0, "页脚起初应在窗口外,实际 {footer:?}");
-    scroll(&mut h, page_pos, 10);
-    let footer = bounds_of(&h, "不写盘、不联网");
-    assert!(footer.max.y <= 632.0, "页面滚到底后页脚应进入视口,实际 {footer:?}");
-    let verdict = bounds_of(&h, "签名有效");
-    assert!(verdict.max.y <= 632.0, "滚到底后验签结论应可见,实际 {verdict:?}");
-}
 
 /// 页面测试用的手写 WebSocket 回声服务器(按 RFC 6455:握手用 core 的 accept_key,
 /// 之后 文本/二进制原样回、Ping 回 Pong、Close 回 Close)。记录收到的请求头供断言
@@ -10208,12 +10102,8 @@ fn tcp_test_echo_server() -> String {
 }
 
 fn ws_app(tool: crate::toolbox::Tool) -> ShujingApp {
-    let mut app = hash_app(2);
+    let mut app = toolbox_app(tool);
     app.auto_connect_done = true;
-    {
-        let tb = &mut app.toolbox;
-        tb.tool = tool;
-    }
     app
 }
 
@@ -11678,248 +11568,7 @@ fn render_toolbox_img_loaded() {
     img.save(dir.join("toolbox_img_loaded.png")).expect("保存失败");
 }
 
-/// 工具箱导航:15 个工具逐个点击(真人路径:滚轮滚导航到目标可见再点)。
-/// 回归:视口底缘的"半行项"曾点击被 clip 静默吞掉(点了没反应),
-/// 现在悬停即滚入完整视野后再点。
-#[test]
-fn toolbox_nav_clicks_all_tools() {
-    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut app = hash_app(2);
-    app.auto_connect_done = true;
-    { let tb = &mut app.toolbox;
-        tb.tool = crate::toolbox::Tool::Codec;
-    }
-    let app = std::cell::RefCell::new(app);
-    let setup = std::cell::Cell::new(false);
-    let mut h = egui_kittest::Harness::builder()
-        .with_size(egui::vec2(1024.0, 640.0))
-        .with_pixels_per_point(2.0)
-        .build_state(
-            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
-                if !setup.get() {
-                    setup.set(true);
-                    ShujingApp::apply_fonts(ctx);
-                    crate::theme::set_dark(true);
-                    crate::theme::apply(ctx);
-                    return;
-                }
-                // 真机的 update() 每帧 feed_raw_wheel(smooth=raw,滚轮一步到位);
-                // 夹具直接调 draw_app 绕过了它,不补这行滚轮走 egui 默认分帧
-                ui_kit::scroll::feed_raw_wheel(ctx);
-                let mut b = app.borrow_mut();
-                draw_app(&mut b, ctx);
-            },
-            app,
-        );
-    h.run_steps(6);
-    type H = egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>;
-    let tool = |h: &H| match Some(&h.state().borrow().toolbox) {
-        Some(tb) => tb.tool,
-        _ => unreachable!(),
-    };
-    let names = [
-        ("Base64 / URL / Hex", crate::toolbox::Tool::Codec),
-        ("时间戳 ⇄ 日期", crate::toolbox::Tool::Timestamp),
-        ("UUID", crate::toolbox::Tool::Uuid),
-        ("测试数据", crate::toolbox::Tool::Faker),
-        ("JSON", crate::toolbox::Tool::Json),
-        ("哈希 / HMAC", crate::toolbox::Tool::Hash),
-        ("JWT", crate::toolbox::Tool::Jwt),
-        ("Cron 表达式", crate::toolbox::Tool::Cron),
-        ("正则测试", crate::toolbox::Tool::Regex),
-        ("SM4 国密", crate::toolbox::Tool::Sm4),
-        ("RSA", crate::toolbox::Tool::Rsa),
-        ("HTTP 客户端", crate::toolbox::Tool::Http),
-        ("WebSocket / TCP", crate::toolbox::Tool::Ws),
-        ("二维码", crate::toolbox::Tool::Qr),
-        ("图片转换", crate::toolbox::Tool::Img),
-    ];
-    // 滚轮一轮(指针悬在导航列上);滚轮后多画几帧让布局与树同步
-    let wheel = |h: &mut H| {
-        h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(295.0, 300.0)));
-        h.step();
-        h.input_mut().events.push(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -160.0),
-            modifiers: Default::default(),
-        });
-        h.step();
-        h.run_steps(3);
-    };
-    // 目标项完整落在导航列 clip 内才算"看得见、点得中"
-    let fully_visible = |h: &H, name: &str| -> Option<egui::Pos2> {
-        for n in h.query_all_by_label(name) {
-            if n.role() != egui::accesskit::Role::Button {
-                eprintln!("NAVDBG {name} skip role={:?}", n.role());
-                continue;
-            }
-            if let Some(b) = n.raw_bounds() {
-                let cy = (b.y0 + b.y1) / 2.0;
-                // 完整可见=整行落在工具箱导航列的 clip 内(顶≈45/底≈632,
-                // 滚到底时最后一项的行底恰=clip 底,故用 <=632.0)
-                if b.y1 <= 632.0 && b.y0 >= 45.0 {
-                    return Some(egui::pos2(((b.x0 + b.x1) / 2.0) as f32, cy as f32));
-                }
-                return None; // 找到了但不可见(半行或在视口外)
-            }
-        }
-        None
-    };
-    for (name, want) in names {
-        // 真人路径:目标看不见就滚,直到完整可见(悬停自动滚入会帮忙对准)
-        let mut center: Option<egui::Pos2> = None;
-        for _ in 0..30 {
-            h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(295.0, 300.0)));
-            h.step();
-            if let Some(c) = fully_visible(&h, name) {
-                center = Some(c);
-                break;
-            }
-            wheel(&mut h);
-        }
-        let center = center.unwrap_or_else(|| panic!("滚不进视口:{name}"));
-        // 真人点击:移指针 → 按下 → 松开
-        h.input_mut().events.push(egui::Event::PointerMoved(center));
-        h.step();
-        h.input_mut().events.push(egui::Event::PointerButton {
-            pos: center,
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: Default::default(),
-        });
-        h.step();
-        h.input_mut().events.push(egui::Event::PointerButton {
-            pos: center,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: Default::default(),
-        });
-        h.run_steps(2);
-        let got = tool(&h);
-        assert_eq!(got, want, "点击「{name}」后工具未切换(实际 {got:?})");
-    }
 
-    // 底缘半行项悬停即滚入:hover 一个视口外项后,它应完整可见(修复行为)
-    h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(295.0, 620.0)));
-    h.step();
-    h.run_steps(6);
-    // 指针处是可见项;把指针移到底缘最后一个可见项上,它自动居中滚入
-    // (这里直接验证:hover 后某项完整可见的断言,由上面逐项点击已覆盖;
-    // 此处补验滚到底后「图片转换」可完整点中)
-    let mut center = None;
-    for _ in 0..30 {
-        h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(295.0, 300.0)));
-        h.step();
-        if let Some(c) = fully_visible(&h, "图片转换") {
-            center = Some(c);
-            break;
-        }
-        wheel(&mut h);
-    }
-    assert!(center.is_some(), "滚不到底:「图片转换」始终不完整可见");
-}
-
-/// 回归核心:视口底缘的"半行项"点击曾被 clip 静默吞掉(点了没反应)。
-/// 修复=悬停半行项自动滚入完整视野。直接把指针压到半行项的可见部分上
-/// (不用滚轮),悬停应使其完整可见,随后点击应生效。
-#[test]
-fn toolbox_nav_hover_half_row_scrolls_in() {
-    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut app = hash_app(2);
-    app.auto_connect_done = true;
-    { let tb = &mut app.toolbox;
-        tb.tool = crate::toolbox::Tool::Codec;
-    }
-    let app = std::cell::RefCell::new(app);
-    let setup = std::cell::Cell::new(false);
-    let mut h = egui_kittest::Harness::builder()
-        .with_size(egui::vec2(1024.0, 640.0))
-        .with_pixels_per_point(2.0)
-        .build_state(
-            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
-                if !setup.get() {
-                    setup.set(true);
-                    ShujingApp::apply_fonts(ctx);
-                    crate::theme::set_dark(true);
-                    crate::theme::apply(ctx);
-                    return;
-                }
-                ui_kit::scroll::feed_raw_wheel(ctx);
-                let mut b = app.borrow_mut();
-                draw_app(&mut b, ctx);
-            },
-            app,
-        );
-    h.run_steps(6);
-    type H = egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>;
-    let tool = |h: &H| match Some(&h.state().borrow().toolbox) {
-        Some(tb) => tb.tool,
-        _ => unreachable!(),
-    };
-    let candidates = [
-        ("RSA", crate::toolbox::Tool::Rsa),
-        ("HTTP 客户端", crate::toolbox::Tool::Http),
-        ("WebSocket / TCP", crate::toolbox::Tool::Ws),
-    ];
-    let half_visible = |h: &H| -> Option<(String, egui::Pos2)> {
-        for (name, _) in candidates {
-            for n in h.query_all_by_label(name) {
-                if n.role() != egui::accesskit::Role::Button {
-                    continue;
-                }
-                if let Some(b) = n.raw_bounds() {
-                    let inter_top = b.y0.max(45.0);
-                    let inter_bottom = b.y1.min(632.0);
-                    if inter_bottom > inter_top && (b.y0 < 45.0 || b.y1 > 632.0) {
-                        let cy = (inter_top + inter_bottom) / 2.0;
-                        return Some((name.to_string(), egui::pos2(295.0, cy as f32)));
-                    }
-                }
-            }
-        }
-        None
-    };
-    let Some((name, press_at)) = half_visible(&h) else {
-        panic!("初始视口找不到半行项(640 高应露出 RSA 的半行)");
-    };
-    // 指针压到半行项的可见部分:悬停触发滚入
-    h.input_mut().events.push(egui::Event::PointerMoved(press_at));
-    h.run_steps(10);
-    let now_full = h.query_all_by_label(&name).into_iter().any(|n| {
-        n.role() == egui::accesskit::Role::Button
-            && n.raw_bounds().map_or(false, |b| b.y1 <= 632.0 && b.y0 >= 45.0)
-    });
-    assert!(now_full, "悬停半行项「{name}」后未滚入完整视野");
-    let b = h
-        .query_all_by_label(&name)
-        .into_iter()
-        .find(|n| n.role() == egui::accesskit::Role::Button)
-        .and_then(|n| n.raw_bounds())
-        .expect("滚入后找不到节点");
-    let center = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
-    h.input_mut().events.push(egui::Event::PointerMoved(center));
-    h.step();
-    h.input_mut().events.push(egui::Event::PointerButton {
-        pos: center,
-        button: egui::PointerButton::Primary,
-        pressed: true,
-        modifiers: Default::default(),
-    });
-    h.step();
-    h.input_mut().events.push(egui::Event::PointerButton {
-        pos: center,
-        button: egui::PointerButton::Primary,
-        pressed: false,
-        modifiers: Default::default(),
-    });
-    h.run_steps(2);
-    let want = match name.as_str() {
-        "RSA" => crate::toolbox::Tool::Rsa,
-        "HTTP 客户端" => crate::toolbox::Tool::Http,
-        _ => crate::toolbox::Tool::Ws,
-    };
-    assert_eq!(tool(&h), want, "半行项「{name}」滚入后点击未生效");
-}
 
 /// 英文模式下渲染一个工具页,落盘 toolbox_en_<name>.png,返回 (导航英文名是否可达,
 /// 节点树里的中文残留)。调用方负责持 RENDER_LOCK 与 english_scope。
@@ -11935,9 +11584,10 @@ fn english_toolbox_page(
 ) -> (bool, Vec<String>) {
     use egui_kittest::kittest::Queryable;
     let mut app = test_app(vec![], 0);
-    app.open_toolbox();
+    app.open_tool_tab(tool);
+    // 导航断言指侧栏工具树:展开它,树的工具行带同名字标签
+    app.toolbox_open = true;
     { let tb = &mut app.toolbox;
-        tb.tool = tool;
         fill(tb);
     }
     let app = std::cell::RefCell::new(app);
@@ -12740,11 +12390,10 @@ fn toolbox_pages_never_overflow_horizontally() {
     ];
     let shot = |tool: Tool, w: f32, h: f32, fill: Option<Fill>| {
         let mut app = test_app(vec![], 0);
-        app.open_toolbox();
+        app.open_tool_tab(tool);
         app.auto_connect_done = true;
         {
             let tb = &mut app.toolbox;
-            tb.tool = tool;
             if let Some(f) = fill {
                 f(tb);
             }
@@ -12838,8 +12487,7 @@ fn toolbox_dump_pngs() {
             }
         }
         let mut app = full_app("role");
-        app.open_toolbox();
-        app.toolbox.tool = tool;
+        app.open_tool_tab(tool);
         // 完整 draw(侧栏+标签条+工具页),比单画工具页更接近真机
         let cell = std::cell::RefCell::new(app);
         let setup_done = std::cell::Cell::new(false);

@@ -552,7 +552,9 @@ pub struct ShujingApp {
     /// 工具箱(单实例,不在标签页里;批次128 从 tablist 拆出)
     pub toolbox: crate::app::ToolboxTab,
     /// 工具箱视图开关:开时主区画工具箱(标签条仍画,点标签即离开)
-    pub toolbox_view: bool,
+    /// 工具箱组在侧栏的展开状态(默认收起:常驻可见,点开见工具树;
+    /// 仅本会话)
+    pub toolbox_open: bool,
     /// 上一帧的活动标签:变化即用户切换/新开了标签 → 自动离开工具箱视图
     pub last_active_tab: Option<usize>,
     pub plugin_manager_open: bool,
@@ -734,7 +736,7 @@ impl ShujingApp {
             plugin_run: None,
             query_history: None,
             toolbox: Default::default(),
-            toolbox_view: false,
+            toolbox_open: false,
             last_active_tab: None,
             plugin_manager_open: false,
             plugin_latest: None,
@@ -781,21 +783,18 @@ impl ShujingApp {
             Ok("plugins") => app.plugin_manager_open = true,
             // 工具箱哈希页(装机包真机自截图用)
             Ok("toolbox-hash") => {
-                app.open_toolbox();
-                app.toolbox_view = true;
-                app.toolbox.tool = crate::toolbox::Tool::Hash;
+                app.open_tool_tab(crate::toolbox::Tool::Hash);
+                app.toolbox_open = true;
                 app.toolbox.hash.input = "hello 数镜".into();
             }
             Ok("toolbox-faker") => {
-                app.open_toolbox();
-                app.toolbox_view = true;
-                app.toolbox.tool = crate::toolbox::Tool::Faker;
+                app.open_tool_tab(crate::toolbox::Tool::Faker);
+                app.toolbox_open = true;
                 app.toolbox.faker.rows = "8".into();
             }
             Ok("toolbox-img") => {
-                app.open_toolbox();
-                app.toolbox_view = true;
-                app.toolbox.tool = crate::toolbox::Tool::Img;
+                app.open_tool_tab(crate::toolbox::Tool::Img);
+                app.toolbox_open = true;
                 // 装机包真机全链路:SHUJING_IMG_SRC 加载源图进页面;
                 // SHUJING_IMG_SAVE 按页面默认参数(JPEG q85、等比宽 160)
                 // 真转换真写文件,供与 sips/直接调用逐字节对拍
@@ -818,9 +817,8 @@ impl ShujingApp {
                 }
             }
             Ok("toolbox-qr") => {
-                app.open_toolbox();
-                app.toolbox_view = true;
-                app.toolbox.tool = crate::toolbox::Tool::Qr;
+                app.open_tool_tab(crate::toolbox::Tool::Qr);
+                app.toolbox_open = true;
                 app.toolbox.qr.input =
                     "https://example.com/query?order=20261129&store=明日科技".into();
                 // 装机包真机全链路:给了 SHUJING_QR_SAVE 就按页面默认参数
@@ -841,8 +839,8 @@ impl ShujingApp {
                 }
             }
             Ok("toolbox-ws") => {
-                app.open_toolbox();
-                app.toolbox_view = true;
+                app.open_tool_tab(crate::toolbox::Tool::Ws);
+                app.toolbox_open = true;
                 // 装机包真机自截图:给了 SHUJING_WS_URL 就真连、真发
                 // (对手是本地起的手写 RFC 服务器),否则只展示表单
                 let url = std::env::var("SHUJING_WS_URL")
@@ -856,9 +854,8 @@ impl ShujingApp {
                 }
             }
             Ok("toolbox-rsa") => {
-                app.open_toolbox();
-                app.toolbox_view = true;
-                app.toolbox.tool = crate::toolbox::Tool::Rsa;
+                app.open_tool_tab(crate::toolbox::Tool::Rsa);
+                app.toolbox_open = true;
                 // 装机包自截图:现生成一对 2048 位密钥(发布版约百毫秒)
                 if let Ok(g) = shujing_core::rsa_tool::generate(2048) {
                     app.toolbox.rsa.private_key = g.private_pem;
@@ -867,9 +864,8 @@ impl ShujingApp {
                 app.toolbox.rsa.input = "数镜 RSA 加解密测试".into();
             }
             Ok("toolbox-http") => {
-                app.open_toolbox();
-                app.toolbox_view = true;
-                app.toolbox.tool = crate::toolbox::Tool::Http;
+                app.open_tool_tab(crate::toolbox::Tool::Http);
+                app.toolbox_open = true;
                 app.toolbox.http.method = 1; // POST
                 app.toolbox.http.url = "https://api.example.com/v1/users".into();
                 app.toolbox.http.headers = vec![
@@ -880,38 +876,33 @@ impl ShujingApp {
                 app.toolbox.http.body = r#"{"name":"张三","role":"admin"}"#.into();
             }
             Ok("toolbox-sm4") => {
-                app.open_toolbox();
-                app.toolbox_view = true;
-                app.toolbox.tool = crate::toolbox::Tool::Sm4;
+                app.open_tool_tab(crate::toolbox::Tool::Sm4);
+                app.toolbox_open = true;
                 app.toolbox.sm4.key = "0123456789abcdeffedcba9876543210".into();
                 app.toolbox.sm4.iv = "000102030405060708090a0b0c0d0e0f".into();
                 app.toolbox.sm4.input = "数镜 SM4 加解密测试".into();
             }
             Ok("toolbox-regex") => {
-                app.open_toolbox();
-                app.toolbox_view = true;
-                app.toolbox.tool = crate::toolbox::Tool::Regex;
+                app.open_tool_tab(crate::toolbox::Tool::Regex);
+                app.toolbox_open = true;
                 app.toolbox.regex.pattern = r"\b1[3-9]\d{9}\b".into();
                 app.toolbox.regex.text = "联系 13800138000 或 19912345678".into();
                 app.toolbox.regex.replacement = "[手机]".into();
             }
             Ok("toolbox-cron") => {
-                app.open_toolbox();
-                app.toolbox_view = true;
-                app.toolbox.tool = crate::toolbox::Tool::Cron;
+                app.open_tool_tab(crate::toolbox::Tool::Cron);
+                app.toolbox_open = true;
                 app.toolbox.cron.expr = "0 9 * * 1-5".into();
             }
             // Quartz 6 段真机自截图:秒级 + 末个工作日 + 周名/#
             Ok("toolbox-cron-quartz") => {
-                app.open_toolbox();
-                app.toolbox_view = true;
-                app.toolbox.tool = crate::toolbox::Tool::Cron;
+                app.open_tool_tab(crate::toolbox::Tool::Cron);
+                app.toolbox_open = true;
                 app.toolbox.cron.expr = "0 0 12 15W * ?".into();
             }
             Ok("toolbox-jwt") => {
-                app.open_toolbox();
-                app.toolbox_view = true;
-                app.toolbox.tool = crate::toolbox::Tool::Jwt;
+                app.open_tool_tab(crate::toolbox::Tool::Jwt);
+                app.toolbox_open = true;
                 app.toolbox.jwt.token = crate::toolbox::toolbox_jwt_sample_for_shot();
                 app.toolbox.jwt.key = "k".into();
             }
@@ -1538,8 +1529,23 @@ impl ShujingApp {
 
     /// 打开开发工具箱(批次128:不再占用标签页,主区切到工具箱视图;
     /// 点任意标签即离开)。单实例天然成立:状态就一份
-    pub fn open_toolbox(&mut self) {
-        self.toolbox_view = true;
+    /// 打开一个工具标签(批次131:工具箱是侧栏常驻树,每个工具独立标签;
+    /// 同一工具再点 = 激活已有标签)
+    pub fn open_tool_tab(&mut self, tool: crate::toolbox::Tool) {
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| matches!(t.kind, TabKind::Tool(x) if x == tool))
+        {
+            self.active_tab = i;
+        } else {
+            self.tabs.push(Tab {
+                id: format!("tool{}", rand_suffix()),
+                title: crate::toolbox::tool_name(tool).to_owned(),
+                kind: TabKind::Tool(tool),
+            });
+            self.active_tab = self.tabs.len() - 1;
+        }
     }
 
     /// 工具箱·文件摘要:进度每这么多字节报一次(大文件不至于每块一个事件)
@@ -2547,7 +2553,8 @@ impl ShujingApp {
             | TabKind::Designer(_)
             | TabKind::Redis(_)
             | TabKind::Er(_)
-            | TabKind::Ddl(_) => return None,
+            | TabKind::Ddl(_)
+            | TabKind::Tool(_) => return None,
         })
     }
 
@@ -3078,6 +3085,8 @@ impl ShujingApp {
                     TabKind::Mqtt(m) => m.conn_id.clone(),
                     TabKind::Kv(k) => k.conn_id.clone(),
                     TabKind::Session(s) => s.conn_id.clone(),
+                    // 工具页没有连接上下文;空串过不了 conn_can_query 的按 id 查找
+                    TabKind::Tool(_) => String::new(),
                 })
             })
             .filter(|cid| self.conn_can_query(cid));
@@ -3094,6 +3103,7 @@ impl ShujingApp {
             TabKind::Rabbit(_) => None,
             TabKind::Mqtt(_) => None,
             TabKind::Kv(_) => None,
+            TabKind::Tool(_) => None,
         });
         // 指定了连接(侧栏右键"新建查询")时,取侧栏展开的库;
         // 仅限无默认库的 MySQL 连接——有默认库的连接保持 None 走默认,
@@ -3206,6 +3216,8 @@ impl ShujingApp {
                 TabKind::Mqtt(m) => m.conn_id == conn_id,
                 TabKind::Kv(k) => k.conn_id == conn_id,
                 TabKind::Session(s) => s.conn_id == conn_id,
+                // 工具页不挂任何连接,关连接时不牵连
+                TabKind::Tool(_) => false,
             };
             if belongs {
                 if i < self.active_tab {
@@ -4992,6 +5004,8 @@ impl ShujingApp {
         let mut tabs = Vec::new();
         for t in &self.tabs {
             match &t.kind {
+                // 工具页不入会话(重启后从侧栏工具箱树重开)
+                TabKind::Tool(_) => {}
                 TabKind::Table(x) => tabs.push(SessionTab::Table {
                     conn: x.conn_id.clone(),
                     table: x.table.clone(),

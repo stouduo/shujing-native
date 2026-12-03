@@ -352,6 +352,7 @@ pub fn tab_glyph(ui: &mut Ui, kind: u8, color: egui::Color32, left: f32, center_
                 Stroke::new(1.2, color),
             ));
         }
+        12 => paint_icon(p, &crate::lucide::WAND, rect.center(), 12.0, color),
         _ => {
             let c = rect.center();
             let st = Stroke::new(1.1, color);

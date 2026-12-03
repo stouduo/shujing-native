@@ -957,6 +957,9 @@ pub enum TabKind {
     Kv(KvTab),
     /// 服务器会话面板(不参与会话恢复)
     Session(SessionsTab),
+    /// 工具箱单工具页(批次131:导航在侧栏树;输入状态在 ShujingApp.toolbox 的
+    /// 各子结构里,不参与会话恢复)
+    Tool(crate::toolbox::Tool),
     Ddl(DdlTab),
 }
 

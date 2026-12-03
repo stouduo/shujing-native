@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 工具条目:(分类, 名称)。分类只用于导航分组。文案随界面语言走,所以是函数不是 const
-fn tools() -> [(&'static str, &'static str, Tool); 15] {
+pub(crate) fn tools() -> [(&'static str, &'static str, Tool); 15] {
     [
         (ui_kit::t!("Encoding", "编解码"), "Base64 / URL / Hex", Tool::Codec),
         (
@@ -49,6 +49,15 @@ fn tools() -> [(&'static str, &'static str, Tool); 15] {
         (ui_kit::t!("Images", "图像"), ui_kit::t!("QR Code", "二维码"), Tool::Qr),
         (ui_kit::t!("Images", "图像"), ui_kit::t!("Image Converter", "图片转换"), Tool::Img),
     ]
+}
+
+/// 工具的显示名(标签页标题/侧栏树行共用)
+pub(crate) fn tool_name(tool: Tool) -> &'static str {
+    tools()
+        .iter()
+        .find(|(_, _, t)| *t == tool)
+        .map(|(_, n, _)| *n)
+        .unwrap_or("工具")
 }
 
 /// 工具页头:工具名(13.5 粗体)+ 一句话说明(muted)。全工具统一开头节奏,
@@ -576,58 +585,11 @@ pub enum Tool {
     Img,
 }
 
-pub fn draw_toolbox_view(ctx: &egui::Context, tab_id: &str, tb: &mut ToolboxTab) -> Vec<TabAction> {
+/// 工具标签页内容(批次131:导航迁去侧栏树,这里只画单个工具页——整页可滚,
+/// 内容整体限宽)。每个工具是独立 tab,状态共享在 ToolboxTab 的各子结构里
+pub fn draw_tool_tab(ctx: &egui::Context, tab_id: &str, tb: &mut ToolboxTab) -> Vec<TabAction> {
     let mut actions = Vec::new();
     theme::console_body_panel(ctx, |ui| {
-        // 左侧工具导航:工具到 12 个后最小窗高(640)放不下,整列要能滚
-        egui::SidePanel::left(format!("toolbox-nav-{tab_id}"))
-            .resizable(false)
-            .default_width(190.0)
-            .frame(egui::Frame::new().inner_margin(egui::Margin::ZERO))
-            .show_inside(ui, |ui| {
-                // 面板宽度取自上一帧的内容矩形(egui 的 PanelState 反馈)。滚动区会把父 ui
-                // 撑到整个可用宽度,面板就锁死在 default_width——所以先按菜单项的自然宽度
-                // 把滚动区框死,保住"面板贴合内容"的旧行为(浮动滚动条不占宽度)
-                let nav_w = theme::menu_items_width(ui, tools().iter().map(|(_, name, _)| *name));
-                ui.set_max_width(nav_w);
-                // auto_shrink 的顺序是 [横向, 纵向];宽度另有 max_width 钉死,这里只管纵向
-                egui::ScrollArea::vertical()
-                    .id_salt(format!("toolbox-nav-scroll-{tab_id}"))
-                    .auto_shrink([false, true])
-                    .max_width(nav_w)
-                    .show(ui, |ui| {
-                        ui.add_space(2.0);
-                        let mut last_cat = "";
-                        for (cat, name, tool) in tools() {
-                            if cat != last_cat {
-                                if !last_cat.is_empty() {
-                                    ui.add_space(8.0);
-                                    theme::hairline_top(ui);
-                                    ui.add_space(4.0);
-                                }
-                                ui.label(
-                                    RichText::new(cat)
-                                        .size(theme::fs_px(10.5))
-                                        .color(theme::c().muted),
-                                );
-                                ui.add_space(2.0);
-                                last_cat = cat;
-                            }
-                            let selected = tb.tool == tool;
-                            let resp = theme::menu_item_ex(ui, name, selected, false, true);
-                            // 视口底缘的项只露半行(clip 外的部分点击被 egui 静默吞掉,
-                            // 真人的手感是"点了没反应"):只有悬停在"没完整进入视野"的
-                            // 项上才滚入;完整可见的项不滚(指针穿过导航列不会乱跳)
-                            if resp.hovered() && !ui.clip_rect().contains_rect(resp.rect) {
-                                resp.scroll_to_me(Some(egui::Align::Center));
-                            }
-                            if resp.clicked() {
-                                tb.tool = tool;
-                            }
-                        }
-                    });
-            });
-
         // 右侧工具页:页面可能比窗口高(如 RSA 验签),整页要能滚——
         // console_body_panel 只是 CentralPanel,本身不滚
         ui.add_space(6.0);

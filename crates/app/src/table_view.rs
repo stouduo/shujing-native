@@ -646,6 +646,7 @@ pub(crate) fn draw_tabs(app: &mut ShujingApp, ctx: &egui::Context) {
                                 TabKind::Session(_) => 8,
                                 TabKind::Er(_) => 5,
                                 TabKind::Ddl(_) => 6,
+                                TabKind::Tool(_) => 12,
                             };
                             let renaming_now =
                                 rename.as_ref().map(|(ri, _)| *ri == i).unwrap_or(false);
@@ -1195,106 +1196,6 @@ pub(crate) fn draw_table_view(
     let mut toolbar_menu: Option<TabAction> = None;
     // 页面工具栏「导出」菜单选中的格式(0 CSV / 1 Excel / 2 SQL)
     let mut export: Option<u8> = None;
-    // ---- 内容头(34pt,DBX 式面包屑):连接 / 库 › 表 · 字段数与状态;右侧 表结构 / 编辑表结构
-    egui::TopBottomPanel::top("table_head")
-        .show_separator_line(false)
-        .exact_height(theme::content_head_h())
-        .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin {
-            left: 14,
-            right: 10,
-            top: 0,
-            bottom: 0,
-        }))
-        .show(ctx, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                // 面包屑:连接名 / 库 › 表(粗体)。窄窗口先省略连接名,表名必须留全
-                let compact_head = ui.available_width() < 760.0;
-                if !compact_head {
-                    if let Some(cn) = conns.iter().find(|c| c.id == tab.conn_id) {
-                        ui.label(RichText::new(&cn.name).size(theme::fs_px(12.0)).color(p.text2));
-                        ui.label(RichText::new("/").size(theme::fs_px(12.0)).color(p.muted));
-                    }
-                }
-                if let Some(db) = tab.database.as_deref().filter(|d| !d.is_empty()) {
-                    ui.label(RichText::new(db).size(theme::fs_px(12.0)).color(p.text2));
-                    ui.label(RichText::new("›").size(theme::fs_px(12.0)).color(p.muted));
-                }
-                ui.add(
-                    egui::Label::new(theme::strong(&tab.table, theme::fs_header()).color(p.text))
-                        .truncate(),
-                );
-                // 字段数 + 状态提示(只读 / 可双击编辑 / 读取中)
-                let fields = tab
-                    .columns
-                    .iter()
-                    .filter(|c| !tab.hidden_cols.contains(c))
-                    .count();
-                let state = if tab.pk_loaded && tab.pk_cols.is_empty() {
-                    match tab.total {
-                        Some(t) => {
-                            ui_kit::tf!("{} rows", "共 {} 行", icons::thousands(t))
-                        }
-                        None => ui_kit::t!("Read-only", "只读").to_string(),
-                    }
-                } else if !tab.pk_loaded {
-                    ui_kit::t!("Loading structure…", "读取结构中…").to_string()
-                } else {
-                    // 可编辑是常态,不写出来(以前这里常驻"双击编辑 · 有主键")
-                    String::new()
-                };
-                ui.label(
-                    RichText::new(format!(
-                        "{} {}",
-                        fields,
-                        ui_kit::t!("fields", "字段")
-                    ))
-                    .size(theme::fs_px(11.5))
-                    .color(p.muted),
-                );
-                if !compact_head && !state.is_empty() {
-                    ui.label(RichText::new(format!("· {state}")).size(theme::fs_px(11.5)).color(p.muted));
-                }
-                if let Some(err) = &tab.error {
-                    ui.label(RichText::new(icons::clip(err, 60)).size(theme::fs_px(11.5)).color(p.red))
-                        .tip(err);
-                }
-                if tab.loading {
-                    ui.add(egui::Spinner::new().size(theme::fs_px(11.0)).color(p.muted));
-                }
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    // 这两个入口以前只在侧栏右键菜单里:表页直达。文案与侧栏右键菜单统一叫
-                    // "设计表"(此前这里叫"编辑表结构"、结构页叫"设计",同一功能三种叫法)
-                    if theme::tool_button(
-                        ui,
-                        Some(&icons::PENCIL_RULER),
-                        ui_kit::t!("Design Table", "设计表"),
-                        "",
-                    ) {
-                        actions.push(TabAction::OpenDesigner {
-                            conn_id: tab.conn_id.clone(),
-                            table: tab.table.clone(),
-                            database: tab.database.clone(),
-                        });
-                    }
-                    if theme::tool_button(
-                        ui,
-                        Some(&icons::TABLE_PROPS),
-                        ui_kit::t!("Structure", "表结构"),
-                        "",
-                    ) {
-                        actions.push(TabAction::OpenStructure {
-                            conn_id: tab.conn_id.clone(),
-                            table: tab.table.clone(),
-                            database: tab.database.clone(),
-                        });
-                    }
-                });
-            });
-        });
-
     // ---- 查询栏(36pt,DBX 式):WHERE / ORDER BY 芯片 + 快速筛选;右侧 更多/刷新/新增行/保存/丢弃
     egui::TopBottomPanel::top("table_querybar")
         .show_separator_line(false)
@@ -1393,6 +1294,32 @@ pub(crate) fn draw_table_view(
                                 tab_id: tab_id_s.clone(),
                             });
                         }
+                    }
+                    // 表结构 / 设计表(批次131:从表格上方的独立行并入本工具栏,
+                    // 消掉"上下两条工具栏"的怪观感;右到左布局,排脏状态按钮左边)
+                    if theme::tool_button(
+                        ui,
+                        Some(&icons::PENCIL_RULER),
+                        ui_kit::t!("Design Table", "设计表"),
+                        "",
+                    ) {
+                        actions.push(TabAction::OpenDesigner {
+                            conn_id: tab.conn_id.clone(),
+                            table: tab.table.clone(),
+                            database: tab.database.clone(),
+                        });
+                    }
+                    if theme::tool_button(
+                        ui,
+                        Some(&icons::TABLE_PROPS),
+                        ui_kit::t!("Structure", "表结构"),
+                        "",
+                    ) {
+                        actions.push(TabAction::OpenStructure {
+                            conn_id: tab.conn_id.clone(),
+                            table: tab.table.clone(),
+                            database: tab.database.clone(),
+                        });
                     }
                     let conn_is_mongo = conns
                         .iter()
@@ -1650,6 +1577,29 @@ pub(crate) fn draw_table_view(
             theme::hairline_top(ui);
             ui.horizontal_centered(|ui| {
                 let compact_footer = ui.available_width() < 1000.0;
+                // 面包屑(批次131:从表格上方的独立行并入状态栏):连接 / 库 › 表;
+                // 错误与加载中一并挪来——原内容头整行删除,表格上方只剩一条工具栏
+                if !compact_footer {
+                    if let Some(cn) = conns.iter().find(|c| c.id == tab.conn_id) {
+                        ui.label(RichText::new(&cn.name).size(theme::fs_px(11.5)).color(p.muted));
+                        ui.label(RichText::new("/").size(theme::fs_px(11.5)).color(p.muted));
+                    }
+                }
+                if let Some(db) = tab.database.as_deref().filter(|d| !d.is_empty()) {
+                    ui.label(RichText::new(db).size(theme::fs_px(11.5)).color(p.muted));
+                    ui.label(RichText::new("›").size(theme::fs_px(11.5)).color(p.muted));
+                }
+                ui.label(RichText::new(&tab.table).size(theme::fs_px(11.5)).color(p.text));
+                if let Some(err) = &tab.error {
+                    let resp = ui.label(
+                        RichText::new(icons::clip(err, 60)).size(theme::fs_px(11.5)).color(p.red),
+                    );
+                    resp.tip(err.clone());
+                }
+                if tab.loading {
+                    ui.add(egui::Spinner::new().size(theme::fs_px(11.0)).color(p.muted));
+                }
+                theme::vsep(ui);
                 // 固定宽度槽位:COUNT(*) 异步到达时文本从"行数未知"变"共 1,234,567 行",
                 // 若随内容伸缩会把右侧「每页 N ▾/清除筛选」顶走几十 px——按压中的
                 // 点击落空。固定槽位,文本左对齐画在槽内
@@ -6570,14 +6520,6 @@ impl eframe::App for ShujingApp {
         self.draw_sidebar_panel(ctx);
         draw_tabs(self, ctx);
 
-        // 内容(工具箱视图优先:它不在标签页里,标签条上没有它——点任意标签即离开)
-        if self.toolbox_view {
-            let actions = crate::toolbox::draw_toolbox_view(ctx, "toolbox", &mut self.toolbox);
-            for a in actions {
-                execute_tab_action(self, ctx, a);
-            }
-            return;
-        }
         if self.tabs.is_empty() {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(theme::c().bg))
@@ -6700,6 +6642,12 @@ impl eframe::App for ShujingApp {
                 TabKind::Kv(k) => crate::kv_console::draw_kv_view(ctx, &tab_id, k),
                 TabKind::Session(s) => crate::sessions::draw_sessions_view(ctx, &tab_id, s),
                 TabKind::Ddl(d) => structure::draw_ddl_view(ctx, &tab_id, d),
+                TabKind::Tool(tool) => {
+                    // 状态共享在各工具子结构;tab 只记录"画哪个工具"
+                    self.toolbox.tool = *tool;
+                    let tb = &mut self.toolbox;
+                    crate::toolbox::draw_tool_tab(ctx, &tab_id, tb)
+                }
             };
             for a in actions {
                 execute_tab_action(self, ctx, a);
