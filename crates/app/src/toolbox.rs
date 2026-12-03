@@ -170,7 +170,8 @@ fn text_w(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
 
 /// theme::button 按钮的自然宽度(左右各 13px 内边距 + 12.5 粗体文字)
 fn button_w(ui: &egui::Ui, label: &str) -> f32 {
-    26.0 + text_w(ui, label, theme::bold(12.5))
+    // 按钮字重已改常规(批次130),量宽必须用同一字体,不然并排放不下
+    26.0 + text_w(ui, label, egui::FontId::proportional(theme::fs_px(13.0)))
 }
 
 /// 横排里的字段标签:自然宽度(tool_label 会占满所在列的宽度,横排里不能用)

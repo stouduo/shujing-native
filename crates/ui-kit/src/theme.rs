@@ -45,7 +45,7 @@
 
 use egui::{style::Selection, Color32, FontFamily, FontId, RichText, Stroke, TextStyle};
 
-/// 粗体家族(原型标题/连接名/按钮一律半粗以上)
+/// 粗体家族(标题/连接名/表单标签;按钮已改常规字重,CPUI 同款)
 pub const BOLD: &str = "bold";
 /// 等宽粗体家族(表头等)
 pub const MONO_BOLD: &str = "mono-bold";
@@ -848,8 +848,9 @@ pub fn apply(ctx: &egui::Context) {
     w.hovered.fg_stroke = Stroke::new(1.0, p.text);
     w.hovered.bg_stroke = Stroke::NONE;
     w.hovered.corner_radius = egui::CornerRadius::same(radius_ctrl() as u8);
-    w.active.bg_fill = tint(p.accent, 56);
-    w.active.weak_bg_fill = tint(p.accent, 56);
+    // CPUI 按下态 = 向悬停色再暗一点,不用强调色底
+    w.active.bg_fill = p.hover;
+    w.active.weak_bg_fill = p.hover;
     w.active.fg_stroke = Stroke::new(1.0, p.text);
     w.active.bg_stroke = Stroke::NONE;
     w.active.corner_radius = egui::CornerRadius::same(radius_ctrl() as u8);
@@ -861,7 +862,7 @@ pub fn apply(ctx: &egui::Context) {
 
     style.spacing.item_spacing = m.item_gap;
     style.spacing.button_padding = m.button_padding;
-    style.spacing.menu_margin = egui::Margin::symmetric(6, 5);
+    style.spacing.menu_margin = egui::Margin::same(4);
     style.spacing.interact_size.y = m.interact_h;
     style.spacing.scroll = thin_scroll(&p);
     style.spacing.text_edit_width = 220.0;
@@ -882,17 +883,18 @@ fn thin_scroll(p: &Palette) -> egui::style::ScrollStyle {
     let mut s = egui::style::ScrollStyle::thin();
     s.floating = true;
     s.bar_width = 8.0;
-    s.floating_width = 5.0;
+    // CPUI 滚动条:文字色、6px 覆盖式,静止低透明可见,悬停加深
+    s.floating_width = 6.0;
     s.handle_min_length = 24.0;
     s.bar_inner_margin = 3.0;
     s.bar_outer_margin = 0.0;
     s.floating_allocated_width = 0.0;
-    s.foreground_color = false;
-    s.dormant_handle_opacity = 0.0;
+    s.foreground_color = true;
+    s.dormant_handle_opacity = 0.28;
     s.dormant_background_opacity = 0.0;
-    s.active_handle_opacity = 0.55;
+    s.active_handle_opacity = 0.5;
     s.active_background_opacity = 0.12;
-    s.interact_handle_opacity = 0.55;
+    s.interact_handle_opacity = 0.5;
     s.interact_background_opacity = 0.12;
     let _ = p;
     s
@@ -944,24 +946,25 @@ pub enum BtnKind {
     Success,
     /// 系统红填充(危险操作)
     Danger,
-    /// 描边(次要操作,如"刷新")
+    /// 次要操作(CPUI Secondary:灰底无边框,如"刷新")
     Secondary,
 }
 
 impl BtnKind {
-    fn colors(self) -> (Color32, Color32, Option<(Color32, Color32)>) {
+    /// (底色, 字色):一律无边框无阴影(CPUI 按钮)
+    fn colors(self) -> (Color32, Color32) {
         let p = c();
         match self {
-            BtnKind::Primary => (p.accent, p.primary_fg, None),
+            BtnKind::Primary => (p.primary_bg, p.primary_fg),
             BtnKind::Success => {
                 if is_dark() {
-                    (p.green, Color32::from_rgb(0x04, 0x1f, 0x14), None)
+                    (p.green, Color32::from_rgb(0x04, 0x1f, 0x14))
                 } else {
-                    (p.green, Color32::WHITE, None)
+                    (p.green, Color32::WHITE)
                 }
             }
-            BtnKind::Danger => (p.red, Color32::WHITE, None),
-            BtnKind::Secondary => (p.bg, p.text2, Some((p.border, p.muted))),
+            BtnKind::Danger => (p.red, Color32::WHITE),
+            BtnKind::Secondary => (secondary_bg(), p.text),
         }
     }
 }
@@ -991,33 +994,22 @@ pub fn button_ex(
     height: f32,
     min_width: Option<f32>,
 ) -> egui::Response {
-    let (fill, fg, stroke) = kind.colors();
+    let (fill, fg) = kind.colors();
     let p = c();
-    let main_font = bold(12.5);
-    let sub_font = bold(11.0);
-    let (sub_color, stroke_color) = match stroke {
-        Some((border, sub)) => (sub, border),
-        None => {
-            let sub = match kind {
-                BtnKind::Primary => {
-                    if is_dark() {
-                        tint(p.primary_fg, 150)
-                    } else {
-                        tint(p.primary_fg, 160)
-                    }
-                }
-                BtnKind::Danger => tint(Color32::WHITE, 170),
-                BtnKind::Success => {
-                    if is_dark() {
-                        tint(Color32::BLACK, 130)
-                    } else {
-                        tint(Color32::WHITE, 170)
-                    }
-                }
-                _ => p.muted,
-            };
-            (sub, Color32::TRANSPARENT)
+    // CPUI 按钮是常规字重,不是粗体
+    let main_font = FontId::proportional(fs_px(13.0));
+    let sub_font = FontId::proportional(fs_px(11.0));
+    let sub_color = match kind {
+        BtnKind::Primary => tint(p.primary_fg, 150),
+        BtnKind::Danger => tint(Color32::WHITE, 170),
+        BtnKind::Success => {
+            if is_dark() {
+                tint(Color32::BLACK, 130)
+            } else {
+                tint(Color32::WHITE, 170)
+            }
         }
+        _ => p.muted,
     };
     let main_g =
         ui.painter()
@@ -1041,37 +1033,31 @@ pub fn button_ex(
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
     });
     let painter = ui.painter();
-    let hovered = resp.hovered();
-    let pressed = resp.is_pointer_button_down_on();
-    let fill_now = if hovered {
+    let enabled = ui.is_enabled();
+    let hovered = resp.hovered() && enabled;
+    let pressed = resp.is_pointer_button_down_on() && enabled;
+    // CPUI:悬停往亮(深色)/往暗(浅色)推 16%,按下再暗一档;禁用整颗向背景退 50%
+    let drift = if is_dark() { Color32::WHITE } else { Color32::BLACK };
+    let fill_now = if !enabled {
+        mix(fill, p.bg, 0.5)
+    } else if pressed {
+        mix(fill, Color32::BLACK, 0.24)
+    } else if hovered {
         if fill == Color32::TRANSPARENT {
             p.hover
-        } else if kind == BtnKind::Primary && !is_dark() {
-            // 浅色主题的近黑主按钮:悬停应提亮(DBX 同款),乘法变暗会糊成一团
-            fill.linear_multiply(1.6)
         } else {
-            fill.linear_multiply(0.92)
+            mix(fill, drift, 0.16)
         }
-    } else if pressed {
-        fill.linear_multiply(0.85)
     } else {
         fill
     };
     painter.rect_filled(rect, egui::CornerRadius::same(radius_ctrl() as u8), fill_now);
-    if stroke_color != Color32::TRANSPARENT {
-        painter.rect_stroke(
-            rect,
-            egui::CornerRadius::same(radius_ctrl() as u8),
-            Stroke::new(1.0, if hovered { p.hover } else { stroke_color }),
-            egui::StrokeKind::Inside,
-        );
-    }
     let cy = rect.center().y;
     let mut x = rect.left() + pad_x;
     painter.galley(
         egui::pos2(x, cy - main_g.size().y / 2.0),
         main_g.clone(),
-        fg,
+        if enabled { fg } else { mix(fg, p.bg, 0.5) },
     );
     x += main_g.size().x;
     if let (Some(g), Some(s)) = (&sub_g, shortcut) {
@@ -1102,13 +1088,18 @@ pub fn checkbox(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> egui::Res
         egui::Vec2::splat(15.0),
     );
     let (fill, stroke, fg) = if !enabled {
-        (p.bg, p.border, p.muted)
+        (p.input_bg, p.border, p.muted)
     } else if *checked {
         (p.accent, p.accent, Color32::WHITE)
     } else {
         (
-            p.bg,
-            if resp.hovered() { p.accent } else { p.border },
+            // CPUI:未选中的框 = surface 底 + border_strong 描边,悬停向次文字色混一半
+            p.input_bg,
+            if resp.hovered() {
+                mix(border_strong(), p.text2, 0.5)
+            } else {
+                border_strong()
+            },
             p.text2,
         )
     };
@@ -1122,7 +1113,7 @@ pub fn checkbox(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> egui::Res
     );
     if *checked {
         let c = box_rect.center();
-        let st = egui::Stroke::new(1.6, fg);
+        let st = egui::Stroke::new(1.8, fg);
         ui.painter().line_segment(
             [egui::pos2(c.x - 3.4, c.y), egui::pos2(c.x - 0.8, c.y + 2.6)],
             st,
@@ -1241,7 +1232,7 @@ pub fn form_row<R>(
     .inner
 }
 
-/// 表单分区 tab(DBX 式分段:选中项淡底)。返回当前选中的下标
+/// 表单分区 tab(CPUI 分段式:muted 井 + 浮起的 surface 卡)。返回当前选中的下标
 pub fn form_tabs(ui: &mut egui::Ui, tabs: &[&str], selected: &mut usize) -> usize {
     let p = c();
     // 必须给定矩形:不给的话子区域会吃掉父区域的全部可用高度,把弹窗撑成整屏高
@@ -1254,31 +1245,56 @@ pub fn form_tabs(ui: &mut egui::Ui, tabs: &[&str], selected: &mut usize) -> usiz
             ))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().item_spacing.x = 0.0;
+            // 先量各段宽,再整行一次分配;交互用 ui.interact 补(卡比井小 3px)
+            let widths: Vec<f32> = tabs
+                .iter()
+                .map(|t| {
+                    ui.painter()
+                        .layout_no_wrap(
+                            (*t).to_owned(),
+                            egui::FontId::proportional(fs_px(12.5)),
+                            Color32::PLACEHOLDER,
+                        )
+                        .size()
+                        .x
+                        + 20.0
+                })
+                .collect();
+            let well_pad = 3.0;
+            let gap = 4.0;
+            let total = widths.iter().sum::<f32>()
+                + gap * tabs.len().saturating_sub(1) as f32
+                + well_pad * 2.0;
+            let (row, _) = ui.allocate_exact_size(egui::vec2(total, ctrl_h()), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(row, egui::CornerRadius::same(radius_small() as u8), p.hover);
+            let mut x = row.left() + well_pad;
             for (i, t) in tabs.iter().enumerate() {
                 let on = i == *selected;
-                let color = if on { p.text } else { p.text2 };
-                let g = ui
-                    .painter()
-                    .layout_no_wrap((*t).to_owned(), egui::FontId::proportional(fs_px(12.5)), color);
-                // 先铺底再画字:底色若画在 Button 之后会把文字盖住
-                let (rect, r) = ui.allocate_exact_size(
-                    egui::vec2(g.size().x + 16.0, ctrl_h()),
-                    egui::Sense::click(),
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(x, row.top() + well_pad),
+                    egui::vec2(widths[i], ctrl_h() - well_pad * 2.0),
                 );
+                x += widths[i] + gap;
+                let r = ui.interact(rect, egui::Id::new(("form-tab", i, *t)), egui::Sense::click());
                 // 手绘分段补无障碍标签:读屏器可读,kittest 可按标签点分段
-                r.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t)
-                });
-                if on || r.hovered() {
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t));
+                if on {
                     ui.painter().rect_filled(
                         rect,
-                        egui::CornerRadius::same(radius_ctrl() as u8),
-                        if on { p.hover } else { tint(p.text, 10) },
+                        egui::CornerRadius::same(radius_small() as u8),
+                        p.elevated,
                     );
                 }
+                let color = if on || r.hovered() { p.text } else { p.text2 };
+                let g = ui.painter().layout_no_wrap(
+                    (*t).to_owned(),
+                    egui::FontId::proportional(fs_px(12.5)),
+                    color,
+                );
                 ui.painter().galley(
-                    egui::pos2(rect.left() + 8.0, rect.center().y - g.size().y / 2.0),
+                    egui::pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0),
                     g,
                     color,
                 );
@@ -1403,25 +1419,30 @@ pub fn field_hint_en(
         });
     }
     if resp.has_focus() {
-        // 聚焦态:1.5px 强调色描边 + 2px 淡外圈。此前外圈 3px@40% 太重,
-        // 被当成报错/错误框
+        // 聚焦态(CPUI):1px 强调色描边 + 贴框外侧一圈 ring。ring 曾用 3px@40%,
+        // 被当成报错框瘦身到 2px;这里保持 2px,颜色用 ring_color(强调色 40%/28%)
         ui.painter().rect_stroke(
             rect.expand(2.0),
-            egui::CornerRadius::same(radius_card() as u8),
-            Stroke::new(2.0, tint(p.accent, 50)),
+            egui::CornerRadius::same(radius_ctrl() as u8 + 2),
+            Stroke::new(2.0, ring_color()),
             egui::StrokeKind::Inside,
         );
         ui.painter().rect_stroke(
             rect,
             egui::CornerRadius::same(radius_ctrl() as u8),
-            Stroke::new(1.5, p.accent),
+            Stroke::new(1.0, p.accent),
             egui::StrokeKind::Inside,
         );
     } else {
+        let bc = if ui.rect_contains_pointer(rect) {
+            border_strong()
+        } else {
+            p.border
+        };
         ui.painter().rect_stroke(
             rect,
             egui::CornerRadius::same(radius_ctrl() as u8),
-            Stroke::new(1.0, p.border),
+            Stroke::new(1.0, bc),
             egui::StrokeKind::Inside,
         );
     }
@@ -1489,11 +1510,22 @@ pub fn multiline_box_hinted(
             },
         )
         .inner;
-    let st = if resp.has_focus() {
-        Stroke::new(1.5, p.accent)
+    let (st, ring) = if resp.has_focus() {
+        (Stroke::new(1.0, p.accent), true)
+    } else if ui.rect_contains_pointer(rect) {
+        (Stroke::new(1.0, border_strong()), false)
     } else {
-        Stroke::new(1.0, p.border)
+        (Stroke::new(1.0, p.border), false)
     };
+    if ring {
+        // 聚焦圈:贴框外侧 2px ring(同 field_hint_en;3px 曾被当成报错框)
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            egui::CornerRadius::same(radius_ctrl() as u8 + 2),
+            Stroke::new(2.0, ring_color()),
+            egui::StrokeKind::Inside,
+        );
+    }
     ui.painter().rect_stroke(
         rect,
         egui::CornerRadius::same(radius_ctrl() as u8),
@@ -1552,11 +1584,22 @@ pub fn code_box(
             },
         )
         .inner;
-    let st = if resp.has_focus() {
-        Stroke::new(1.5, p.accent)
+    let (st, ring) = if resp.has_focus() {
+        (Stroke::new(1.0, p.accent), true)
+    } else if ui.rect_contains_pointer(rect) {
+        (Stroke::new(1.0, border_strong()), false)
     } else {
-        Stroke::new(1.0, p.border)
+        (Stroke::new(1.0, p.border), false)
     };
+    if ring {
+        // 聚焦圈:贴框外侧 2px ring(同 field_hint_en;3px 曾被当成报错框)
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            egui::CornerRadius::same(radius_ctrl() as u8 + 2),
+            Stroke::new(2.0, ring_color()),
+            egui::StrokeKind::Inside,
+        );
+    }
     ui.painter().rect_stroke(
         rect,
         egui::CornerRadius::same(radius_ctrl() as u8),
@@ -1707,10 +1750,18 @@ fn input_with_icon(
             },
         )
         .inner;
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            egui::CornerRadius::same(radius_ctrl() as u8 + 2),
+            Stroke::new(2.0, ring_color()),
+            egui::StrokeKind::Inside,
+        );
+    }
     let border = if resp.has_focus() {
         p.accent
-    } else if !card {
-        p.border
+    } else if ui.rect_contains_pointer(rect) {
+        border_strong()
     } else {
         p.border
     };
@@ -1743,18 +1794,19 @@ pub fn select(
 
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::click());
     let painter = ui.painter();
-    painter.rect_filled(rect, egui::CornerRadius::same(radius_ctrl() as u8), p.bg);
+    // CPUI:闭合控件 = 输入框同款(surface 底);悬停换实描边,展开才亮强调色边
+    painter.rect_filled(rect, egui::CornerRadius::same(radius_ctrl() as u8), p.input_bg);
+    let edge = if opened {
+        p.accent
+    } else if resp.hovered() {
+        border_strong()
+    } else {
+        p.border
+    };
     painter.rect_stroke(
         rect,
         egui::CornerRadius::same(radius_ctrl() as u8),
-        Stroke::new(
-            1.0,
-            if resp.hovered() || opened {
-                p.accent
-            } else {
-                p.border
-            },
-        ),
+        Stroke::new(1.0, edge),
         egui::StrokeKind::Inside,
     );
     let shown = options
@@ -1775,22 +1827,17 @@ pub fn select(
         egui::FontId::proportional(fs_px(13.0)),
         if placeholder { p.muted } else { p.text },
     );
-    let tri = egui::pos2(rect.right() - 14.0, rect.center().y - 1.0);
-    let s3 = 3.2;
-    let pts: Vec<egui::Pos2> = if opened {
-        vec![
-            egui::pos2(tri.x - s3, tri.y + s3 / 2.0),
-            egui::pos2(tri.x + s3, tri.y + s3 / 2.0),
-            egui::pos2(tri.x, tri.y - s3),
-        ]
-    } else {
-        vec![
-            egui::pos2(tri.x - s3, tri.y - s3 / 2.0),
-            egui::pos2(tri.x + s3, tri.y - s3 / 2.0),
-            egui::pos2(tri.x, tri.y + s3),
-        ]
-    };
-    painter.add(egui::Shape::convex_polygon(pts, p.muted, Stroke::NONE));
+    // CPUI 的折线箭头(≈10×6、1.5px),不是实心三角;颜色随次文字
+    let cx = rect.right() - 14.0;
+    let cy = rect.center().y;
+    let (hw, hh) = (5.0, 3.0);
+    let dir = if opened { -1.0 } else { 1.0 };
+    let a = egui::pos2(cx - hw, cy - dir * hh);
+    let b = egui::pos2(cx, cy + dir * hh);
+    let cc = egui::pos2(cx + hw, cy - dir * hh);
+    let chev = Stroke::new(1.5, p.text2);
+    painter.line_segment([a, b], chev);
+    painter.line_segment([b, cc], chev);
 
     if resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
@@ -1954,21 +2001,31 @@ pub fn menu_item_rich_ex(ui: &mut egui::Ui, label: RichText, selected: bool, ena
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(row_w, 24.0), sense);
     let hot = enabled && resp.hovered();
-    if selected {
-        ui.painter()
-            .rect_filled(rect, egui::CornerRadius::same(radius_small() as u8), tint(p.accent, 48));
-    } else if hot {
+    if hot {
         ui.painter()
             .rect_filled(rect, egui::CornerRadius::same(radius_small() as u8), p.hover);
     }
-    // 富文本原色不取(RichText 无 getter):非悬停统一 text2,与 menu_item 同节奏
-    let color = if !enabled {
-        p.muted
-    } else if selected || hot {
-        p.text
-    } else {
-        p.text2
-    };
+    // CPUI:选中项不出底色,在左留白里画强调色勾(12px 留白容得下,文字不动)
+    if selected {
+        let cy = rect.center().y;
+        let st = egui::Stroke::new(1.5, p.accent);
+        ui.painter().line_segment(
+            [
+                egui::pos2(rect.left() + 4.4, cy),
+                egui::pos2(rect.left() + 7.0, cy + 2.6),
+            ],
+            st,
+        );
+        ui.painter().line_segment(
+            [
+                egui::pos2(rect.left() + 7.0, cy + 2.6),
+                egui::pos2(rect.left() + 11.4, cy - 2.9),
+            ],
+            st,
+        );
+    }
+    // 富文本原色不取(RichText 无 getter):统一全文字色,与 menu_item 同节奏
+    let color = if !enabled { p.muted } else { p.text };
     ui.painter().text(
         egui::pos2(rect.left() + 12.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -2020,21 +2077,36 @@ pub fn menu_item_ex(
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(row_w, 24.0), sense);
     let hot = enabled && resp.hovered();
-    if selected {
-        ui.painter()
-            .rect_filled(rect, egui::CornerRadius::same(radius_small() as u8), tint(p.accent, 48));
-    } else if hot {
+    if hot {
         ui.painter()
             .rect_filled(rect, egui::CornerRadius::same(radius_small() as u8), p.hover);
+    }
+    // CPUI:选中项不出底色,在左留白里画强调色勾(12px 留白容得下,文字不动)
+    if selected {
+        let cy = rect.center().y;
+        let st = egui::Stroke::new(1.5, p.accent);
+        ui.painter().line_segment(
+            [
+                egui::pos2(rect.left() + 4.4, cy),
+                egui::pos2(rect.left() + 7.0, cy + 2.6),
+            ],
+            st,
+        );
+        ui.painter().line_segment(
+            [
+                egui::pos2(rect.left() + 7.0, cy + 2.6),
+                egui::pos2(rect.left() + 11.4, cy - 2.9),
+            ],
+            st,
+        );
     }
     let text = if !enabled {
         p.muted
     } else if danger {
         p.red
-    } else if selected || hot {
-        p.text
     } else {
-        p.text2
+        // CPUI 菜单文字就是全文字色,不用次级灰
+        p.text
     };
     ui.painter().text(
         egui::pos2(rect.left() + 12.0, rect.center().y),
@@ -2052,9 +2124,9 @@ pub fn menu_item_ex(
 /// 统一弹窗骨架:iOS sheet 式(标题行 + 发丝线 + 内容 + 发丝线 + 底栏)
 pub fn modal_frame() -> egui::Frame {
     egui::Frame::new()
-        .fill(c().panel)
+        .fill(c().elevated)
         .stroke(Stroke::new(1.0, c().border))
-        .corner_radius(egui::CornerRadius::same(12))
+        .corner_radius(egui::CornerRadius::same(10))
         .inner_margin(egui::Margin {
             left: 20,
             right: 20,
