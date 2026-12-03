@@ -4,6 +4,7 @@
 //! 交互也与表数据页同一套(键盘/粘贴/焦点锁的辅助函数放在这里,两处共用):
 //! 点/拖/⇧ 矩形选区,方向键/Tab/翻页移动,⌘C 复制、⌘A 全选,右键复制菜单,
 //! 双击/回车查看完整内容;可编辑结果集另有回车编辑、⌘V 粘贴、Delete 置 NULL。
+use ui_kit::theme::RespTip;
 
 use crate::theme;
 use egui::{Color32, Sense};
@@ -924,7 +925,7 @@ fn draw_grid(
                             tip.push('\n');
                             tip.push_str(cm);
                         }
-                        resp.clone().on_hover_text(tip);
+                        resp.clone().tip(tip);
                         grid_header_freeze_menu(&resp, vw, vis.len(), frozen, grid_id);
                     });
                 }

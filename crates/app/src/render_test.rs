@@ -10472,6 +10472,59 @@ fn toolbox_ws_states() {
     assert!(ws_rows(&t).iter().any(|r| r.starts_with("← 二进制 9 B raw bytes")), "{:?}", ws_rows(&t));
 }
 
+/// 反色气泡:悬停后弹出的气泡底应是文字色(反色),不再是弹层的 surface 底。
+/// tip 是盖在 Frame::popup 上的自绘底,框架本身没改——盖的位置/尺寸不对就会
+/// 漏出弹层底色,这里直接按像素验:气泡行应有横向 ≥30px 的"文字色"连续段
+#[test]
+fn tooltip_is_inverted() {
+    use ui_kit::theme::RespTip;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let setup_done = std::cell::Cell::new(false);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(600.0, 400.0))
+        .with_pixels_per_point(2.0)
+        .build(|ctx| {
+            if !setup_done.get() {
+                setup_done.set(true);
+                ShujingApp::apply_fonts(ctx);
+                crate::theme::set_dark(true);
+                crate::theme::apply(ctx);
+                return;
+            }
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let r = ui.button("悬停我看气泡");
+                r.tip("这是一条反色的悬停提示");
+            });
+        });
+    h.run_steps(4);
+    let btn = h.get_by_label("悬停我看气泡");
+    btn.hover();
+    // tooltip_delay 0.5s(约 30 帧)+ 淡入动画
+    h.run_steps(120);
+    let img = h.render().expect("render 失败");
+    let (p,) = (crate::theme::c(),);
+    let mut found = false;
+    for y in 0..img.height() {
+        let mut run = 0u32;
+        for x in 0..img.width() {
+            let [r, g, b, _] = img.get_pixel(x, y).0;
+            let is_bubble = (r as i32 - p.text.r() as i32).abs() <= 6
+                && (g as i32 - p.text.g() as i32).abs() <= 6
+                && (b as i32 - p.text.b() as i32).abs() <= 6;
+            if is_bubble {
+                run += 1;
+                if run >= 30 {
+                    found = true;
+                }
+            } else {
+                run = 0;
+            }
+        }
+    }
+    assert!(found, "悬停后没找到反色气泡(应有文字色底的长横段)");
+    img.save("/tmp/shujing_ui/tooltip_tip.png").expect("save");
+}
+
 /// 像素纪律:时间线底框必须贴内容收口。ScrollArea 输出里的 inner_rect 是收缩之前的
 /// 可用矩形,拿它画框会多出一大截(占满 max_height)。这个问题节点位置测不出来
 /// (布局本来就对,错的只是画出来的框),只能看像素

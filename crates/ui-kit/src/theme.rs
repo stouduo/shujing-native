@@ -49,6 +49,10 @@ use egui::{style::Selection, Color32, FontFamily, FontId, RichText, Stroke, Text
 pub const BOLD: &str = "bold";
 /// 等宽粗体家族(表头等)
 pub const MONO_BOLD: &str = "mono-bold";
+/// 中等字重家族(表单标签,CPUI 500)。系统没有中文 Medium 字面(Hiragino 只有
+/// W3/W6,PingFang 不在),宿主需装"medium"族=拉丁 Helvetica Neue Medium +
+/// 中文 Heiti SC Medium;未装时 install_fallback_fonts 会绑到常规字族
+pub const MEDIUM: &str = "medium";
 
 // ---------------------------------------------------------------- 排版节奏
 
@@ -617,6 +621,31 @@ pub fn tooltip_fg() -> Color32 {
     c().bg
 }
 
+/// 悬停提示气泡(CPUI 反色:底=文字色,字=底色,无边框)。
+/// egui 0.31 的 tooltip 与弹层共用 `Frame::popup`,没有独立样式入口,所以闭包里
+/// 把弹层自带的底色描边盖掉再画反色底。trait 方法名不能与固有方法 `on_hover_text`
+/// 同名(同名会被固有方法盖住),故叫 `tip`:
+/// `resp.tip("说明文字")`
+pub trait RespTip {
+    fn tip(self, text: impl Into<String>) -> egui::Response;
+}
+
+impl RespTip for egui::Response {
+    fn tip(self, text: impl Into<String>) -> egui::Response {
+        self.on_hover_ui(|ui| {
+            let p = c();
+            let margin = ui.style().spacing.menu_margin.left.max(1) as f32;
+            let frame = ui.max_rect().expand(margin);
+            ui.painter()
+                .rect_filled(frame, ui.style().visuals.menu_corner_radius, tooltip_bg());
+            ui.add(
+                egui::Label::new(RichText::new(text.into()).color(tooltip_fg()).size(fs_px(12.0)))
+                    .wrap(),
+            );
+        })
+    }
+}
+
 // ---------------------------------------------------------------- 列类型分类着色
 
 /// 列类型类别:列头的类型小字按类别着色(DBX 同款九类)
@@ -758,6 +787,11 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size * m().font_scale, FontFamily::Name(BOLD.into()))
 }
 
+/// 中等字重(表单标签/分组标签,CPUI 500)
+pub fn medium(size: f32) -> FontId {
+    FontId::new(size * m().font_scale, FontFamily::Name(MEDIUM.into()))
+}
+
 pub fn mono(size: f32) -> FontId {
     FontId::monospace(size * m().font_scale)
 }
@@ -782,9 +816,11 @@ pub fn install_fallback_fonts(ctx: &egui::Context) {
         .get(&egui::FontFamily::Monospace)
         .cloned()
         .unwrap_or_default();
-    fd.families.insert(egui::FontFamily::Name(BOLD.into()), prop);
+    fd.families.insert(egui::FontFamily::Name(BOLD.into()), prop.clone());
     fd.families
         .insert(egui::FontFamily::Name(MONO_BOLD.into()), mono);
+    fd.families
+        .insert(egui::FontFamily::Name(MEDIUM.into()), prop);
     ctx.set_fonts(fd);
 }
 
@@ -1210,7 +1246,7 @@ pub fn form_row<R>(
             let _ = ui.allocate_exact_size(egui::vec2(row.width(), h + 8.0), egui::Sense::hover());
             let mut job = egui::text::LayoutJob::simple_singleline(
                 label.to_owned(),
-                egui::FontId::proportional(fs_px(13.0)),
+                medium(fs_px(13.0)),
                 p.text,
             );
             job.wrap.max_width = form_label_w();
@@ -1412,7 +1448,7 @@ pub fn field_hint_en(
             show = !show;
             ui.memory_mut(|m| m.data.insert_temp(show_id, show));
         }
-        er.on_hover_text(if show {
+        er.tip(if show {
             crate::t!("Hide password", "隐藏密码")
         } else {
             crate::t!("Show password", "显示密码")
@@ -1625,7 +1661,7 @@ pub fn form_field_multiline(
     } else {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
-            ui.label(RichText::new(label).size(fs_px(11.5)).color(c().muted));
+            ui.label(RichText::new(label).font(medium(11.5)).color(c().muted));
             multiline_box(ui, id_salt, text, fit_width(width, ui.available_width()), rows)
         })
         .inner
@@ -1648,7 +1684,7 @@ pub fn form_field(
     } else {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
-            ui.label(RichText::new(label).size(fs_px(11.5)).color(c().muted));
+            ui.label(RichText::new(label).font(medium(11.5)).color(c().muted));
             field(ui, id_salt, text, fit_width(width, ui.available_width()), pwd)
         })
         .inner
@@ -2167,7 +2203,7 @@ pub fn modal_title(ui: &mut egui::Ui, title: &str) {
                     })
                 });
             }
-            r.on_hover_text(crate::t!("Close (Esc)", "关闭 (Esc)"));
+            r.tip(crate::t!("Close (Esc)", "关闭 (Esc)"));
         });
     });
     ui.add_space(10.0);

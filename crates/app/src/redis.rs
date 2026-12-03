@@ -1,5 +1,6 @@
 //! Redis 浏览面板:SCAN 键列表 + 详情(编辑/TTL/重命名/成员操作)+ 新建 key + 扫描分析。
 //! 对齐 dbclient RedisPane / RedisNewKeyModal / RedisAnalyzeModal。
+use ui_kit::theme::RespTip;
 
 use crate::app::{RedisNewKeyState, RedisOp, RedisTab};
 use crate::table_view::TabAction;
@@ -56,7 +57,7 @@ pub fn draw_redis_view(
                         reset: true,
                     });
                 }
-                if !rt.scanning && icons::refresh(ui, p.text2).on_hover_text(ui_kit::t!("Rescan", "重新扫描")).clicked() {
+                if !rt.scanning && icons::refresh(ui, p.text2).tip(ui_kit::t!("Rescan", "重新扫描")).clicked() {
                     actions.push(TabAction::RedisScan {
                         tab_id: tab_id.to_string(),
                         reset: true,
@@ -537,7 +538,7 @@ fn draw_detail(
                             op: RedisOp::Del { key: key.clone() },
                         });
                     }
-                    if icons::refresh(ui, p.text2).on_hover_text(ui_kit::t!("Refresh", "刷新")).clicked() {
+                    if icons::refresh(ui, p.text2).tip(ui_kit::t!("Refresh", "刷新")).clicked() {
                         actions.push(TabAction::RedisSelectKey {
                             tab_id: tab_id.to_string(),
                             key: key.clone(),
@@ -552,7 +553,7 @@ fn draw_detail(
                             .unwrap_or(false);
                         let btn = theme::mini_text_button(ui, ui_kit::t!("Edit", "编辑"), if truncated { p.muted } else { p.text2 });
                         if truncated {
-                            btn.1.on_hover_text(ui_kit::t!(
+                            btn.1.tip(ui_kit::t!(
                                 "Value over 50k characters is truncated; online editing is disabled to prevent data loss",
                                 "值超过 5 万字符已截断显示,为防丢数据不支持在线编辑"
                             ));

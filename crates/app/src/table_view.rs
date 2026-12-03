@@ -1,5 +1,6 @@
 //! 表数据网格视图 + 标签栏 + 连接弹窗 + eframe::App 实现。
 //! egui 即时模式惯例:绘制函数返回"动作",由 update 循环执行(避免 self 双重借用)。
+use ui_kit::theme::RespTip;
 
 use crate::app::{BgEvent, ConnModal, RedisOp, ShujingApp, TabKind, TableTab};
 use crate::net;
@@ -1256,7 +1257,7 @@ pub(crate) fn draw_table_view(
                 }
                 if let Some(err) = &tab.error {
                     ui.label(RichText::new(icons::clip(err, 60)).size(theme::fs_px(11.5)).color(p.red))
-                        .on_hover_text(err);
+                        .tip(err);
                 }
                 if tab.loading {
                     ui.add(egui::Spinner::new().size(theme::fs_px(11.0)).color(p.muted));
@@ -1323,7 +1324,7 @@ pub(crate) fn draw_table_view(
                     .is_some_and(|w| !w.trim().is_empty())
                     || !tab.conds.is_empty();
                 let wr = theme::where_chip(ui, where_active, tab.filter_bar_open);
-                wr.clone().on_hover_text(ui_kit::t!(
+                wr.clone().tip(ui_kit::t!(
                     "Build a WHERE clause (field mode / free SQL)",
                     "构建 WHERE 条件(字段模式 / 自由 SQL)"
                 ));
@@ -1346,7 +1347,7 @@ pub(crate) fn draw_table_view(
                     ui_kit::t!("Filter rows (⌘F)", "筛选行 (⌘F)"),
                     if compact { 150.0 } else { 220.0 },
                 );
-                fresp.clone().on_hover_text(ui_kit::t!(
+                fresp.clone().tip(ui_kit::t!(
                     "Press Enter to filter (fuzzy match across all columns)",
                     "回车应用筛选(全列模糊匹配)"
                 ));
@@ -1369,7 +1370,7 @@ pub(crate) fn draw_table_view(
                         let save_label = ui_kit::tf!("Save {}", "保存 {}", tab.changes.len());
                         let save =
                             theme::button_shortcut(ui, &save_label, "⌘S", theme::BtnKind::Success);
-                        save.clone().on_hover_text(ui_kit::t!(
+                        save.clone().tip(ui_kit::t!(
                             "Save all unsaved changes (⌘S)",
                             "保存全部未保存修改 (⌘S)"
                         ));
@@ -1383,7 +1384,7 @@ pub(crate) fn draw_table_view(
                             ui_kit::t!("Discard Changes", "丢弃修改"),
                             theme::BtnKind::Danger,
                         );
-                        discard.clone().on_hover_text(ui_kit::t!(
+                        discard.clone().tip(ui_kit::t!(
                             "Discard unsaved cell changes",
                             "丢弃未保存的单元格修改"
                         ));
@@ -1594,7 +1595,7 @@ pub(crate) fn draw_table_view(
 
                     if !tab.loading
                         && icons::refresh(ui, p.text2)
-                            .on_hover_text(ui_kit::t!("Refresh (⌘R)", "刷新 (⌘R)"))
+                            .tip(ui_kit::t!("Refresh (⌘R)", "刷新 (⌘R)"))
                             .clicked()
                     {
                         actions.push(TabAction::Reload {
@@ -1699,7 +1700,7 @@ pub(crate) fn draw_table_view(
                         theme::mono(11.0),
                         p.muted,
                     );
-                    resp.on_hover_text(&tab.load_sql);
+                    resp.tip(&tab.load_sql);
                 }
                 if let Some(f) = tab.active_filter.clone() {
                     theme::vsep(ui);
@@ -1721,7 +1722,7 @@ pub(crate) fn draw_table_view(
                         3.2,
                         if resp.hovered() { p.text } else { p.muted },
                     );
-                    resp.clone().on_hover_text(ui_kit::t!("Clear Filter", "清除筛选"));
+                    resp.clone().tip(ui_kit::t!("Clear Filter", "清除筛选"));
                     if resp.clicked() {
                         clear_filter = true;
                     }
@@ -1740,7 +1741,7 @@ pub(crate) fn draw_table_view(
                         theme::vsep(ui);
                         let msg = ui_kit::tf!("Selected {}×{}", "已选 {}×{}", r2 - r1 + 1, c2 - c1 + 1);
                         ui.label(RichText::new(msg).size(theme::fs_px(11.5)).color(p.accent))
-                            .on_hover_text(ui_kit::t!(
+                            .tip(ui_kit::t!(
                                 "Type and press Enter to fill · ⌘C copy · ⌘V paste (block from the top-left cell, or fill the selection) · Delete for NULL",
                                 "输入值回车填充 · ⌘C 复制 · ⌘V 粘贴(整块从左上角贴入,单值则填充整个选区)· Delete 置 NULL"
                             ));
@@ -1749,7 +1750,7 @@ pub(crate) fn draw_table_view(
                     theme::vsep(ui);
                     let msg = ui_kit::tf!("Selected {} rows", "已选 {} 行", tab.multi_sel.len());
                     ui.label(RichText::new(msg).size(theme::fs_px(11.5)).color(p.accent))
-                        .on_hover_text(ui_kit::t!(
+                        .tip(ui_kit::t!(
                             "⌘C copy · right-click a row for batch delete",
                             "⌘C 复制 · 行右键批量删除"
                         ));
@@ -1826,7 +1827,7 @@ pub(crate) fn draw_table_view(
                             if lresp.hovered() { p.text } else { p.text2 },
                         );
                         if total_pages.is_some() {
-                            lresp.clone().on_hover_text(ui_kit::t!(
+                            lresp.clone().tip(ui_kit::t!(
                                 "Click to jump to a page",
                                 "点击输入页码跳转"
                             ));
@@ -3419,7 +3420,7 @@ fn draw_data_table(
                         "Click to sort: asc → desc → clear · funnel: filter this column · drag column edge to resize",
                         "点击排序:升序 → 降序 → 取消 · 漏斗:按本列筛选 · 拖动列边缘调宽"
                     ));
-                    resp.clone().on_hover_text(tip);
+                    resp.clone().tip(tip);
                 }
                 // 列头右键:排序/按列筛选/列统计/冻结(与冻结覆盖层共用)
                 header_col_menu(
@@ -4006,7 +4007,7 @@ fn draw_frozen_overlay(
         );
         // 与底层列头一致的交互:点击排序、右键同款菜单
         let resp = ui.interact(rect, egui::Id::new(("fz-h", tab_id, vw)), Sense::click());
-        let _ = resp.clone().on_hover_text(ui_kit::t!(
+        let _ = resp.clone().tip(ui_kit::t!(
             "Click to sort: asc → desc → clear; drag column edge to resize",
             "点击排序:升序 → 降序 → 取消;拖动列边缘调宽"
         ));
@@ -6171,7 +6172,7 @@ fn conn_form_advanced(ui: &mut egui::Ui, m: &mut ConnModal) {
                     m.color_idx = Some(i as u8);
                 }
                 // 第一项"无"是文案,其余是颜色名(语言无关)
-                resp.on_hover_text(if i == 0 { ui_kit::t!("None", "无") } else { *name });
+                resp.tip(if i == 0 { ui_kit::t!("None", "无") } else { *name });
             }
         });
     });
@@ -7035,7 +7036,7 @@ fn detail_body(
                 4.0,
                 if resp.hovered() { p.text } else { p.muted },
             );
-            let _ = resp.clone().on_hover_text(ui_kit::t!("Close", "关闭"));
+            let _ = resp.clone().tip(ui_kit::t!("Close", "关闭"));
             if resp.clicked() {
                 close = true;
             }

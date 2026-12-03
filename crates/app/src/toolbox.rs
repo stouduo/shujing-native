@@ -15,6 +15,7 @@
 //!   复合行用 tool_flex_row(右到左排,弹性框吃剩余宽度),别估文字宽度
 //! - 垂直居中的横排别给整页剩余高度:这一行会撑满整页。tool_flex_row 内部已限成一行高
 //!   (toolbox_pages_never_overflow_horizontally 断言两条都不发生)
+use ui_kit::theme::RespTip;
 
 use crate::app::ToolboxTab;
 use crate::table_view::TabAction;
@@ -120,7 +121,7 @@ fn tool_readout(ui: &mut egui::Ui, id: &str, text: &str, width: f32) -> bool {
     }
     crate::icons::paint_icon(ui.painter(), &crate::icons::COPY, btn_rect.center(), 14.0, if hot { p.text } else { p.muted });
     br.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip()));
-    br.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip()).clicked()
+    br.on_hover_cursor(egui::CursorIcon::PointingHand).tip(tip()).clicked()
 }
 
 /// 多行输入框(标签在上、框占满行宽;与表单的"标签在左"是两种语言——
@@ -148,7 +149,7 @@ fn tool_label_slot() -> f32 {
 /// 比段标题(粗体 text2)低一级
 fn tool_label(ui: &mut egui::Ui, label: &str) {
     let p = theme::c();
-    let font = egui::FontId::proportional(theme::fs_px(11.5));
+    let font = theme::medium(11.5);
     let g = ui.painter().layout_no_wrap(label.to_owned(), font, p.muted);
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), tool_label_slot()), egui::Sense::hover());
@@ -178,7 +179,7 @@ fn button_w(ui: &egui::Ui, label: &str) -> f32 {
 fn tool_label_inline(ui: &mut egui::Ui, label: &str) -> egui::Response {
     ui.label(
         RichText::new(label.to_owned())
-            .size(theme::fs_px(11.5))
+            .font(theme::medium(11.5))
             .color(theme::c().muted),
     )
 }
@@ -1692,7 +1693,7 @@ fn jwt_time_claims(ui: &mut egui::Ui, claims: &[shujing_core::jwt::TimeClaim]) {
                 )
                 .sense(egui::Sense::hover()),
             )
-            .on_hover_text(ui_kit::tf!("{} (s)", "{} (秒)", c.ts));
+            .tip(ui_kit::tf!("{} (s)", "{} (秒)", c.ts));
         });
     }
 }

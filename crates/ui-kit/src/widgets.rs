@@ -1,6 +1,7 @@
 //! 网格与页面骨架的共用绘制原语:列头/行号头/徽章/幽灵按钮/芯片、
 //! 结果网格的表头-行底色-单元格-行号绘制族、列宽启发式。
 //! 全部是纯参数(&Painter/&Ui + Rect/Color32/String),app 经 theme 转发层使用。
+use crate::theme::RespTip;
 
 use crate::icons::{tool_face, ICON_SIZE};
 use crate::lucide::Icon;
@@ -635,7 +636,7 @@ pub fn tool_button_on(
         egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled && ui.is_enabled(), name.to_owned())
     });
     if !tip.is_empty() {
-        resp.clone().on_hover_text(tip);
+        resp.clone().tip(tip);
     }
     enabled && resp.clicked()
 }
@@ -685,7 +686,7 @@ pub fn tool_menu<R>(
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), name.to_owned())
     });
     if !tip.is_empty() {
-        resp.clone().on_hover_text(tip);
+        resp.clone().tip(tip);
     }
     if resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
@@ -706,7 +707,12 @@ pub fn tool_menu<R>(
 
 pub fn section_label(ui: &mut egui::Ui, label: &str) {
     let p = crate::theme::c();
-    ui.label(crate::theme::strong(label, 12.0).color(p.text2));
+    // 表单分组标签 = 中等字重(CPUI 500),不再是粗体
+    ui.label(
+        egui::RichText::new(label)
+            .font(crate::theme::medium(12.0))
+            .color(p.text2),
+    );
 }
 /// 小号单行输入(设计器网格用)
 pub fn tiny_field(ui: &mut egui::Ui, val: &mut String, ph: &str, enabled: bool, color: Color32) {

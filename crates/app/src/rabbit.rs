@@ -1,4 +1,5 @@
 //! RabbitMQ 控制台标签:概览/队列列表/消息取回(requeue)/发送/清空队列。
+use ui_kit::theme::RespTip;
 
 use crate::app::RabbitTab;
 use crate::table_view::TabAction;
@@ -98,7 +99,7 @@ pub fn draw_rabbit_view(
                         .size(theme::fs_px(12.5))
                         .color(if target.is_empty() { p.muted } else { p.text }),
                 )
-                .on_hover_text(ui_kit::t!(
+                .tip(ui_kit::t!(
                     "Publish via the default exchange, routing_key = queue name",
                     "经默认交换机发送,路由键=队列名"
                 ));

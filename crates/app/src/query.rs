@@ -1,4 +1,5 @@
 //! 查询标签:SQL 编辑 + 执行 + 多结果集。
+use ui_kit::theme::RespTip;
 
 use crate::app::QueryTab;
 use crate::table_view::TabAction;
@@ -105,7 +106,7 @@ pub fn draw_query_view(
                             theme::BtnKind::Secondary
                         },
                     );
-                    run.clone().on_hover_text(if is_redis {
+                    run.clone().tip(if is_redis {
                         ui_kit::t!("Execute Redis command (⌘↵)", "执行 Redis 命令 (⌘↵)")
                     } else {
                         ui_kit::t!("Run SQL (⌘↵)", "运行 SQL (⌘↵)")
@@ -190,7 +191,7 @@ pub fn draw_query_view(
                         },
                     );
                     if !has_grid {
-                        exp.on_hover_text(ui_kit::t!(
+                        exp.tip(ui_kit::t!(
                             "Nothing to export in this result set (no grid)",
                             "当前结果集不可导出(无表格)"
                         ));
@@ -207,7 +208,7 @@ pub fn draw_query_view(
                             macro_rules! low_item {
                                 ($label:expr, $tip:expr, $enabled:expr) => {{
                                     let b = theme::menu_item_ex(ui, $label, false, false, $enabled);
-                                    b.clone().on_hover_text($tip);
+                                    b.clone().tip($tip);
                                     b.clicked()
                                 }};
                             }
@@ -268,7 +269,7 @@ pub fn draw_query_view(
                     if !is_redis {
                         let ai = icons::icon_button(ui, &crate::icons::SPARKLES, "");
                         let ai_clicked = ai.clicked();
-                        ai.on_hover_text(ui_kit::t!(
+                        ai.tip(ui_kit::t!(
                             "AI Assistant: generate SQL / explain / optimization tips (configure API in Settings)",
                             "AI 助手:生成 SQL / 解释 / 优化建议(设置里配 API)"
                         ));
@@ -328,7 +329,7 @@ pub fn draw_query_view(
                                 ui.horizontal(|ui| {
                                     if ui
                                         .button(RichText::new(preview).font(theme::mono(11.5)))
-                                        .on_hover_text(snip)
+                                        .tip(snip)
                                         .clicked()
                                     {
                                         if !q.sql.trim().is_empty() {
@@ -374,7 +375,7 @@ pub fn draw_query_view(
                                         RichText::new(format!("{}. {}", i + 1, preview))
                                             .font(theme::mono(11.5)),
                                     )
-                                    .on_hover_text(h)
+                                    .tip(h)
                                     .clicked()
                                 {
                                     q.sql = h.clone();
@@ -494,7 +495,7 @@ pub fn draw_query_view(
                             .map(|f| ft(f))
                             .collect::<Vec<_>>()
                             .join("\n");
-                        resp.on_hover_text(tip);
+                        resp.tip(tip);
                     }
                 });
             }
@@ -817,7 +818,7 @@ pub fn draw_query_view(
                                             .size(theme::fs_px(11.0))
                                             .color(p.muted),
                                     )
-                                    .on_hover_text(detail);
+                                    .tip(detail);
                                 }
                                 if let Some(((r1, c1), (r2, c2))) = sel {
                                     let picked = if (r1, c1) == (r2, c2) {

@@ -1,6 +1,7 @@
 //! 左侧栏:连接 + 库/表树 + 表搜索 + toast。
 //! 严格对齐原型:220pt 宽、顶部"数镜 + ＋"、搜索框、
 //! 连接行(绿点/粗体名/版本)、展开库标题、表行(34pt 行高、选中蓝色药丸)。
+use ui_kit::theme::RespTip;
 
 use crate::app::{BgEvent, ConnModal, ShujingApp, TabKind};
 use crate::net;
@@ -167,7 +168,7 @@ impl ShujingApp {
                                     .color(p.text),
                             )
                             .interact(Sense::click());
-                        resp.clone().on_hover_text(ui_kit::t!(
+                        resp.clone().tip(ui_kit::t!(
                             "Click to copy the full message",
                             "点击复制全文"
                         ));
@@ -343,7 +344,7 @@ impl ShujingApp {
             if let Some((tag, url)) = upd {
                 let btn = ui.button(RichText::new(format!("{} {tag}", ui_kit::t!("Update:", "新版本:"))).size(theme::fs_px(10.5)));
                 let clicked = btn.clicked();
-                btn.on_hover_text(ui_kit::t!(
+                btn.tip(ui_kit::t!(
                     "New version available, click to open the download page",
                     "有新版本,点击打开下载页"
                 ));
@@ -479,7 +480,7 @@ impl ShujingApp {
             )
             .to_string()
         };
-        name_resp.clone().on_hover_text(tip);
+        name_resp.clone().tip(tip);
         // 只有离线时点击才连接;在线时点击不做任何事(防止误触断开)
         if name_resp.clicked() && !online {
             self.toggle_connect(c);
@@ -579,7 +580,7 @@ impl ShujingApp {
                 let fcol = if has_filter { p.accent } else { p.text };
                 icons::funnel_glyph(ui.painter(), frec.center(), fcol);
             }
-            fres.clone().on_hover_text(if has_filter {
+            fres.clone().tip(if has_filter {
                 ui_kit::t!("Databases filtered · click to adjust", "已筛选库 · 点击调整")
             } else {
                 ui_kit::t!("Filter Databases", "筛选显示的库")
@@ -900,7 +901,7 @@ impl ShujingApp {
                 12.0,
                 if plus_hot { p.text } else { p.muted },
             );
-            plus_resp.clone().on_hover_text(ui_kit::t!("New Object (template)", "新建对象(模板)"));
+            plus_resp.clone().tip(ui_kit::t!("New Object (template)", "新建对象(模板)"));
             plus_resp.widget_info(|| {
                 egui::WidgetInfo::labeled(
                     egui::WidgetType::Button,
@@ -1213,7 +1214,7 @@ impl ShujingApp {
         if resp.clicked() {
             self.toggle_database(conn_id, db);
         }
-        let _ = resp.on_hover_text(ui_kit::t!("Collapse/Expand", "收起/展开"));
+        let _ = resp.tip(ui_kit::t!("Collapse/Expand", "收起/展开"));
     }
 
     /// 收起的库:缩进对齐表行,chevron + 粗体库名

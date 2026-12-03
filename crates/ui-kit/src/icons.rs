@@ -1,5 +1,6 @@
 //! painter 直绘的小图标:不依赖系统字形(缺字形时不会出现豆腐块),
 //! 全部按原型的 1px 线性风格绘制,并与 PingFang/Helvetica 文字基线对齐。
+use crate::theme::RespTip;
 
 use crate::theme;
 use crate::theme::{fs_px, radius_ctrl};
@@ -201,7 +202,7 @@ pub fn icon_button(ui: &mut Ui, icon: &Icon, tip: &str) -> egui::Response {
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tip.to_owned())
     });
-    resp.clone().on_hover_text(tip);
+    resp.clone().tip(tip);
     resp
 }
 

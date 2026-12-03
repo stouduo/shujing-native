@@ -1,4 +1,5 @@
 //! 结构页:字段/索引/DDL,视觉与数据页一致。
+use ui_kit::theme::RespTip;
 
 use crate::app::{DdlTab, StructureTab};
 use crate::table_view::TabAction;
@@ -72,7 +73,7 @@ pub fn draw_structure_view(
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if !s.loading
                         && icons::refresh(ui, p.text2)
-                            .on_hover_text(ui_kit::t!("Refresh (⌘R)", "刷新 (⌘R)"))
+                            .tip(ui_kit::t!("Refresh (⌘R)", "刷新 (⌘R)"))
                             .clicked()
                     {
                         actions.push(TabAction::Reload {

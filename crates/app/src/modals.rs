@@ -1,6 +1,7 @@
 //! 功能弹窗:⌘P 快速打开 / CSV 导入向导 / 表统计 / 新建表。
 //! 统一使用 egui::Modal(背景压暗 + 居中)+ theme 控件。
 use crate::app::{BgEvent, ShujingApp};
+use ui_kit::theme::RespTip;
 
 use crate::icons;
 use crate::net;
@@ -2140,7 +2141,7 @@ pub fn draw_backup_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                                             .arg(&f.path)
                                             .spawn();
                                     }
-                                    resp.on_hover_text(&f.path);
+                                    resp.tip(&f.path);
                                 }
                             });
                     }
@@ -2775,7 +2776,7 @@ pub fn draw_plugin_manager_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                         p.red,
                     );
                 }
-                resp.on_hover_text(format!(
+                resp.tip(format!(
                     "{}\n{}",
                     ui_kit::t!(
                         "Result-set transform (input JSON, output JSON)",
@@ -2818,7 +2819,7 @@ pub fn draw_plugin_manager_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                     egui::FontId::proportional(theme::fs_px(11.5)),
                     p.text,
                 );
-                resp.on_hover_text(format!("{}\n{}", d.description, d.dir.display()));
+                resp.tip(format!("{}\n{}", d.description, d.dir.display()));
             }
 
             ui.add_space(10.0);
@@ -3089,7 +3090,7 @@ pub fn draw_transfer_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                         "先删除目标表(DROP IF EXISTS,破坏性)"
                     ),
                 );
-                r.on_hover_text(ui_kit::t!(
+                r.tip(ui_kit::t!(
                     "Required when the target already has a table with the same name, otherwise creating it fails",
                     "目标已存在同名表时必须勾选,否则建表失败"
                 ));
@@ -3799,7 +3800,7 @@ pub fn draw_settings_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                             egui::StrokeKind::Inside,
                         );
                     }
-                    resp.clone().on_hover_text(*name);
+                    resp.clone().tip(*name);
                     if resp.clicked() {
                         theme::set_accent(i);
                         app.save_theme_settings();
@@ -3897,7 +3898,7 @@ ui.add_space(6.0);
                 };
                 ui.painter()
                     .circle_filled(egui::pos2(knob_x, rect.center().y), 8.0, p.text);
-                resp.clone().on_hover_text(ui_kit::t!(
+                resp.clone().tip(ui_kit::t!(
                     "Automatically follow the system light/dark switch",
                     "系统切深浅色时应用自动跟随"
                 ));

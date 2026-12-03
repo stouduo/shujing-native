@@ -1,4 +1,5 @@
 //! 表设计器:新建/编辑两种模式,列网格 + SQL 预览(对齐 dbclient TableDesigner)。
+use ui_kit::theme::RespTip;
 
 use crate::app::{DesignerColumn, DesignerTab};
 use crate::table_view::TabAction;
@@ -74,7 +75,7 @@ pub fn draw_designer_view(
                     !is_edit,
                 );
                 if is_edit {
-                    name_resp.on_hover_text(ui_kit::t!(
+                    name_resp.tip(ui_kit::t!(
                         "Table name is read-only in edit mode",
                         "编辑模式下表名不可修改"
                     ));
@@ -430,7 +431,7 @@ fn draw_column_row(
         }
         icons::paint_minus(ui.painter(), dr.center(), 4.0, del_col);
         if del_enabled {
-            del_resp.clone().on_hover_text(if lock_existing {
+            del_resp.clone().tip(if lock_existing {
                 ui_kit::t!(
                     "Existing fields are kept in edit mode to avoid accidental data loss",
                     "编辑模式不删除已有字段(避免误删数据)"

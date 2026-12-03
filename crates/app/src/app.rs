@@ -992,6 +992,20 @@ impl ShujingApp {
             1,
             Default::default(),
         );
+        // 中等字重(CPUI 500):拉丁 Helvetica Neue Medium(ttc 第 10 面),
+        // 中文 Heiti SC Medium(STHeiti Medium.ttc 第 1 面;重量介于冬青 W3/W6 之间)
+        let hn_med_ok = add(
+            "hn_med",
+            "/System/Library/Fonts/HelveticaNeue.ttc",
+            10,
+            Default::default(),
+        );
+        let cjk_med_ok = add(
+            "cjk_med",
+            "/System/Library/Fonts/STHeiti Medium.ttc",
+            1,
+            cjk_tweak,
+        );
         let symbols_ok = add(
             "symbols",
             "/System/Library/Fonts/Apple Symbols.ttf",
@@ -1094,6 +1108,36 @@ impl ShujingApp {
             fonts
                 .families
                 .insert(egui::FontFamily::Name(crate::theme::BOLD.into()), list);
+        }
+        // 中等字重:拉丁 HN Medium + 中文 Heiti SC Medium;缺谁就回落冬青 W3,
+        // 全缺回落常规字族(install_fallback_fonts 的兜底只给无头测试)
+        {
+            let mut list: Vec<String> = Vec::new();
+            if hn_med_ok {
+                list.push("hn_med".to_owned());
+            }
+            if cjk_med_ok {
+                list.push("cjk_med".to_owned());
+            }
+            if cjk_ok {
+                list.push("cjk".to_owned());
+            }
+            if symbols_ok {
+                list.push("symbols".to_owned());
+            }
+            if emoji_ok {
+                list.push("emoji".to_owned());
+            }
+            if list.is_empty() {
+                list = fonts
+                    .families
+                    .get(&egui::FontFamily::Proportional)
+                    .cloned()
+                    .unwrap_or_default();
+            }
+            fonts
+                .families
+                .insert(egui::FontFamily::Name(crate::theme::MEDIUM.into()), list);
         }
         // 等宽粗体:Menlo Bold + 冬青 W6
         {
