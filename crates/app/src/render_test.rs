@@ -11191,9 +11191,10 @@ fn toolbox_qr_states() {
     // 此时纠错 H + URL,quiet=4、scale=8,版本 5(37+8=45 模块 × 8px = 360 逻辑 px)
     let img = h.render().expect("render 失败");
     let (w, hgt) = (img.width(), img.height());
+    // "白"必须是纯白:主文字色 F4F4F5 的字形也大于 240,用 >240 会把标题那一行当成白卡
     let is_white = |x: u32, y: u32| {
         let [r, g, b, _] = img.get_pixel(x, y).0;
-        r > 240 && g > 240 && b > 240
+        r == 255 && g == 255 && b == 255
     };
     let is_dark = |x: u32, y: u32| {
         let [r, g, b, _] = img.get_pixel(x, y).0;

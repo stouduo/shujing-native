@@ -1,20 +1,26 @@
-//! 数镜设计令牌(对齐 DBX 默认主题的中性灰体系):
+//! 数镜设计令牌(色板取自 CPUI 的 Zinc 灰阶,Apache-2.0):
 //!
 //! | 令牌 | 深色 | 浅色 |
 //! | --- | --- | --- |
-//! | 内容区 bg | `#131416` | `#FFFFFF` |
-//! | 侧栏 panel | `#19191C` | `#FAFAFA` |
-//! | 外框 chrome(标签栏/顶栏) | `#1B1B1E` | `#F5F5F5` |
-//! | 网格列头 header | `#202022` | `#EFEFEF` |
-//! | 悬停 hover | `#2E2F33` | `#F5F5F5` |
-//! | 斑马纹 stripe | `#28282B` | `#F0F0F0` |
-//! | 分隔 border | `#2C2D30` | `#E5E5E5` |
-//! | 主文字 text | `#D7D7DB` | `#0A0A0A` |
-//! | 次文字 text2 | `#97989D` | `#737373` |
-//! | 强调(选中/焦点) | `#60A5FA` | `#2563EB` |
-//! | 成功 | `#4ADE80` | `#16A34A` |
-//! | 危险 | `#F3625F` | `#E7000B` |
-//! | 主按钮(反色实心) | `#D0D0D6`/`#131416` | `#171717`/`#FAFAFA` |
+//! | 内容区 bg | `#18181B` | `#FFFFFF` |
+//! | 侧栏 panel / 外框 chrome(标签栏/顶栏) | `#1C1C20` | `#F4F4F5` |
+//! | surface:输入框/弹层 | `#1F1F23` | `#FFFFFF` |
+//! | 网格列头 header | `#232327` | `#EEEEF0` |
+//! | 悬停 hover | `#27272A` | `#F4F4F5` |
+//! | 斑马纹 stripe | `#1C1C1F` | `#FAFAFA` |
+//! | 分隔 border | `#2E2E33` | `#E4E4E7` |
+//! | 实描边 [`border_strong()`](fn.border_strong.html)(派生) | `#48484F` | `#BCBCC1` |
+//! | 主文字 text | `#F4F4F5` | `#18181B` |
+//! | 次文字 text2 | `#A1A1AA` | `#71717A` |
+//! | 占位/禁用 muted | `#85858E` | `#8E8E97` |
+//! | 强调(主按钮/选中/焦点) | `#3B82F6` | `#2563EB` |
+//! | 成功 | `#22C55E` | `#16A34A` |
+//! | 警告 | `#F59E0B` | `#D97706` |
+//! | 危险 | `#EF4444` | `#DC2626` |
+//!
+//! 主按钮 = 强调色实心白字(CPUI Primary);次要按钮 = 比悬停再浮起的灰底、无边框
+//! (Secondary);提示气泡反色。官方只有"主文字/次文字"两级,这里的 muted 是为占位与
+//! 禁用留的第三级。
 //!
 //! 排版:表名 15 / 连接 14 / 树 14 / 标签 12 / 列头 13 粗 + 类型 10 / 数据格 13 / 辅助 11。
 //! 字号用法:结构性文字(列头/树/标签/数据格/辅助说明)用对应 `fs_*()` 槽;
@@ -258,7 +264,7 @@ pub struct Palette {
     pub green: Color32,
     pub orange: Color32,
     pub red: Color32,
-    // 主按钮:DBX 的反色实心(深色主题浅灰底,浅色主题近黑底)
+    // 主按钮:强调色实心(CPUI Primary)
     pub primary_bg: Color32,
     pub primary_fg: Color32,
     // 行状态(已按原型透明度预乘到背景)
@@ -280,73 +286,79 @@ pub struct Palette {
 }
 
 pub const DARK: Palette = Palette {
-    // DBX 默认暗色:纯中性灰四级表面(内容区 → 侧栏 → 外框 → 列头 → hover),
-    // 无色相偏移;选中/hover 才带蓝
-    bg: Color32::from_rgb(0x13, 0x14, 0x16),
-    panel: Color32::from_rgb(0x19, 0x19, 0x1c),
-    chrome: Color32::from_rgb(0x1b, 0x1b, 0x1e),
-    header: Color32::from_rgb(0x20, 0x20, 0x22),
-    elevated: Color32::from_rgb(0x1e, 0x1e, 0x20),
-    hover: Color32::from_rgb(0x2e, 0x2f, 0x33),
-    border: Color32::from_rgb(0x2c, 0x2d, 0x30),
-    row_line: Color32::from_rgb(0x24, 0x25, 0x28),
-    text: Color32::from_rgb(0xd7, 0xd7, 0xdb),
-    text2: Color32::from_rgb(0x97, 0x98, 0x9d),
-    muted: Color32::from_rgb(0x67, 0x68, 0x6d),
-    cell_text: Color32::from_rgb(0xd7, 0xd7, 0xdb),
-    null_text: Color32::from_rgb(0x74, 0x75, 0x7b),
-    accent: Color32::from_rgb(0x60, 0xa5, 0xfa),
-    orange: Color32::from_rgb(0xE0, 0x8A, 0x00),
-    green: Color32::from_rgb(0x4a, 0xde, 0x80),
-    red: Color32::from_rgb(0xf3, 0x62, 0x5f),
-    primary_bg: Color32::from_rgb(0xd0, 0xd0, 0xd6),
-    primary_fg: Color32::from_rgb(0x13, 0x14, 0x16),
-    row_hover: Color32::from_rgba_premultiplied(13, 13, 14, 15),
-    active_row: Color32::from_rgb(0x1e, 0x40, 0x60),
-    selected_row: Color32::from_rgb(0x1a, 0x33, 0x50),
-    change_bg: Color32::from_rgb(0x13, 0x25, 0x21),
-    change_fg: Color32::from_rgb(0x4a, 0xde, 0x80),
-    dot_off: Color32::from_rgb(0x4a, 0x4b, 0x50),
-    stripe: Color32::from_rgb(0x28, 0x28, 0x2b),
-    input_bg: Color32::from_rgb(0x13, 0x14, 0x16),
-    overlay: Color32::from_black_alpha(150),
+    // CPUI 默认暗色(Zinc 灰阶):底色 → surface 两级表面,无色相偏移;强调/选中才带蓝。
+    // 官方 8 值:background 18181B / surface 1F1F23 / muted 27272A / border 2E2E33 /
+    // muted-fg A1A1AA / fg F4F4F5。官方只有"底色/surface"两级表面,这里的四级梯度是
+    // 在两级之间和之上插的档:底色 18181B → 外框/侧栏 1C1C20 → surface 1F1F23
+    // (输入框/弹层)→ 列头 232327。列头必须和正上方的工具栏、编辑器底色可区分
+    // (同色时刻头色带会和它们连成一片)
+    bg: Color32::from_rgb(0x18, 0x18, 0x1b),
+    panel: Color32::from_rgb(0x1c, 0x1c, 0x20),
+    chrome: Color32::from_rgb(0x1c, 0x1c, 0x20),
+    header: Color32::from_rgb(0x23, 0x23, 0x27),
+    elevated: Color32::from_rgb(0x1f, 0x1f, 0x23),
+    hover: Color32::from_rgb(0x27, 0x27, 0x2a),
+    border: Color32::from_rgb(0x2e, 0x2e, 0x33),
+    row_line: Color32::from_rgb(0x26, 0x26, 0x2a),
+    text: Color32::from_rgb(0xf4, 0xf4, 0xf5),
+    text2: Color32::from_rgb(0xa1, 0xa1, 0xaa),
+    muted: Color32::from_rgb(0x85, 0x85, 0x8e),
+    cell_text: Color32::from_rgb(0xf4, 0xf4, 0xf5),
+    null_text: Color32::from_rgb(0x85, 0x85, 0x8e),
+    accent: Color32::from_rgb(0x3b, 0x82, 0xf6),
+    orange: Color32::from_rgb(0xf5, 0x9e, 0x0b),
+    green: Color32::from_rgb(0x22, 0xc5, 0x5e),
+    red: Color32::from_rgb(0xef, 0x44, 0x44),
+    primary_bg: Color32::from_rgb(0x3b, 0x82, 0xf6),
+    primary_fg: Color32::WHITE,
+    // 行悬停 = 提亮(官方表格行悬停取 muted:底色上约 +6%)
+    row_hover: Color32::from_rgba_premultiplied(14, 14, 14, 14),
+    // 选中行 = 强调色 14%/当前行 24% 预乘到底色上(官方表格/树的选中行)
+    active_row: Color32::from_rgb(0x20, 0x31, 0x50),
+    selected_row: Color32::from_rgb(0x1d, 0x27, 0x3a),
+    change_bg: Color32::from_rgb(0x12, 0x26, 0x1c),
+    change_fg: Color32::from_rgb(0x22, 0xc5, 0x5e),
+    dot_off: Color32::from_rgb(0x3f, 0x3f, 0x46),
+    stripe: Color32::from_rgb(0x1c, 0x1c, 0x1f),
+    input_bg: Color32::from_rgb(0x1f, 0x1f, 0x23),
+    overlay: Color32::from_black_alpha(153),
     shadow: Color32::from_black_alpha(180),
     sql_keyword: Color32::from_rgb(0x7b, 0xa7, 0xff),
     sql_string: Color32::from_rgb(0x5e, 0xea, 0xd4),
     sql_number: Color32::from_rgb(0xfb, 0xbf, 0x24),
-    sql_comment: Color32::from_rgb(0x6a, 0x70, 0x7a),
+    sql_comment: Color32::from_rgb(0x7d, 0x84, 0x8f),
 };
 
 pub const LIGHT: Palette = Palette {
-    // DBX 默认浅色:纯白内容区 + 近灰侧栏/外框,边框 #e5e5e5 一档到底
+    // CPUI 默认浅色(Zinc):白底 + 近灰侧栏/外框,边框 E4E4E7 一档到底
     bg: Color32::from_rgb(0xff, 0xff, 0xff),
-    panel: Color32::from_rgb(0xfa, 0xfa, 0xfa),
-    chrome: Color32::from_rgb(0xf5, 0xf5, 0xf5),
-    header: Color32::from_rgb(0xef, 0xef, 0xef),
+    panel: Color32::from_rgb(0xf4, 0xf4, 0xf5),
+    chrome: Color32::from_rgb(0xf4, 0xf4, 0xf5),
+    header: Color32::from_rgb(0xee, 0xee, 0xf0),
     elevated: Color32::from_rgb(0xff, 0xff, 0xff),
-    hover: Color32::from_rgb(0xf5, 0xf5, 0xf5),
-    border: Color32::from_rgb(0xe5, 0xe5, 0xe5),
-    row_line: Color32::from_rgb(0xec, 0xec, 0xec),
-    text: Color32::from_rgb(0x0a, 0x0a, 0x0a),
-    text2: Color32::from_rgb(0x73, 0x73, 0x73),
-    muted: Color32::from_rgb(0xa3, 0xa3, 0xa3),
-    cell_text: Color32::from_rgb(0x0a, 0x0a, 0x0a),
-    null_text: Color32::from_rgb(0x7a, 0x7a, 0x7a),
+    hover: Color32::from_rgb(0xf4, 0xf4, 0xf5),
+    border: Color32::from_rgb(0xe4, 0xe4, 0xe7),
+    row_line: Color32::from_rgb(0xef, 0xef, 0xf1),
+    text: Color32::from_rgb(0x18, 0x18, 0x1b),
+    text2: Color32::from_rgb(0x71, 0x71, 0x7a),
+    muted: Color32::from_rgb(0x8e, 0x8e, 0x97),
+    cell_text: Color32::from_rgb(0x18, 0x18, 0x1b),
+    null_text: Color32::from_rgb(0xa1, 0xa1, 0xaa),
     accent: Color32::from_rgb(0x25, 0x63, 0xeb),
-    orange: Color32::from_rgb(0xE0, 0x8A, 0x00),
+    orange: Color32::from_rgb(0xd9, 0x77, 0x06),
     green: Color32::from_rgb(0x16, 0xa3, 0x4a),
-    red: Color32::from_rgb(0xe7, 0x00, 0x0b),
-    primary_bg: Color32::from_rgb(0x17, 0x17, 0x17),
-    primary_fg: Color32::from_rgb(0xfa, 0xfa, 0xfa),
-    row_hover: Color32::from_rgba_premultiplied(1, 1, 1, 14),
-    active_row: Color32::from_rgb(0xbf, 0xdb, 0xfe),
-    selected_row: Color32::from_rgb(0xd3, 0xe3, 0xf5),
-    change_bg: Color32::from_rgb(0xe7, 0xf8, 0xf2),
+    red: Color32::from_rgb(0xdc, 0x26, 0x26),
+    primary_bg: Color32::from_rgb(0x25, 0x63, 0xeb),
+    primary_fg: Color32::WHITE,
+    row_hover: Color32::from_rgba_premultiplied(0, 0, 0, 9),
+    active_row: Color32::from_rgb(0xcb, 0xda, 0xfa),
+    selected_row: Color32::from_rgb(0xe0, 0xe9, 0xfc),
+    change_bg: Color32::from_rgb(0xe9, 0xf8, 0xef),
     change_fg: Color32::from_rgb(0x15, 0x80, 0x3d),
-    dot_off: Color32::from_rgb(0xc9, 0xc9, 0xc9),
-    stripe: Color32::from_rgb(0xf0, 0xf0, 0xf0),
+    dot_off: Color32::from_rgb(0xc4, 0xc4, 0xcc),
+    stripe: Color32::from_rgb(0xfa, 0xfa, 0xfa),
     input_bg: Color32::from_rgb(0xff, 0xff, 0xff),
-    overlay: Color32::from_black_alpha(64),
+    overlay: Color32::from_black_alpha(82),
     shadow: Color32::from_black_alpha(45),
     sql_keyword: Color32::from_rgb(0x25, 0x63, 0xeb),
     sql_string: Color32::from_rgb(0x0f, 0x76, 0x6e),
@@ -570,6 +582,41 @@ pub fn tint(color: Color32, alpha: u8) -> Color32 {
     Color32::from_rgba_premultiplied(scale(color.r()), scale(color.g()), scale(color.b()), alpha)
 }
 
+// ---------------------------------------------------------------- 派生色(随预设走,不进调色板常量)
+
+/// 比分隔线更实的描边:描边按钮/复选框/下拉箭头用(CPUI border_strong)。
+/// = 分隔线色掺 20% 主文字,深浅两套和官方值(Zinc 46464E / C4C4CC)都在 2 档以内;
+/// 墨玉/深海这类带色相的预设跟着自己的分隔线走,不会冒出一圈中性灰
+pub fn border_strong() -> Color32 {
+    let p = c();
+    mix(p.border, p.text, 0.2)
+}
+
+/// 次要按钮底色(CPUI secondary):比悬停色再浮起一点——深色掺 7% 白,浅色掺 4.5% 黑
+pub fn secondary_bg() -> Color32 {
+    let p = c();
+    if is_dark() {
+        mix(p.hover, Color32::WHITE, 0.07)
+    } else {
+        mix(p.hover, Color32::BLACK, 0.045)
+    }
+}
+
+/// 聚焦外圈(CPUI ring):强调色 40% 透明(浅色 28%),贴在输入框外侧一圈
+pub fn ring_color() -> Color32 {
+    tint(c().accent, if is_dark() { 102 } else { 71 })
+}
+
+/// 提示气泡反色(CPUI tooltip):底取主文字色、字取底色——深色主题里是浅底深字
+pub fn tooltip_bg() -> Color32 {
+    c().text
+}
+
+/// 提示气泡文字色,见 [`tooltip_bg`]
+pub fn tooltip_fg() -> Color32 {
+    c().bg
+}
+
 // ---------------------------------------------------------------- 列类型分类着色
 
 /// 列类型类别:列头的类型小字按类别着色(DBX 同款九类)
@@ -764,8 +811,9 @@ pub fn apply(ctx: &egui::Context) {
     v.hyperlink_color = p.accent;
     v.warn_fg_color = Color32::from_rgb(0xff, 0xd6, 0x0a);
     v.error_fg_color = p.red;
+    // 文本选区 = 强调色 38%(浅色 22%)透明
     v.selection = Selection {
-        bg_fill: tint(p.accent, 70),
+        bg_fill: tint(p.accent, if is_dark() { 97 } else { 56 }),
         stroke: Stroke::NONE,
     };
     v.window_corner_radius = egui::CornerRadius::same(radius_card() as u8);
