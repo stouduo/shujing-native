@@ -707,12 +707,7 @@ pub fn tool_menu<R>(
 
 pub fn section_label(ui: &mut egui::Ui, label: &str) {
     let p = crate::theme::c();
-    // 表单分组标签 = 中等字重(CPUI 500),不再是粗体
-    ui.label(
-        egui::RichText::new(label)
-            .font(crate::theme::medium(12.0))
-            .color(p.text2),
-    );
+    ui.label(crate::theme::strong(label, 12.0).color(p.text2));
 }
 /// 小号单行输入(设计器网格用)
 pub fn tiny_field(ui: &mut egui::Ui, val: &mut String, ph: &str, enabled: bool, color: Color32) {

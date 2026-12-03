@@ -149,7 +149,7 @@ fn tool_label_slot() -> f32 {
 /// 比段标题(粗体 text2)低一级
 fn tool_label(ui: &mut egui::Ui, label: &str) {
     let p = theme::c();
-    let font = theme::medium(11.5);
+    let font = egui::FontId::proportional(theme::fs_px(11.5));
     let g = ui.painter().layout_no_wrap(label.to_owned(), font, p.muted);
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), tool_label_slot()), egui::Sense::hover());
@@ -179,7 +179,7 @@ fn button_w(ui: &egui::Ui, label: &str) -> f32 {
 fn tool_label_inline(ui: &mut egui::Ui, label: &str) -> egui::Response {
     ui.label(
         RichText::new(label.to_owned())
-            .font(theme::medium(11.5))
+            .size(theme::fs_px(11.5))
             .color(theme::c().muted),
     )
 }

@@ -49,10 +49,6 @@ use egui::{style::Selection, Color32, FontFamily, FontId, RichText, Stroke, Text
 pub const BOLD: &str = "bold";
 /// 等宽粗体家族(表头等)
 pub const MONO_BOLD: &str = "mono-bold";
-/// 中等字重家族(表单标签,CPUI 500)。系统没有中文 Medium 字面(Hiragino 只有
-/// W3/W6,PingFang 不在),宿主需装"medium"族=拉丁 Helvetica Neue Medium +
-/// 中文 Heiti SC Medium;未装时 install_fallback_fonts 会绑到常规字族
-pub const MEDIUM: &str = "medium";
 
 // ---------------------------------------------------------------- 排版节奏
 
@@ -787,10 +783,6 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size * m().font_scale, FontFamily::Name(BOLD.into()))
 }
 
-/// 中等字重(表单标签/分组标签,CPUI 500)
-pub fn medium(size: f32) -> FontId {
-    FontId::new(size * m().font_scale, FontFamily::Name(MEDIUM.into()))
-}
 
 pub fn mono(size: f32) -> FontId {
     FontId::monospace(size * m().font_scale)
@@ -816,11 +808,9 @@ pub fn install_fallback_fonts(ctx: &egui::Context) {
         .get(&egui::FontFamily::Monospace)
         .cloned()
         .unwrap_or_default();
-    fd.families.insert(egui::FontFamily::Name(BOLD.into()), prop.clone());
+    fd.families.insert(egui::FontFamily::Name(BOLD.into()), prop);
     fd.families
         .insert(egui::FontFamily::Name(MONO_BOLD.into()), mono);
-    fd.families
-        .insert(egui::FontFamily::Name(MEDIUM.into()), prop);
     ctx.set_fonts(fd);
 }
 
@@ -1246,7 +1236,7 @@ pub fn form_row<R>(
             let _ = ui.allocate_exact_size(egui::vec2(row.width(), h + 8.0), egui::Sense::hover());
             let mut job = egui::text::LayoutJob::simple_singleline(
                 label.to_owned(),
-                medium(fs_px(13.0)),
+                egui::FontId::proportional(fs_px(13.0)),
                 p.text,
             );
             job.wrap.max_width = form_label_w();
@@ -1661,7 +1651,7 @@ pub fn form_field_multiline(
     } else {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
-            ui.label(RichText::new(label).font(medium(11.5)).color(c().muted));
+            ui.label(RichText::new(label).size(fs_px(11.5)).color(c().muted));
             multiline_box(ui, id_salt, text, fit_width(width, ui.available_width()), rows)
         })
         .inner
@@ -1684,7 +1674,7 @@ pub fn form_field(
     } else {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
-            ui.label(RichText::new(label).font(medium(11.5)).color(c().muted));
+            ui.label(RichText::new(label).size(fs_px(11.5)).color(c().muted));
             field(ui, id_salt, text, fit_width(width, ui.available_width()), pwd)
         })
         .inner
