@@ -1,7 +1,7 @@
 //! 开发工具箱:左侧工具导航 + 右侧工具页(主区视图,不占标签页)。
 //!
 //! 工具页的设计语言(批次128/129 立起来;新页面照此写,别再直接堆表单组件):
-//! - 开头 tool_header:工具名 + 一句话说明;多模式用 tool_tabs(accent 下划线页签)
+//! - 开头 tool_header:工具名 + 一句话说明;多模式用 tool_tabs(文字色下划线页签)
 //! - 分段用 tool_section(标题行可带右侧操作:tool_section_head)
 //! - 字段一律"标签在上":单行 tool_field、多行 tool_field_ml、下拉 tool_select,
 //!   并排进 tool_row。连接表单那套"标签在左"的 form_row 不进工具页——
@@ -501,8 +501,8 @@ fn tool_error(ui: &mut egui::Ui, text: &str) {
     status(ui, &crate::icons::CIRCLE_X, theme::c().red, text.to_owned());
 }
 
-/// 模式页签(工具页专用):选中段 accent 下划线 + 文字高亮,未选中 muted。
-/// 与激活标签同一强调色纪律(批次83);比全局 form_tabs 的"灰底块"更像页签
+/// 模式页签(工具页专用):选中段 2px 文字色下划线 + 文字高亮,未选中次级灰。
+/// CPUI 线式页签同款(批次130 起下划线不再用强调色;与全局激活标签一致)
 fn tool_tabs(ui: &mut egui::Ui, tabs: &[&str], selected: &mut usize) -> usize {
     let p = theme::c();
     let avail = ui.available_rect_before_wrap();
@@ -517,7 +517,7 @@ fn tool_tabs(ui: &mut egui::Ui, tabs: &[&str], selected: &mut usize) -> usize {
             ui.spacing_mut().item_spacing.x = 4.0;
             for (i, t) in tabs.iter().enumerate() {
                 let on = i == *selected;
-                let color = if on { p.text } else { p.muted };
+                let color = if on { p.text } else { p.text2 };
                 let g = ui
                     .painter()
                     .layout_no_wrap((*t).to_owned(), egui::FontId::proportional(theme::fs_px(12.5)), color);
@@ -531,7 +531,7 @@ fn tool_tabs(ui: &mut egui::Ui, tabs: &[&str], selected: &mut usize) -> usize {
                     ui.painter().rect_filled(
                         rect,
                         egui::CornerRadius::same(theme::radius_ctrl() as u8),
-                        theme::tint(p.text, 8),
+                        theme::tint(p.text, 10),
                     );
                 }
                 ui.painter().galley(
@@ -543,7 +543,7 @@ fn tool_tabs(ui: &mut egui::Ui, tabs: &[&str], selected: &mut usize) -> usize {
                     let y = rect.bottom() - 2.0;
                     ui.painter().line_segment(
                         [egui::pos2(rect.left() + 6.0, y), egui::pos2(rect.right() - 6.0, y)],
-                        egui::Stroke::new(2.0, p.accent),
+                        egui::Stroke::new(2.0, p.text),
                     );
                 }
                 if r.clicked() && !on {

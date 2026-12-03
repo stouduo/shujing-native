@@ -195,7 +195,12 @@ impl ShujingApp {
                 ui.painter().rect_filled(
                     rect,
                     egui::CornerRadius::same(theme::radius_ctrl() as u8),
-                    if sel { p.selected_row } else { p.hover },
+                    // CPUI SidebarItem:选中 muted 全填,悬停半档
+                    if sel {
+                        p.hover
+                    } else {
+                        theme::mix(p.hover, p.bg, 0.5)
+                    },
                 );
             }
             let color = if sel { p.text } else { p.text2 };
@@ -204,7 +209,7 @@ impl ShujingApp {
                 &crate::icons::WAND,
                 egui::pos2(rect.left() + 14.0, rect.center().y),
                 15.0,
-                if sel { p.accent } else { color },
+                color,
             );
             ui.painter().text(
                 egui::pos2(rect.left() + 28.0, rect.center().y),

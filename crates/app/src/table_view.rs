@@ -536,6 +536,15 @@ pub(crate) fn draw_tabs(app: &mut ShujingApp, ctx: &egui::Context) {
             let full_w = ui.available_width();
             let controls_w = 92.0 + 8.0;
             let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(full_w, bar_h), Sense::hover());
+            // 标签条台阶:底缘 1px 分隔线,与下方工具栏/内容区分层。
+            // 先画(标签在下划线里压上去);若画在标签之后,会把激活标签的下划线盖掉
+            ui.painter().line_segment(
+                [
+                    egui::pos2(bar_rect.left(), bar_rect.bottom() - 0.5),
+                    egui::pos2(bar_rect.right(), bar_rect.bottom() - 0.5),
+                ],
+                egui::Stroke::new(1.0, p.border),
+            );
             let tabs_rect = egui::Rect::from_min_size(
                 bar_rect.min,
                 egui::vec2((full_w - controls_w).max(80.0), bar_h),
@@ -845,14 +854,6 @@ pub(crate) fn draw_tabs(app: &mut ShujingApp, ctx: &egui::Context) {
                     }
                 },
             );
-            // 标签条台阶:底缘 1px 分隔线,与下方工具栏/内容区分层
-            ui.painter().line_segment(
-                [
-                    egui::pos2(bar_rect.left(), bar_rect.bottom() - 0.5),
-                    egui::pos2(bar_rect.right(), bar_rect.bottom() - 0.5),
-                ],
-                egui::Stroke::new(1.0, p.border),
-            );
         });
 
     ctx.memory_mut(|m| {
@@ -1003,29 +1004,25 @@ fn draw_one_tab(
     });
 
     let painter = ui.painter();
-    // DBX 式方框标签:细描边(文字色按比例掺进边框色),激活态换薄荷绿淡底 + 更深的描边;
-    // 未激活悬停淡灰底。标签占满标签条高度,底部由标签条自己的发丝线收口
-    // 激活标签:淡强调底 + 强调描边(与选中行/主按钮同一强调色;此前描边偏灰绿,
-    // 看着像另一个主题)
-    let (fill, stroke_col) = if active {
-        (
-            theme::tint(p.accent, 26).gamma_multiply(0.55),
-            theme::mix(p.accent, p.text, 0.25),
-        )
-    } else if resp.hovered() {
-        (theme::tint(p.text, 14), theme::mix(p.border, p.text, 0.28))
-    } else {
-        (Color32::TRANSPARENT, theme::mix(p.border, p.text, 0.14))
-    };
-    if fill != Color32::TRANSPARENT {
-        painter.rect_filled(rect.shrink(0.5), 0, fill);
+    // CPUI 线式页签:没有方框;激活 = 贴底 2px 文字色下划线(压在标签条的发丝线上,
+    // 经典线页签收口),悬停垫淡底;未激活只有次级文字。激活语义从"强调色底/描边"
+    // 改为"文字变亮 + 下划线"(批次83 的 accent 纪律让位给 CPUI 观感)
+    if !active && resp.hovered() {
+        painter.rect_filled(rect, 0, theme::tint(p.text, 10));
     }
-    painter.rect_stroke(
-        rect.shrink(0.5),
-        0,
-        egui::Stroke::new(1.0, stroke_col),
-        egui::StrokeKind::Inside,
-    );
+    if active {
+        // 下划线贴"可见底"画:标签条的内容区裁剪比标签矩形矮 ~5.5px(ScrollArea
+        // 内容对齐的怪癖,探针实测 rect.bottom=82.5 / clip.bottom=77,旧方框的底边
+        // 一直被裁掉、只是被整块填充色掩盖),按 rect.bottom 画整条都落在裁剪区外
+        let y = painter.clip_rect().bottom().min(rect.bottom()) - 1.0;
+        painter.line_segment(
+            [
+                egui::pos2(rect.left() + 12.0, y),
+                egui::pos2(rect.right() - 12.0, y),
+            ],
+            egui::Stroke::new(2.0, p.text),
+        );
+    }
     icons::tab_glyph(
         ui,
         glyph,
