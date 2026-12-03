@@ -10882,6 +10882,104 @@ fn toolbox_page_column_is_centered() {
     assert!((shift - 120.0).abs() <= 1.0, "窗口加 240,列中心应右移 120,实际 {shift}");
 }
 
+/// 自截图等工具页的后台任务(批次132 真机核对时发现:图片页在后台解码回报前就被
+/// 拍下,拍到的全是"解码中…")。在途 = 不就绪;回报后(成功或报错)才就绪;
+/// 稳态(WS 已连接)不挡
+#[test]
+fn screenshot_waits_for_toolbox_background_work() {
+    use crate::toolbox::{WS_CLOSING, WS_CONNECTED, WS_CONNECTING, WS_IDLE};
+    // 每次断言都重新借 app(不跨断言持有 toolbox 的可变借)
+    fn ready(app: &ShujingApp, want: bool, why: &str) {
+        assert_eq!(app.shot_data_ready(), want, "{why}");
+    }
+    let mut app = test_app(vec![], 0);
+    app.open_tool_tab(crate::toolbox::Tool::Img);
+    ready(&app, true, "空闲的工具页应就绪");
+    ready(&test_app(vec![], 0), false, "没有标签(没东西可拍)不算就绪");
+
+    let gen = app.toolbox.img.bump_gen();
+    app.toolbox.img.set_bytes("/tmp/a.png".into(), vec![1, 2, 3]);
+    ready(&app, false, "图片解码在途,不该就绪");
+    let ctx = egui::Context::default();
+    app.toolbox.img.load_done(&ctx, gen, Err("boom".into()));
+    ready(&app, true, "解码回报(报错)后应就绪");
+
+    app.toolbox.http.running = true;
+    ready(&app, false, "HTTP 请求在途,不该就绪");
+    app.toolbox.http.running = false;
+    app.toolbox.rsa.generating = true;
+    ready(&app, false, "RSA 生成在途,不该就绪");
+    app.toolbox.rsa.generating = false;
+    app.toolbox.img.converting = true;
+    ready(&app, false, "图片转换在途,不该就绪");
+    app.toolbox.img.converting = false;
+    app.toolbox.ws.state = WS_CONNECTING;
+    ready(&app, false, "WS 握手在途,不该就绪");
+    app.toolbox.ws.state = WS_CONNECTED;
+    ready(&app, true, "WS 已连接是稳态,应就绪");
+    app.toolbox.ws.state = WS_CLOSING;
+    ready(&app, false, "WS 关闭在途,不该就绪");
+    app.toolbox.ws.state = WS_IDLE;
+    app.toolbox.hash.file = Some(crate::toolbox::FileHash {
+        path: "/tmp/big.bin".into(),
+        name: "big.bin".into(),
+        total: 9,
+        done: 3,
+        digests: Default::default(),
+        error: None,
+        cancelled: false,
+        running: Some(1),
+    });
+    ready(&app, false, "文件摘要计算在途,不该就绪");
+    app.toolbox.hash.file.as_mut().unwrap().running = None;
+    ready(&app, true, "摘要算完(结果留在页面上)应就绪");
+}
+
+/// 自截图 toolbox-img 场景必须真的起后台解码(批次132 真机核对发现:场景曾直接
+/// 调 set_bytes,只置状态不起线程,页面永远"解码中…";自截图以前 20 帧就拍,
+/// 一直没暴露)。SHUJING_IMG_SAVE 走页面默认参数真写文件,供逐字节对拍
+#[test]
+fn screenshot_img_scene_starts_decode() {
+    let mut app = test_app(vec![], 0);
+    app.open_tool_tab(crate::toolbox::Tool::Img);
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/AppIcon-128.png");
+    let bytes = std::fs::read(&src).expect("仓库自带的图标应能读");
+    let save = std::env::temp_dir().join(format!("shujing_img_scene_{}.jpg", std::process::id()));
+    let _ = std::fs::remove_file(&save);
+    app.shot_img_scene(
+        src.display().to_string(),
+        bytes,
+        Some(save.display().to_string()),
+    );
+    assert!(app.toolbox.img.loading, "刚加载:解码中");
+
+    let ctx = egui::Context::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.toolbox.img.loading {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "10 秒内后台解码没回报:场景没起解码"
+        );
+        app.drain_events(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let info = app.toolbox.img.info.as_ref().expect("解码成功应有图片信息");
+    assert_eq!((info.width, info.height), (128, 128));
+    assert!(app.shot_data_ready(), "解码回报后应就绪");
+
+    let written = std::fs::read(&save).expect("SHUJING_IMG_SAVE 应真写文件");
+    let _ = std::fs::remove_file(&save);
+    let want = shujing_core::img_tool::convert(
+        &std::fs::read(&src).unwrap(),
+        shujing_core::img_tool::ImgFormat::Jpeg,
+        85,
+        Some((160, 0)),
+    )
+    .expect("默认参数转换应成功");
+    assert_eq!(written, want.bytes, "写出的文件应与默认参数转换逐字节一致");
+}
+
 /// 哈希工具·HMAC:默认 SHA-256;算法下拉切到 SHA-512 后重算;大写格式生效
 #[test]
 fn toolbox_hash_hmac_algo_switch() {

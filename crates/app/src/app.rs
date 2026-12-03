@@ -799,19 +799,7 @@ impl ShujingApp {
                 // 真转换真写文件,供与 sips/直接调用逐字节对拍
                 if let Ok(src) = std::env::var("SHUJING_IMG_SRC") {
                     if let Ok(bytes) = std::fs::read(&src) {
-                        app.toolbox.img.set_bytes(src.clone(), bytes);
-                        if let Ok(save) = std::env::var("SHUJING_IMG_SAVE") {
-                            if let Ok(out) = shujing_core::img_tool::convert(
-                                &std::fs::read(&src).unwrap_or_default(),
-                                shujing_core::img_tool::ImgFormat::Jpeg,
-                                85,
-                                Some((160, 0)),
-                            ) {
-                                if let Err(e) = std::fs::write(&save, out.bytes) {
-                                    eprintln!("IMG_SAVE_FAIL {e}");
-                                }
-                            }
-                        }
+                        app.shot_img_scene(src, bytes, std::env::var("SHUJING_IMG_SAVE").ok());
                     }
                 }
             }
@@ -1116,9 +1104,33 @@ impl ShujingApp {
         let _ = std::fs::write(path, json.to_string());
     }
 
+    /// 自截图的"数据就绪":每个标签都真的拿到了数据。启动恢复的标签会在连接
+    /// 完成前先失败一轮("连接未建立"),那个错误是瞬态的(连接建立即自愈重载),
+    /// 不算就绪。
+    /// 工具页:各工具的状态共享在 ToolboxTab,后台任务在途(图片解码、WS 握手……)
+    /// 不算就绪,口径同会话/中间件标签
+    pub fn shot_data_ready(&self) -> bool {
+        let toolbox_busy = self.toolbox.busy();
+        !self.tabs.is_empty()
+            && self.tabs.iter().all(|t| match &t.kind {
+                TabKind::Table(tt) => !tt.rows.is_empty(),
+                TabKind::Structure(st) => st.data.is_some(),
+                // 首轮加载完成(成功或报错)才算就绪,否则拍到"刷新中";
+                // Kafka 再要求 topics 已到位(自动读消息依赖它)
+                TabKind::Session(st) => !st.loading,
+                TabKind::Kafka(k) => !k.loading && !k.topics.is_empty(),
+                TabKind::Mqtt(m) => !m.loading,
+                TabKind::Kv(k) => !k.loading,
+                TabKind::Tool(_) => !toolbox_busy,
+                _ => true,
+            })
+    }
+
     /// 自截图:每帧驱动重绘;所有标签都拿到数据(或报错)后延时 20 帧(布局稳定)
     /// 请求截图,Event::Screenshot 回来后写 TGA 并关窗。墙钟 15 秒兜底强制截。
     pub fn screenshot_tick(&mut self, ctx: &egui::Context) {
+        // 就绪判断要借整个 self,得在可变借 shot 之前算好
+        let data_ready = self.shot.is_some() && self.shot_data_ready();
         let Some(shot) = &mut self.shot else { return };
         ctx.request_repaint();
         let mut image: Option<std::sync::Arc<egui::ColorImage>> = None;
@@ -1139,25 +1151,11 @@ impl ShujingApp {
             return;
         }
         shot.frames += 1;
-        // 数据就绪 = 每个标签都真的拿到了数据。启动恢复的标签会在连接完成前先失败
-        // 一轮("连接未建立"),那个错误是瞬态的(连接建立即自愈重载),不算就绪。
-        // 帧数不等于墙钟时间(重绘循环远快于 60fps):帧数兜底曾在连接完成前就烧完,
-        // 现在按墙钟 15 秒算
-        let data_ready = !self.tabs.is_empty()
-            && self.tabs.iter().all(|t| match &t.kind {
-                TabKind::Table(tt) => !tt.rows.is_empty(),
-                TabKind::Structure(st) => st.data.is_some(),
-                // 会话面板/中间件控制台:首轮加载完成(成功或报错)才算就绪,
-                // 否则拍到"刷新中";Kafka 再要求 topics 已到位(自动读消息依赖它)
-                TabKind::Session(st) => !st.loading,
-                TabKind::Kafka(k) => !k.loading && !k.topics.is_empty(),
-                TabKind::Mqtt(m) => !m.loading,
-                TabKind::Kv(k) => !k.loading,
-                _ => true,
-            });
         if data_ready && shot.ready_at.is_none() {
             shot.ready_at = Some(shot.frames);
         }
+        // 帧数不等于墙钟时间(重绘循环远快于 60fps):帧数兜底曾在连接完成前就烧完,
+        // 现在按墙钟 15 秒算
         let should_send = match shot.ready_at {
             Some(r) => shot.frames > r + 20,
             None => shot.started.elapsed().as_secs() >= 15,
@@ -1697,6 +1695,30 @@ impl ShujingApp {
     }
 
     /// 自截图 toolbox-img 场景:加载源图进页面,给了 save 再按页面默认参数
+    /// (JPEG q85、等比宽 160)真转换真写文件。加载必须走 toolbox_img_load_bytes
+    /// (与选文件/拖入同一条路)——后台解码由它发起。批次132 之前这里直接调
+    /// set_bytes:只置状态不起线程,页面永远停在"解码中…",而自截图 20 帧就拍,
+    /// 拍到的正是这一帧,真机核对时才暴露
+    pub fn shot_img_scene(&mut self, src: String, bytes: Vec<u8>, save: Option<String>) {
+        let tab_id = self.tabs[self.active_tab].id.clone();
+        self.toolbox_img_load_bytes(&tab_id, src, bytes.clone());
+        if let Some(save) = save {
+            match shujing_core::img_tool::convert(
+                &bytes,
+                shujing_core::img_tool::ImgFormat::Jpeg,
+                85,
+                Some((160, 0)),
+            ) {
+                Ok(out) => {
+                    if let Err(e) = std::fs::write(&save, out.bytes) {
+                        eprintln!("IMG_SAVE_FAIL {e}");
+                    }
+                }
+                Err(e) => eprintln!("IMG_SAVE_FAIL {e}"),
+            }
+        }
+    }
+
     /// 工具箱·图片:后台转换(解码+缩放+编码都在 blocking 池)
     pub fn toolbox_img_convert(&mut self, tab_id: &str) {
         let tb = &mut self.toolbox;

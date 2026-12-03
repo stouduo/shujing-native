@@ -656,6 +656,21 @@ impl Drop for ToolboxTab {
 }
 
 impl ToolboxTab {
+    /// 有后台任务在途:文件摘要、HTTP 请求、RSA 生成、WS 握手/关闭、图片解码/转换。
+    /// 自截图据此判断"数据就绪"——否则图片页在后台解码回报前就被拍下,拍到的
+    /// 是"解码中…"(批次132 真机核对时发现:重绘循环远快于 60fps,20 帧不到
+    /// 解码线程起来)
+    pub fn busy(&self) -> bool {
+        self.hash.file.as_ref().is_some_and(|f| f.running.is_some())
+            || self.http.running
+            || self.rsa.generating
+            || matches!(
+                self.ws.state,
+                crate::toolbox::WS_CONNECTING | crate::toolbox::WS_CLOSING
+            )
+            || self.img.loading
+            || self.img.converting
+    }
 }
 
 impl Default for ToolboxTab {
