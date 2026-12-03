@@ -9485,8 +9485,20 @@ fn toolbox_http_states() {
         wait_for(&mut h, "http tool works"),
         "GET 响应体未渲染"
     );
-    assert!(has_value(&h, "200 OK"), "状态行未渲染");
-    assert!(has_value(&h, "x-test"), "响应头未渲染");
+    assert!(has_text(&h, "200 OK"), "状态行未渲染");
+    // 响应头在"响应头(N)"分段页签后面(默认显示响应体;N 含服务器自动带的头,
+    // 不写死):切过去看,再切回来
+    let head_tab = h
+        .query_all_by(|n: &egui_kittest::kittest::Node| {
+            n.label().map_or(false, |l| l.starts_with("响应头("))
+        })
+        .next()
+        .expect("应有响应头页签");
+    head_tab.click();
+    h.run_steps(2);
+    assert!(has_text(&h, "x-test"), "响应头未渲染");
+    h.get_by_label("响应体").click();
+    h.run_steps(2);
     // POST JSON:体回显
     set(&mut h, &|t| {
         t.method = 1;
@@ -10622,6 +10634,20 @@ fn assert_value_contains(h: &egui_kittest::Harness<'static, std::cell::RefCell<S
     assert!(hit.count() > 0, "页面上没有值包含 {needle} 的节点");
 }
 
+/// 页面上有节点的标签或值包含 needle。输入框的内容进节点 value;画出来的只读文本
+/// (摘要行/状态行/响应头行)进节点标签——批次132 起结果区不再是文本框,断言走这里
+fn has_text(h: &egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>, needle: &str) -> bool {
+    h.query_all_by(|n: &egui_kittest::kittest::Node| {
+        n.value().map_or(false, |v| v.contains(needle)) || n.label().map_or(false, |l| l.contains(needle))
+    })
+    .count()
+        > 0
+}
+
+fn assert_text_contains(h: &egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>, needle: &str) {
+    assert!(has_text(h, needle), "页面上没有标签或值包含 {needle} 的节点");
+}
+
 /// 哈希工具·文本摘要:真实键入 → 输出框出现四种摘要
 #[test]
 fn toolbox_hash_text_types_and_digests() {
@@ -10636,10 +10662,224 @@ fn toolbox_hash_text_types_and_digests() {
         .push(egui::Event::Text("hello 数镜".into()));
     h.run_steps(3);
     let want = shujing_core::hashing::digest_bytes("hello 数镜".as_bytes());
-    assert_value_contains(&h, &want[0]);
-    // SHA-512 在显示块里折成两行(续行缩进 8 空格):分段断言
-    assert_value_contains(&h, &want[3][..64]);
-    assert_value_contains(&h, &want[3][64..]);
+    assert_text_contains(&h, &want[0]);
+    // SHA-512 一行放不下时中间省略显示,但节点标签带的是完整摘要(悬停全文/复制全文)
+    assert_text_contains(&h, &want[3]);
+}
+
+/// 任意工具页的渲染夹具:给定窗口尺寸,执行标签动作(复制等走真实剪贴板命令)
+fn tool_fixture(
+    tool: crate::toolbox::Tool,
+    size: egui::Vec2,
+) -> egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>> {
+    let mut app = toolbox_app(tool);
+    app.auto_connect_done = true;
+    let app = std::cell::RefCell::new(app);
+    let setup = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup.get() {
+                    setup.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                let mut b = app.borrow_mut();
+                draw_app(&mut b, ctx);
+            },
+            app,
+        );
+    h.run_steps(4);
+    h
+}
+
+/// 夹具的 pixels_per_point(工具页夹具一律 2x,与真机 Retina 同口径)
+const TOOL_PPP: f32 = 2.0;
+
+/// 节点的矩形(逻辑点):bounding_box 给的是物理像素,按夹具的 pixels_per_point 换回
+fn node_rect(n: &egui_kittest::kittest::Node) -> egui::Rect {
+    let r = n.bounding_box().expect("节点应有边界矩形");
+    egui::Rect::from_min_max(
+        egui::pos2(r.x0 as f32 / TOOL_PPP, r.y0 as f32 / TOOL_PPP),
+        egui::pos2(r.x1 as f32 / TOOL_PPP, r.y1 as f32 / TOOL_PPP),
+    )
+}
+
+/// 节点矩形中心 y(逻辑点)
+fn node_cy(n: &egui_kittest::kittest::Node) -> f32 {
+    node_rect(n).center().y
+}
+
+/// 第一个值恰好为 `v` 的节点(按输入框内容定位控件)
+fn value_node<'a, S>(
+    h: &'a egui_kittest::Harness<'a, S>,
+    v: &'a str,
+) -> egui_kittest::kittest::Node<'a> {
+    h.query_all_by(|n: &egui_kittest::kittest::Node| n.value().as_deref() == Some(v))
+        .next()
+        .unwrap_or_else(|| panic!("应有值为 {v} 的节点"))
+}
+
+/// 真人路径的点击并返回点击那一帧写进剪贴板的文本。与 click_at 同一套指针事件
+/// (语义点击 node.click 走无障碍动作,绕过 egui 的 hit-test,批次114 踩过),但不在
+/// 松开后再多跑帧——copied_text 只读最后一帧的输出,多跑一帧命令就没了
+fn click_and_read<S>(h: &mut egui_kittest::Harness<'_, S>, pos: egui::Pos2) -> String {
+    h.input_mut().events.push(egui::Event::PointerMoved(pos));
+    h.step();
+    pointer_button(h, pos, egui::PointerButton::Primary, true);
+    h.step();
+    pointer_button(h, pos, egui::PointerButton::Primary, false);
+    h.step();
+    copied_text(h)
+}
+
+/// 摘要卡的行交互(批次132):点某一行只复制那一个算法的摘要;「复制全部」给四种;
+/// 「大写」开关即时改显示。摘要不再是文本框,复制靠行/按钮的点击
+#[test]
+fn toolbox_digest_rows_copy_single_and_all() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let text = "hello 数镜";
+    let mut h = tool_fixture(crate::toolbox::Tool::Hash, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.hash.input = text.into();
+        }
+    }
+    h.run_steps(3);
+    let want = shujing_core::hashing::digest_bytes(text.as_bytes());
+    // 点 SHA-256 那一行(节点标签 = "SHA-256 <完整摘要>")
+    let row = h
+        .query_all_by(|n: &egui_kittest::kittest::Node| {
+            n.label().map_or(false, |l| l.starts_with("SHA-256 "))
+        })
+        .next()
+        .expect("应有 SHA-256 行");
+    // 真实指针点行的正中(落在摘要文字上):文字不该抢走行的点击
+    let c = node_rect(&row).center();
+    assert_eq!(click_and_read(&mut h, c), want[2], "点行应只复制该算法的摘要");
+    // 复制全部:四种摘要都在
+    // 语义点击的无障碍动作在下一帧才处理:走一帧再读
+    h.get_by_label("复制全部").click();
+    h.step();
+    let all = copied_text(&h);
+    for d in &want {
+        assert!(all.contains(d), "复制全部缺 {d}");
+    }
+    // 大写:行里的摘要变大写
+    h.get_by_label("大写").click();
+    h.run_steps(2);
+    assert!(has_text(&h, &want[0].to_uppercase()), "勾大写后 MD5 行应显示大写");
+    assert!(!has_text(&h, &want[0]), "勾大写后不应再有小写 MD5");
+}
+
+/// 行内删除按钮/唯一开关必须与同一行的输入框垂直居中(批次132 之前 HTTP / WebSocket
+/// 的请求头行、测试数据的字段行,删除按钮都落在输入框下方半个行高——tool_ctl 给
+/// 无标签行多垫了一个标签槽)。用节点矩形中心逐行比对
+#[test]
+fn toolbox_row_actions_are_centered() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // HTTP 请求头:两行
+    let mut h = tool_fixture(crate::toolbox::Tool::Http, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.http.headers = vec![("Alpha".into(), "1".into()), ("Beta".into(), "2".into())];
+        }
+    }
+    h.run_steps(3);
+    let removes: Vec<_> = h.query_all_by_label("删除此行").collect();
+    assert_eq!(removes.len(), 2, "应有 2 个删除按钮");
+    // 横向也得对:名称在最左、值居中、删除在最右,整行落在页面列里(310..1270)。
+    // 只有纵向断言的话,"ui.vertical 包的格子跑到行首、把输入框挤到负坐标"测不出来
+    for (i, (name, value)) in [("Alpha", "1"), ("Beta", "2")].iter().enumerate() {
+        let name_r = node_rect(&value_node(&h, name));
+        let value_r = node_rect(&value_node(&h, value));
+        let remove_r = node_rect(&removes[i]);
+        let dy = (name_r.center().y - remove_r.center().y).abs();
+        assert!(dy <= 0.5, "第 {i} 行删除按钮与输入框中心差 {dy}");
+        assert!((310.0..=312.0).contains(&name_r.left()), "第 {i} 行名称框应在页面列左缘,实际 {:?}", name_r);
+        assert!(name_r.right() < value_r.left(), "第 {i} 行值框应在名称框右侧: {:?} / {:?}", name_r, value_r);
+        assert!(value_r.right() < remove_r.left(), "第 {i} 行删除按钮应在值框右侧: {:?} / {:?}", value_r, remove_r);
+        assert!((1268.0..=1272.0).contains(&remove_r.right()), "第 {i} 行删除按钮应在页面列右缘,实际 {:?}", remove_r);
+    }
+    // 测试数据字段表:三行,删除按钮与"唯一"复选框都要居中
+    let mut h = tool_fixture(crate::toolbox::Tool::Faker, egui::vec2(1360.0, 860.0));
+    h.run_steps(3);
+    let removes: Vec<_> = h.query_all_by_label("删除此行").collect();
+    assert_eq!(removes.len(), 3, "应有 3 个删除按钮");
+    // 唯一开关没有文字标签:按"勾选框"角色取
+    let checks: Vec<_> = h
+        .query_all_by(|n: &egui_kittest::kittest::Node| {
+            n.role() == egui::accesskit::Role::CheckBox
+        })
+        .collect();
+    assert_eq!(checks.len(), 3, "应有 3 个唯一开关");
+    for (i, name) in ["姓名", "手机号", "注册时间"].iter().enumerate() {
+        let field = h
+            .query_all_by(|n: &egui_kittest::kittest::Node| n.value().as_deref() == Some(*name))
+            .next()
+            .unwrap_or_else(|| panic!("应有 {name} 输入框"));
+        let dy_rm = (node_cy(&field) - node_cy(&removes[i])).abs();
+        let dy_ck = (node_cy(&field) - node_cy(&checks[i])).abs();
+        assert!(dy_rm <= 0.5, "字段第 {i} 行删除按钮与输入框中心差 {dy_rm}");
+        assert!(dy_ck <= 0.5, "字段第 {i} 行唯一开关与输入框中心差 {dy_ck}");
+        // 删除按钮在页面列右缘(与参数框之间隔着"唯一"开关)
+        let remove_r = node_rect(&removes[i]);
+        assert!((1268.0..=1272.0).contains(&remove_r.right()), "字段第 {i} 行删除按钮应在页面列右缘,实际 {:?}", remove_r);
+    }
+}
+
+/// 页头不再重复工具名(工具名在标签页上):页内出现同名的节点只许在标签条那一行
+#[test]
+fn toolbox_page_header_has_no_duplicate_title() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = tool_fixture(crate::toolbox::Tool::Hash, egui::vec2(1360.0, 860.0));
+    h.run_steps(2);
+    // 标签条标题是画出来的(不带文字的节点),侧栏工具树收着:所以页面上不该有任何
+    // Label 角色的节点文字(egui 的 Label 文字在 value 里,不在 label 里)等于工具名——
+    // 有就是页头又把工具名写了一遍
+    let named = |s: Option<&str>| s == Some("哈希 / HMAC");
+    let dup: Vec<_> = h
+        .query_all_by(|n: &egui_kittest::kittest::Node| {
+            n.role() == egui::accesskit::Role::Label
+                && (named(n.label().as_deref()) || named(n.value().as_deref()))
+        })
+        .collect();
+    assert!(dup.is_empty(), "页头不该再写一遍工具名,发现 {} 处", dup.len());
+}
+
+/// 内容列水平居中(批次132:此前最宽 760 左贴死,宽窗口右半边全空)。窗口从 1360
+/// 拉到 1600 时列宽钉在 960 不变,列中心右移的距离 = 窗口增量的一半——左贴死的话
+/// 列中心不动
+#[test]
+fn toolbox_page_column_is_centered() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let column = |w: f32| {
+        let mut h = tool_fixture(crate::toolbox::Tool::Hash, egui::vec2(w, 860.0));
+        {
+            let mut b = h.state().borrow_mut();
+            { let tb = &mut b.toolbox;
+                tb.hash.input = "x".into();
+            }
+        }
+        h.run_steps(3);
+        let input = h
+            .query_all_by(|n: &egui_kittest::kittest::Node| n.value().as_deref() == Some("x"))
+            .next()
+            .expect("应有输入框");
+        node_rect(&input)
+    };
+    let a = column(1360.0);
+    let b = column(1600.0);
+    assert!((a.width() - 960.0).abs() <= 1.0, "1360 宽下列宽应为 960,实际 {}", a.width());
+    assert!((b.width() - 960.0).abs() <= 1.0, "1600 宽下列宽应仍为 960,实际 {}", b.width());
+    let shift = b.center().x - a.center().x;
+    assert!((shift - 120.0).abs() <= 1.0, "窗口加 240,列中心应右移 120,实际 {shift}");
 }
 
 /// 哈希工具·HMAC:默认 SHA-256;算法下拉切到 SHA-512 后重算;大写格式生效
@@ -12469,6 +12709,12 @@ fn toolbox_dump_pngs() {
         }
         let mut app = full_app("role");
         app.open_tool_tab(tool);
+        app.toolbox_open = true;
+        // SHOT_FILL=1:填与装机包自截图同一份示例数据(shot_fill),有内容的图才看得出
+        // 摘要卡/结果列表/响应区的样子;不给就是空态
+        if shot_env("SHOT_FILL").is_some() {
+            crate::toolbox::shot_fill(&mut app.toolbox, &format!("toolbox-{name}"));
+        }
         // 完整 draw(侧栏+标签条+工具页),比单画工具页更接近真机
         let cell = std::cell::RefCell::new(app);
         let setup_done = std::cell::Cell::new(false);

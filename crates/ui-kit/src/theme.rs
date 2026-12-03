@@ -974,23 +974,32 @@ pub enum BtnKind {
     Danger,
     /// 次要操作(CPUI Secondary:灰底无边框,如"刷新")
     Secondary,
+    /// 轮廓按钮(CPUI Outline:透明底 + border_strong 描边),与 Secondary 同级,
+    /// 灰底按钮成排时用它错开层次(复制 / 随机 / 添加)
+    Outline,
+    /// 幽灵按钮(CPUI Ghost:透明底无边框,次文字色),行内第三优先级的动作
+    /// (块标题右侧的"复制"/"拿去解密");悬停才垫底
+    Ghost,
 }
 
 impl BtnKind {
-    /// (底色, 字色):一律无边框无阴影(CPUI 按钮)
-    fn colors(self) -> (Color32, Color32) {
+    /// (底色, 字色, 描边色)。CPUI 按钮:Primary/Secondary 无边框,
+    /// Outline 一道 border_strong,Ghost 透明无边框
+    fn colors(self) -> (Color32, Color32, Option<Color32>) {
         let p = c();
         match self {
-            BtnKind::Primary => (p.primary_bg, p.primary_fg),
+            BtnKind::Primary => (p.primary_bg, p.primary_fg, None),
             BtnKind::Success => {
                 if is_dark() {
-                    (p.green, Color32::from_rgb(0x04, 0x1f, 0x14))
+                    (p.green, Color32::from_rgb(0x04, 0x1f, 0x14), None)
                 } else {
-                    (p.green, Color32::WHITE)
+                    (p.green, Color32::WHITE, None)
                 }
             }
-            BtnKind::Danger => (p.red, Color32::WHITE),
-            BtnKind::Secondary => (secondary_bg(), p.text),
+            BtnKind::Danger => (p.red, Color32::WHITE, None),
+            BtnKind::Secondary => (secondary_bg(), p.text, None),
+            BtnKind::Outline => (Color32::TRANSPARENT, p.text, Some(border_strong())),
+            BtnKind::Ghost => (Color32::TRANSPARENT, p.text2, None),
         }
     }
 }
@@ -1020,7 +1029,7 @@ pub fn button_ex(
     height: f32,
     min_width: Option<f32>,
 ) -> egui::Response {
-    let (fill, fg) = kind.colors();
+    let (fill, fg, stroke) = kind.colors();
     let p = c();
     // CPUI 按钮是常规字重,不是粗体
     let main_font = FontId::proportional(fs_px(13.0));
@@ -1037,6 +1046,8 @@ pub fn button_ex(
         }
         _ => p.muted,
     };
+    // Ghost/Outline 悬停时文字升到主文字色
+    let hot_fg = if matches!(kind, BtnKind::Ghost) { p.text } else { fg };
     let main_g =
         ui.painter()
             .layout_no_wrap(label.to_owned(), main_font.clone(), Color32::PLACEHOLDER);
@@ -1062,12 +1073,17 @@ pub fn button_ex(
     let enabled = ui.is_enabled();
     let hovered = resp.hovered() && enabled;
     let pressed = resp.is_pointer_button_down_on() && enabled;
-    // CPUI:悬停往亮(深色)/往暗(浅色)推 16%,按下再暗一档;禁用整颗向背景退 50%
+    // CPUI:悬停往亮(深色)/往暗(浅色)推 16%,按下再暗一档;禁用整颗向背景退 50%。
+    // 透明底的 Outline/Ghost 悬停垫 hover 底,按下再压深一档
     let drift = if is_dark() { Color32::WHITE } else { Color32::BLACK };
     let fill_now = if !enabled {
         mix(fill, p.bg, 0.5)
     } else if pressed {
-        mix(fill, Color32::BLACK, 0.24)
+        if fill == Color32::TRANSPARENT {
+            mix(p.hover, Color32::BLACK, 0.12)
+        } else {
+            mix(fill, Color32::BLACK, 0.24)
+        }
     } else if hovered {
         if fill == Color32::TRANSPARENT {
             p.hover
@@ -1077,13 +1093,26 @@ pub fn button_ex(
     } else {
         fill
     };
-    painter.rect_filled(rect, egui::CornerRadius::same(radius_ctrl() as u8), fill_now);
+    let radius = egui::CornerRadius::same(radius_ctrl() as u8);
+    painter.rect_filled(rect, radius, fill_now);
+    if let Some(sc) = stroke {
+        // 悬停描边再提一档(向主文字色混 35%);禁用时随按钮一起退
+        let sc = if !enabled {
+            mix(sc, p.bg, 0.5)
+        } else if hovered {
+            mix(sc, p.text, 0.35)
+        } else {
+            sc
+        };
+        painter.rect_stroke(rect, radius, Stroke::new(1.0, sc), egui::StrokeKind::Inside);
+    }
     let cy = rect.center().y;
     let mut x = rect.left() + pad_x;
+    let fg_now = if enabled { if hovered { hot_fg } else { fg } } else { mix(fg, p.bg, 0.5) };
     painter.galley(
         egui::pos2(x, cy - main_g.size().y / 2.0),
         main_g.clone(),
-        if enabled { fg } else { mix(fg, p.bg, 0.5) },
+        fg_now,
     );
     x += main_g.size().x;
     if let (Some(g), Some(s)) = (&sub_g, shortcut) {
@@ -1096,6 +1125,18 @@ pub fn button_ex(
 
 /// 自绘复选框:当前主题把通用按钮的描边关掉了,egui 默认 Checkbox 的方框会不可见
 pub fn checkbox(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> egui::Response {
+    checkbox_named(ui, checked, label, label)
+}
+
+/// checkbox 的带名版:`a11y` 是读屏器/测试用的名字(文字标签为空的开关——如表格行里
+/// 的"唯一"列,名字得另给)。自绘控件的 CheckBox 角色与选中态靠 WidgetInfo 补,
+/// 不补的话无障碍节点是个无名按钮
+pub fn checkbox_named(
+    ui: &mut egui::Ui,
+    checked: &mut bool,
+    label: &str,
+    a11y: &str,
+) -> egui::Response {
     let p = c();
     let enabled = ui.is_enabled();
     let font = egui::FontId::proportional(fs_px(11.5));
@@ -1171,6 +1212,11 @@ pub fn checkbox(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> egui::Res
         *checked = !*checked;
         resp.mark_changed();
     }
+    resp.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Checkbox, enabled, a11y);
+        info.selected = Some(*checked);
+        info
+    });
     resp
 }
 

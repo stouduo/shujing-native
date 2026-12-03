@@ -781,16 +781,15 @@ impl ShujingApp {
             Ok("settings") => app.settings_open = true,
             // 插件管理(官方插件区装机自截图用)
             Ok("plugins") => app.plugin_manager_open = true,
-            // 工具箱哈希页(装机包真机自截图用)
-            Ok("toolbox-hash") => {
-                app.open_tool_tab(crate::toolbox::Tool::Hash);
-                app.toolbox_open = true;
-                app.toolbox.hash.input = "hello 数镜".into();
-            }
-            Ok("toolbox-faker") => {
-                app.open_tool_tab(crate::toolbox::Tool::Faker);
-                app.toolbox_open = true;
-                app.toolbox.faker.rows = "8".into();
+            // 工具页场景(编解码/时间戳/UUID/JSON/哈希/测试数据/HTTP/SM4/正则/Cron/
+            // JWT/二维码/RSA):开对应标签并填示例数据。示例数据与测试诊断图共用
+            // 同一份(shot_fill),两边的图才对得上
+            Ok(scene) if crate::toolbox::shot_tool(scene).is_some() => {
+                if let Some(tool) = crate::toolbox::shot_tool(scene) {
+                    app.open_tool_tab(tool);
+                    app.toolbox_open = true;
+                    crate::toolbox::shot_fill(&mut app.toolbox, scene);
+                }
             }
             Ok("toolbox-img") => {
                 app.open_tool_tab(crate::toolbox::Tool::Img);
@@ -819,8 +818,7 @@ impl ShujingApp {
             Ok("toolbox-qr") => {
                 app.open_tool_tab(crate::toolbox::Tool::Qr);
                 app.toolbox_open = true;
-                app.toolbox.qr.input =
-                    "https://example.com/query?order=20261129&store=明日科技".into();
+                crate::toolbox::shot_fill(&mut app.toolbox, "toolbox-qr");
                 // 装机包真机全链路:给了 SHUJING_QR_SAVE 就按页面默认参数
                 // 真编码、真写 PNG(绕过对话框),供与测试产出逐字节对拍
                 if let Ok(save) = std::env::var("SHUJING_QR_SAVE") {
@@ -845,66 +843,12 @@ impl ShujingApp {
                 // (对手是本地起的手写 RFC 服务器),否则只展示表单
                 let url = std::env::var("SHUJING_WS_URL")
                     .unwrap_or_else(|_| "wss://echo.example.com/ws".to_string());
-                app.toolbox.tool = crate::toolbox::Tool::Ws;
+                crate::toolbox::shot_fill(&mut app.toolbox, "toolbox-ws");
                 app.toolbox.ws.address = url;
-                app.toolbox.ws.input = "Hello from 数镜".into();
                 if std::env::var("SHUJING_WS_URL").is_ok() {
                     app.toolbox_ws_connect("toolbox");
                     app.toolbox_ws_send("toolbox");
                 }
-            }
-            Ok("toolbox-rsa") => {
-                app.open_tool_tab(crate::toolbox::Tool::Rsa);
-                app.toolbox_open = true;
-                // 装机包自截图:现生成一对 2048 位密钥(发布版约百毫秒)
-                if let Ok(g) = shujing_core::rsa_tool::generate(2048) {
-                    app.toolbox.rsa.private_key = g.private_pem;
-                    app.toolbox.rsa.public_key = g.public_pem;
-                }
-                app.toolbox.rsa.input = "数镜 RSA 加解密测试".into();
-            }
-            Ok("toolbox-http") => {
-                app.open_tool_tab(crate::toolbox::Tool::Http);
-                app.toolbox_open = true;
-                app.toolbox.http.method = 1; // POST
-                app.toolbox.http.url = "https://api.example.com/v1/users".into();
-                app.toolbox.http.headers = vec![
-                    ("Authorization".into(), "Bearer demo-token".into()),
-                    ("X-Trace-Id".into(), "shot-001".into()),
-                ];
-                app.toolbox.http.body_mode = 1;
-                app.toolbox.http.body = r#"{"name":"张三","role":"admin"}"#.into();
-            }
-            Ok("toolbox-sm4") => {
-                app.open_tool_tab(crate::toolbox::Tool::Sm4);
-                app.toolbox_open = true;
-                app.toolbox.sm4.key = "0123456789abcdeffedcba9876543210".into();
-                app.toolbox.sm4.iv = "000102030405060708090a0b0c0d0e0f".into();
-                app.toolbox.sm4.input = "数镜 SM4 加解密测试".into();
-            }
-            Ok("toolbox-regex") => {
-                app.open_tool_tab(crate::toolbox::Tool::Regex);
-                app.toolbox_open = true;
-                app.toolbox.regex.pattern = r"\b1[3-9]\d{9}\b".into();
-                app.toolbox.regex.text = "联系 13800138000 或 19912345678".into();
-                app.toolbox.regex.replacement = "[手机]".into();
-            }
-            Ok("toolbox-cron") => {
-                app.open_tool_tab(crate::toolbox::Tool::Cron);
-                app.toolbox_open = true;
-                app.toolbox.cron.expr = "0 9 * * 1-5".into();
-            }
-            // Quartz 6 段真机自截图:秒级 + 末个工作日 + 周名/#
-            Ok("toolbox-cron-quartz") => {
-                app.open_tool_tab(crate::toolbox::Tool::Cron);
-                app.toolbox_open = true;
-                app.toolbox.cron.expr = "0 0 12 15W * ?".into();
-            }
-            Ok("toolbox-jwt") => {
-                app.open_tool_tab(crate::toolbox::Tool::Jwt);
-                app.toolbox_open = true;
-                app.toolbox.jwt.token = crate::toolbox::toolbox_jwt_sample_for_shot();
-                app.toolbox.jwt.key = "k".into();
             }
             _ => {}
         }
@@ -1752,6 +1696,7 @@ impl ShujingApp {
         });
     }
 
+    /// 自截图 toolbox-img 场景:加载源图进页面,给了 save 再按页面默认参数
     /// 工具箱·图片:后台转换(解码+缩放+编码都在 blocking 池)
     pub fn toolbox_img_convert(&mut self, tab_id: &str) {
         let tb = &mut self.toolbox;

@@ -1,12 +1,13 @@
-//! 开发工具箱:左侧工具导航 + 右侧工具页(主区视图,不占标签页)。
+//! 开发工具箱:每个工具一个独立标签页(批次131 导航迁去侧栏树)。
 //!
-//! 工具页的设计语言(批次128/129 立起来;新页面照此写,别再直接堆表单组件):
-//! - 开头 tool_header:工具名 + 一句话说明;多模式用 tool_tabs(文字色下划线页签)
-//! - 分段用 tool_section(标题行可带右侧操作:tool_section_head)
+//! 工具页的设计语言(批次132 对齐 CPUI;新页面照此写,别再直接堆表单组件):
+//! - 开头 tool_header:只有一句说明(工具名在标签页上,页内不重复)
+//! - 分段用 tool_section(标题粗体主文字色;可带右侧操作:tool_section_head);
+//!   多模式用 tool_tabs(分段控件,与应用标签条的下划线式区分开)
 //! - 字段一律"标签在上":单行 tool_field、多行 tool_field_ml、下拉 tool_select,
-//!   并排进 tool_row。连接表单那套"标签在左"的 form_row 不进工具页——
-//!   工具页字段少而宽,左标签列只会拉出一片空白
-//! - 输出/长内容用 tool_block(标题行右侧放复制等操作),列表用 tool_card
+//!   并排进 tool_row。标签是粗体主文字色(CPUI ui.field),不是灰色小字
+//! - 输出/长内容用 tool_block(标题行右侧放复制等幽灵操作),列表用 tool_card
+//!   (透明底 + 描边,与输入框的 surface 填充区分开:一眼看得出哪是输入哪是结果)
 //! - 空态给占位提示,不摆一排没有值的标签;报错只在用户开始输入之后出现
 //! - 页脚说明统一 tool_note
 //!
@@ -25,6 +26,12 @@ use egui::{Color32, Rect, RichText};
 use shujing_core::hashing::Algo;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// 标签槽:字段标签行的固定高度与标签到控件的间距(同行控件的顶边都按它对齐)
+fn label_slot() -> f32 {
+    theme::fs_px(18.0)
+}
+const LABEL_GAP: f32 = 6.0;
 
 /// 工具条目:(分类, 名称)。分类只用于导航分组。文案随界面语言走,所以是函数不是 const
 pub(crate) fn tools() -> [(&'static str, &'static str, Tool); 15] {
@@ -60,24 +67,20 @@ pub(crate) fn tool_name(tool: Tool) -> &'static str {
         .unwrap_or("工具")
 }
 
-/// 工具页头:工具名(13.5 粗体)+ 一句话说明(muted)。全工具统一开头节奏,
-/// 不再是孤零零一行大标题顶到标签条
-fn tool_header(ui: &mut egui::Ui, name: &str, desc: &str) {
-    let p = theme::c();
-    ui.add_space(2.0);
-    ui.label(RichText::new(name.to_owned()).size(theme::fs_px(13.5)).strong().color(p.text));
-    ui.add_space(2.0);
-    ui.label(RichText::new(desc.to_owned()).size(theme::fs_px(11.0)).color(p.muted));
-    ui.add_space(10.0);
+/// 工具页头:只有一句说明(12.5 次文字色)。工具名已经在标签页和侧栏行上,
+/// 页内再写一遍是重复——批次132 之前"哈希 / HMAC"上下挨着出现两遍
+fn tool_header(ui: &mut egui::Ui, desc: &str) {
+    ui.label(RichText::new(desc.to_owned()).size(theme::fs_px(12.5)).color(theme::c().text2));
 }
 
-/// 工具页段落:小节标题(11.5 粗)+ 内容。段与段之间的层级感靠它,不再
-/// 靠字段 label 硬凑(此前「时间戳 → 日期」这种段标题和字段名长得一模一样)
+/// 工具页段落:小节标题(13 粗体主文字色)+ 内容。段前 20px、标题下 8px:
+/// 段与段之间靠它拉开层级(字段之间只有 6-10px)。只有一个字段的段不用套它,
+/// 字段标签本身就是标题
 fn tool_section<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     tool_section_head(ui, title, |_| {}, add)
 }
 
-/// 带头部操作的段落:标题在左,操作按钮在右(字段表的「+ 添加」)。
+/// 带头部操作的段落:标题在左(粗体主文字色),操作在右(Outline/幽灵按钮)。
 /// 操作的点击结果由调用方的闭包自己带走(函数只返回内容的返回值)
 fn tool_section_head<R>(
     ui: &mut egui::Ui,
@@ -86,8 +89,7 @@ fn tool_section_head<R>(
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     let p = theme::c();
-    // 段前 12px:段与段之间靠它拉开层级(字段之间只有 5-8px)
-    ui.add_space(12.0);
+    ui.add_space(20.0);
     let w = ui.available_width();
     let _ = ui.allocate_new_ui(
         egui::UiBuilder::new()
@@ -95,14 +97,20 @@ fn tool_section_head<R>(
             .layout(egui::Layout::top_down(egui::Align::Min)),
         |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(RichText::new(title.to_owned()).size(theme::fs_px(11.5)).strong().color(p.text2));
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.label(RichText::new(title.to_owned()).size(theme::fs_px(13.0)).strong().color(p.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), head);
             });
         },
     );
     ui.add_space(8.0);
     add(ui)
+}
+
+/// 幽灵文字按钮(块标题/段标题右侧的第三优先级动作):24pt 高、次文字色,
+/// 悬停垫底并升到主文字色。theme::button 是 28pt,放在标题行里会把行撑高一截
+fn ghost_button(ui: &mut egui::Ui, label: &str) -> bool {
+    theme::button_ex(ui, label, None, theme::BtnKind::Ghost, 24.0, None).clicked()
 }
 
 /// 只读结果框:与输入框同款的框,等宽值 + 右侧复制图标(悬停才提亮)。
@@ -148,24 +156,32 @@ fn tool_field_ml(
     tool_col(ui, label, w, |ui| theme::multiline_box_hinted(ui, id_salt, text, w, rows, hint))
 }
 
-/// 标签槽高度:标签在上语言里"标签行"占的固定高度(不随字体回退的行高漂移,
-/// 同行控件的顶边都按它对齐)
-fn tool_label_slot() -> f32 {
-    theme::fs_px(17.0)
-}
-
-/// 字段标签(标签在上):占一行标签槽,文字垂直居中。muted 常规体——
-/// 比段标题(粗体 text2)低一级
+/// 字段标签(标签在上):占一行标签槽,文字垂直居中。粗体主文字色(CPUI ui.field
+/// 的标签语言)——11.5 的灰色常规体像注释,一页十几个字段读下来没有骨架
 fn tool_label(ui: &mut egui::Ui, label: &str) {
     let p = theme::c();
-    let font = egui::FontId::proportional(theme::fs_px(11.5));
-    let g = ui.painter().layout_no_wrap(label.to_owned(), font, p.muted);
+    let g = ui.painter().layout_no_wrap(label.to_owned(), theme::bold(theme::fs_px(12.5)), p.text);
     let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), tool_label_slot()), egui::Sense::hover());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), label_slot()), egui::Sense::hover());
     ui.painter().galley(
         egui::pos2(rect.left(), rect.center().y - g.size().y / 2.0),
         g,
-        p.muted,
+        p.text,
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
+}
+
+/// 列头标签(字段表的"列名 / 类型 / 参数"):比段标题和字段标签低一级——
+/// 12 次文字色常规体,不然"字段"标题下面紧跟着四个一样粗的列名
+fn tool_label_dim(ui: &mut egui::Ui, label: &str) {
+    let p = theme::c();
+    let g = ui.painter().layout_no_wrap(label.to_owned(), egui::FontId::proportional(theme::fs_px(12.0)), p.text2);
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), label_slot()), egui::Sense::hover());
+    ui.painter().galley(
+        egui::pos2(rect.left(), rect.center().y - g.size().y / 2.0),
+        g,
+        p.text2,
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
 }
@@ -178,19 +194,25 @@ fn text_w(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
         .x
 }
 
-/// theme::button 按钮的自然宽度(左右各 13px 内边距 + 12.5 粗体文字)
+/// 单行文本的超长裁切(尾部省略):给画出来的只读值用——输入框和标签自带裁切,
+/// 直接 painter 画的没有,不裁会越过卡片边框
+fn clip_job(text: &str, max_w: f32, font: egui::FontId) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, Color32::PLACEHOLDER);
+    job.wrap.max_width = max_w;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    job
+}
+
+/// theme::button 按钮的自然宽度(左右各 13px 内边距 + 13 常规体文字)
 fn button_w(ui: &egui::Ui, label: &str) -> f32 {
-    // 按钮字重已改常规(批次130),量宽必须用同一字体,不然并排放不下
     26.0 + text_w(ui, label, egui::FontId::proportional(theme::fs_px(13.0)))
 }
 
 /// 横排里的字段标签:自然宽度(tool_label 会占满所在列的宽度,横排里不能用)
 fn tool_label_inline(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    ui.label(
-        RichText::new(label.to_owned())
-            .size(theme::fs_px(11.5))
-            .color(theme::c().muted),
-    )
+    ui.label(RichText::new(label.to_owned()).size(theme::fs_px(12.5)).strong().color(theme::c().text))
 }
 
 /// 横排里的定宽小格(表格列头/数据行逐列同宽,天然对齐)。宽度必须显式给:
@@ -221,7 +243,7 @@ fn tool_cell<R>(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui) -
 /// 纵向子区域,纵向间距固定 5px
 fn tool_col<R>(ui: &mut egui::Ui, label: &str, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     tool_cell(ui, width, |ui| {
-        ui.spacing_mut().item_spacing.y = 5.0;
+        ui.spacing_mut().item_spacing.y = LABEL_GAP;
         tool_label(ui, label);
         add(ui)
     })
@@ -310,10 +332,56 @@ fn tool_flex_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> 
 fn tool_ctl_h<R>(ui: &mut egui::Ui, ctl_h: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        ui.add_space(tool_label_slot() + 5.0 + (theme::field_h() - ctl_h).max(0.0) / 2.0);
+        ui.add_space(label_slot() + LABEL_GAP + (theme::field_h() - ctl_h).max(0.0) / 2.0);
         add(ui)
     })
     .inner
+}
+
+/// 无标签行里的裸控件(字段表/请求头表的删除按钮、唯一开关):占一个 field_h 高的格,
+/// 控件在格内垂直居中——与同行输入框同高同中心,不管外层横排是顶对齐还是居中。
+/// 用 tool_ctl 会多垫一个标签槽,删除按钮落到输入框下方半个行高(批次132 之前
+/// HTTP / 测试数据页的 × 都是这么歪的)。
+/// 格子按矩形分配、不用 ui.vertical 包:vertical 子区从可用矩形的左上角起排,放进
+/// 右到左的复合行里会跑到行首,把后面的控件挤到负坐标(只有把节点矩形打出来才看得见)
+fn tool_ctl_bare<R>(ui: &mut egui::Ui, size: egui::Vec2, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size.x, theme::field_h()), egui::Sense::hover());
+    // new_child 不推进父光标:格子已经在上一行按 field_h 分配好了
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    add(&mut child)
+}
+
+/// "名称 / 值 / 删除"行表(HTTP 与 WebSocket 的请求头共用):每行一个复合控件,
+/// 名称列定宽、值吃剩余宽度、删除在行尾垂直居中。删除收集到循环后统一应用
+/// (避免同帧 id 复用)。控件 id = `{id_prefix}-hk-{i}` / `{id_prefix}-hv-{i}`
+fn kv_rows(ui: &mut egui::Ui, id_prefix: &str, name_hint: &str, value_hint: &str, rows: &mut Vec<(String, String)>) {
+    if rows.is_empty() {
+        // 空表给一行占位:段标题下面 otherwise 是一片空白
+        tool_note(ui, &ui_kit::t!("No headers yet — use “+ Add header” on the right", "还没有请求头,点右上角「+ 添加」添加"));
+        return;
+    }
+    let w_k = 220.0_f32.min(ui.available_width() * 0.4);
+    let mut remove: Option<usize> = None;
+    ui.spacing_mut().item_spacing.y = 8.0;
+    for (i, (k, v)) in rows.iter_mut().enumerate() {
+        tool_flex_row(ui, |ui| {
+            tool_ctl_bare(ui, egui::vec2(28.0, 28.0), |ui| {
+                if tool_remove(ui) {
+                    remove = Some(i);
+                }
+            });
+            let w_v = (ui.available_width() - w_k - 8.0).max(120.0);
+            theme::field_hint(ui, &format!("{id_prefix}-hv-{i}"), v, w_v, false, value_hint);
+            theme::field_hint(ui, &format!("{id_prefix}-hk-{i}"), k, w_k, false, name_hint);
+        });
+    }
+    if let Some(i) = remove {
+        rows.remove(i);
+    }
 }
 
 /// tool_ctl_h 的按钮高度版(28pt 按钮)
@@ -353,19 +421,18 @@ fn tool_block<R>(
     hint: &str,
     head: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let p = theme::c();
     ui.allocate_new_ui(
         egui::UiBuilder::new()
             .max_rect(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, f32::INFINITY)))
             .layout(egui::Layout::top_down(egui::Align::Min)),
         |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.spacing_mut().item_spacing.y = LABEL_GAP;
             let r = ui
                 .horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     tool_label_inline(ui, title);
                     if !note.is_empty() {
-                        ui.label(RichText::new(note.to_owned()).size(theme::fs_px(11.0)).color(note_color));
+                        ui.label(RichText::new(note.to_owned()).size(theme::fs_px(11.5)).color(note_color));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), head)
                         .inner
@@ -378,8 +445,8 @@ fn tool_block<R>(
     .inner
 }
 
-/// 内容卡片:input_bg 圆角底 + 描边,高度随内容。列表(触发时刻/匹配/
-/// 响应头)放进卡片里,不再是飘在页面上的几行字。
+/// 结果卡片:透明底 + 一道描边(CPUI ui.table 的脸),高度随内容。与输入框的
+/// surface 填充区分开——一眼看得出哪是输入、哪是结果(此前两者同一个脸)。
 /// 不用 Frame 包:Frame::show 会吃满剩余高度(批次109 踩过)——底框先在
 /// 背景层占位,内容画完再按实际矩形替换
 fn tool_card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
@@ -390,8 +457,8 @@ fn tool_card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let out = ui.allocate_new_ui(
         egui::UiBuilder::new()
             .max_rect(egui::Rect::from_min_max(
-                avail.min + egui::vec2(10.0, 8.0),
-                avail.max - egui::vec2(10.0, 8.0),
+                avail.min + egui::vec2(14.0, 10.0),
+                avail.max - egui::vec2(14.0, 10.0),
             ))
             .layout(egui::Layout::top_down(egui::Align::Min)),
         |ui| {
@@ -401,19 +468,87 @@ fn tool_card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     );
     // 子区域只占到内容底:补回底部内边距(间距归零,不掺全局行距)
     ui.spacing_mut().item_spacing.y = 0.0;
-    let _ = ui.allocate_exact_size(egui::vec2(0.0, 8.0), egui::Sense::hover());
+    let _ = ui.allocate_exact_size(egui::vec2(0.0, 10.0), egui::Sense::hover());
     ui.spacing_mut().item_spacing.y = save;
     ui.painter().set(
         bg,
         egui::Shape::Rect(egui::epaint::RectShape::new(
-            egui::Rect::from_min_max(avail.min, egui::pos2(avail.right(), out.response.rect.bottom() + 8.0)),
-            egui::CornerRadius::same(theme::radius_ctrl() as u8),
-            p.input_bg,
+            egui::Rect::from_min_max(avail.min, egui::pos2(avail.right(), out.response.rect.bottom() + 10.0)),
+            egui::CornerRadius::same(theme::radius_card() as u8),
+            Color32::TRANSPARENT,
             egui::Stroke::new(1.0, p.border),
             egui::StrokeKind::Inside,
         )),
     );
     out.inner
+}
+
+/// 空态卡:与有内容时同高的占位(虚线框 + 居中引导语),结果区没内容时用它,
+/// 页面不会在"有结果/没结果"之间大幅跳动。`a11y` 给读屏/测试定位
+fn tool_empty(ui: &mut egui::Ui, width: f32, height: f32, hint: &str) {
+    let p = theme::c();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    ui.painter().rect_filled(rect, egui::CornerRadius::same(theme::radius_card() as u8), p.bg);
+    theme::dashed_frame(ui.painter(), rect.shrink(0.5), p.border);
+    let g = ui.painter().layout_no_wrap(hint.to_owned(), egui::FontId::proportional(theme::fs_px(12.5)), p.muted);
+    ui.painter().galley(
+        egui::pos2(rect.center().x - g.size().x / 2.0, rect.center().y - g.size().y / 2.0),
+        g,
+        p.muted,
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, hint));
+}
+
+/// 卡片里的等高行列表(行间发丝线):触发时刻/摘要这类"每行一条结果"用它。
+/// 行内是左到右、垂直居中的横排,列间距 12;`row` 拿到行下标,`ui.max_rect()`
+/// 就是整行的矩形(要做整行点击/悬停垫底就从它出发)。行距归零,发丝线紧贴两行。
+/// 行矩形先在父区显式分配:new_child 不推进父光标,而画出来的内容(文字/图标)
+/// 不占位——`Ui::interact` 是 &self,撑不大子区的 min_rect,靠子区自己占位的话
+/// 行高会塌成 0,四行叠在一起(只有把节点矩形打出来才看得见)
+fn tool_rows<R>(
+    ui: &mut egui::Ui,
+    count: usize,
+    row_h: f32,
+    mut row: impl FnMut(usize, &mut egui::Ui) -> R,
+) {
+    let p = theme::c();
+    let w = ui.available_width();
+    let save = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for i in 0..count {
+        if i > 0 {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
+            ui.painter().rect_filled(r, 0.0, p.row_line);
+        }
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, row_h), egui::Sense::hover());
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        child.spacing_mut().item_spacing.x = 12.0;
+        row(i, &mut child);
+    }
+    ui.spacing_mut().item_spacing.y = save;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Codec,
+    Timestamp,
+    Uuid,
+    Faker,
+    Json,
+    Hash,
+    Jwt,
+    Cron,
+    Regex,
+    Sm4,
+    Http,
+    Rsa,
+    Ws,
+    Qr,
+    Img,
 }
 
 /// 拖放区(文件摘要 / 图片转换共用):虚线框。`large` = 图标 + 引导语 + 按钮竖排
@@ -497,11 +632,11 @@ fn drop_zone(
     (pick, dropped.filter(|_| pointer_in_zone))
 }
 
-/// 说明行(页脚备注/语法提示):11px muted,自动折行
+/// 说明行(页脚备注/语法提示):12px muted,自动折行
 fn tool_note(ui: &mut egui::Ui, text: &str) {
     ui.label(
         RichText::new(text.to_owned())
-            .size(theme::fs_px(11.0))
+            .size(theme::fs_px(12.0))
             .color(theme::c().muted),
     );
 }
@@ -511,93 +646,30 @@ fn tool_error(ui: &mut egui::Ui, text: &str) {
     status(ui, &crate::icons::CIRCLE_X, theme::c().red, text.to_owned());
 }
 
-/// 模式页签(工具页专用):选中段 2px 文字色下划线 + 文字高亮,未选中次级灰。
-/// CPUI 线式页签同款(批次130 起下划线不再用强调色;与全局激活标签一致)
+/// 模式页签(工具页专用):分段控件(CPUI ui.tabs——muted 井 + 浮起的 surface 卡)。
+/// 批次132 之前是下划线式,和应用标签条同一张脸,"文本摘要 / HMAC / 文件"
+/// 看着像第二排标签。分段控件只在页内出现,层级一眼分明
 fn tool_tabs(ui: &mut egui::Ui, tabs: &[&str], selected: &mut usize) -> usize {
-    let p = theme::c();
-    let avail = ui.available_rect_before_wrap();
-    ui.allocate_new_ui(
-        egui::UiBuilder::new()
-            .max_rect(egui::Rect::from_min_size(
-                avail.min,
-                egui::vec2(avail.width(), theme::ctrl_h()),
-            ))
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for (i, t) in tabs.iter().enumerate() {
-                let on = i == *selected;
-                let color = if on { p.text } else { p.text2 };
-                let g = ui
-                    .painter()
-                    .layout_no_wrap((*t).to_owned(), egui::FontId::proportional(theme::fs_px(12.5)), color);
-                let (rect, r) = ui.allocate_exact_size(
-                    egui::vec2(g.size().x + 16.0, theme::ctrl_h()),
-                    egui::Sense::click(),
-                );
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t));
-                // 选中:文字上方 2px accent 短下划线(贴字底),悬停整段垫淡底
-                if r.hovered() && !on {
-                    ui.painter().rect_filled(
-                        rect,
-                        egui::CornerRadius::same(theme::radius_ctrl() as u8),
-                        theme::tint(p.text, 10),
-                    );
-                }
-                ui.painter().galley(
-                    egui::pos2(rect.left() + 8.0, rect.center().y - g.size().y / 2.0),
-                    g,
-                    color,
-                );
-                if on {
-                    let y = rect.bottom() - 2.0;
-                    ui.painter().line_segment(
-                        [egui::pos2(rect.left() + 6.0, y), egui::pos2(rect.right() - 6.0, y)],
-                        egui::Stroke::new(2.0, p.text),
-                    );
-                }
-                if r.clicked() && !on {
-                    *selected = i;
-                }
-            }
-        },
-    )
-    .inner;
-    *selected
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tool {
-    Codec,
-    Timestamp,
-    Uuid,
-    Faker,
-    Json,
-    Hash,
-    Jwt,
-    Cron,
-    Regex,
-    Sm4,
-    Http,
-    Rsa,
-    Ws,
-    Qr,
-    Img,
+    theme::form_tabs(ui, tabs, selected)
 }
 
 /// 工具标签页内容(批次131:导航迁去侧栏树,这里只画单个工具页——整页可滚,
-/// 内容整体限宽)。每个工具是独立 tab,状态共享在 ToolboxTab 的各子结构里
+/// 内容列限宽 960 并水平居中)。每个工具是独立 tab,状态共享在 ToolboxTab 的各子结构里
 pub fn draw_tool_tab(ctx: &egui::Context, tab_id: &str, tb: &mut ToolboxTab) -> Vec<TabAction> {
     let mut actions = Vec::new();
     theme::console_body_panel(ctx, |ui| {
-        // 右侧工具页:页面可能比窗口高(如 RSA 验签),整页要能滚——
-        // console_body_panel 只是 CentralPanel,本身不滚
-        ui.add_space(6.0);
-        let wide = (ui.available_width() - 16.0).clamp(420.0, 760.0);
+        // 工具页可能比窗口高(如 RSA 验签),整页要能滚——console_body_panel 只是
+        // CentralPanel,本身不滚
         egui::ScrollArea::vertical()
             .id_salt(format!("toolbox-page-scroll-{tab_id}"))
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                // 内容列限宽并水平居中:此前最宽 760、左贴死,1360 宽的窗口右半边全空,
+                // 更宽的屏幕上像页面没做完。上下各留 20/24,页脚说明不贴状态栏
+                let avail = ui.available_width();
+                let wide = (avail - 32.0).clamp(420.0, 960.0);
+                let x0 = ui.cursor().min.x + ((avail - wide) / 2.0).max(0.0);
+                ui.add_space(20.0);
                 // 页面内容整体限宽 wide:块/卡片/复合行与字段共用一个右缘。
                 // 此前只有字段受限,全宽元素跟着窗口走——真机 1360 宽的窗口里
                 // 同一页"明文"框 670、输出块 870,右缘对不齐(测试窗口 1280 下看不出来)
@@ -605,7 +677,10 @@ pub fn draw_tool_tab(ctx: &egui::Context, tab_id: &str, tb: &mut ToolboxTab) -> 
                 // 页面里按"可用高度"分配的元素会分到无穷高,cursor 加上无穷后一路 NaN
                 let page = ui.allocate_new_ui(
                     egui::UiBuilder::new()
-                        .max_rect(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(wide, ui.available_height())))
+                        .max_rect(egui::Rect::from_min_size(
+                            egui::pos2(x0, ui.cursor().min.y),
+                            egui::vec2(wide, ui.available_height()),
+                        ))
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                     |ui| draw_tool_page(ui, tab_id, tb, wide, &mut actions),
                 );
@@ -613,6 +688,7 @@ pub fn draw_tool_tab(ctx: &egui::Context, tab_id: &str, tb: &mut ToolboxTab) -> 
                 // 整页撑到窗口边(全宽元素全变宽)。像素上才看得出来,节点位置测不出——
                 // 记下来给测试断言(批次129:WS 地址行按估算宽度算,溢出 10pt)
                 note_overflow(tb.tool, page.response.rect.width() - wide);
+                ui.add_space(24.0);
             });
     });
     actions
@@ -758,11 +834,11 @@ fn draw_codec(ui: &mut egui::Ui, t: &mut CodecTool, wide: f32) {
     let p = theme::c();
     tool_header(
         ui,
-        &ui_kit::t!("Encoding", "编解码").to_string(),
         &ui_kit::t!("Base64 / URL / Hex / Unicode, converts as you type", "Base64 / URL / Hex / Unicode,输入即输出").to_string(),
     );
+    ui.add_space(16.0);
     tool_tabs(ui, &codec_modes(), &mut t.mode);
-    ui.add_space(8.0);
+    ui.add_space(12.0);
     tool_field_ml(ui, &ui_kit::t!("Input", "输入").to_string(), "codec-input", &mut t.input, wide, 8, "");
     match codec_convert(t.mode, &t.input) {
         Ok(out) => {
@@ -772,38 +848,31 @@ fn draw_codec(ui: &mut egui::Ui, t: &mut CodecTool, wide: f32) {
         Err(e) => t.error = Some(e),
     }
     let mut shown = t.output.clone();
-    ui.add_space(10.0);
-    tool_field_ml(
+    // 输出块:标题行右侧是复制/回填(幽灵按钮),不再是框下面一排灰块
+    ui.add_space(6.0);
+    tool_block(
         ui,
         &ui_kit::t!("Output", "输出").to_string(),
+        &ui_kit::tf!("{} bytes", "{} 字节", t.output.len()),
+        p.muted,
         "codec-output",
         &mut shown,
         wide,
         8,
         &ui_kit::t!("Converted output appears here in real time", "转换结果会在这里实时显示").to_string(),
+        |ui| {
+            if ghost_button(ui, &ui_kit::t!("Output → input", "输出变输入").to_string()) && !t.output.is_empty() {
+                t.input = t.output.clone();
+            }
+            if ghost_button(ui, &ui_kit::t!("Copy output", "复制输出").to_string()) && !t.output.is_empty() {
+                ui.ctx().copy_text(t.output.clone());
+            }
+        },
     );
-    ui.add_space(8.0);
-    button_row(ui, |ui| {
-        let has = !t.output.is_empty();
-        if theme::button(ui, ui_kit::t!("Copy output", "复制输出"), theme::BtnKind::Secondary).clicked()
-            && has
-        {
-            ui.ctx().copy_text(t.output.clone());
-        }
-        if theme::button(ui, ui_kit::t!("Output → input", "输出变输入"), theme::BtnKind::Secondary).clicked()
-            && has
-        {
-            t.input = t.output.clone();
-        }
-        ui.label(
-            RichText::new(ui_kit::tf!("{} bytes", "{} 字节", t.output.len()))
-                .size(theme::fs_px(11.0))
-                .color(p.muted),
-        );
-        if let Some(e) = &t.error {
-            ui.label(RichText::new(e).size(theme::fs_px(11.5)).color(p.red));
-        }
-    });
+    if let Some(e) = &t.error {
+        ui.add_space(8.0);
+        tool_error(ui, e);
+    }
 }
 
 /// 页内按钮行:按钮是带边框盒子,相邻 12px(与表单基线一致)
@@ -834,26 +903,27 @@ fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool) {
     let p = theme::c();
     tool_header(
         ui,
-        &ui_kit::t!("Timestamp ⇄ Date", "时间戳 ⇄ 日期").to_string(),
         &ui_kit::t!("Second/millisecond timestamps and dates, converted both ways", "秒/毫秒时间戳与日期互转,本地时区").to_string(),
     );
+    ui.add_space(12.0);
 
-    // 当前时间(实时):一条状态卡——日期时间 mono + 弱化的 ms,复制按钮在最右
+    // 当前时间(实时):一条结果卡——"当前时间"标签 + 日期时间 mono + 弱化的 ms,
+    // 复制在行尾。卡片宽度贴合内容:定宽的话右侧按钮会离文字很远
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
     let mut copy_now = false;
-    // 卡片宽度贴合内容:定宽的话右侧按钮会盖住 ms
     let now_label = ui_kit::t!("Now", "当前时间").to_string();
-    let card_w = text_w(ui, &now_label, egui::FontId::proportional(theme::fs_px(11.5)))
-        + 8.0
-        + text_w(ui, &format_ts(now_ms), theme::mono(13.0))
-        + 8.0
+    let copy_label = ui_kit::t!("Copy", "复制").to_string();
+    let card_w = text_w(ui, &now_label, theme::bold(theme::fs_px(12.5)))
+        + 12.0
+        + text_w(ui, &format_ts(now_ms), theme::mono(12.5))
+        + 10.0
         + text_w(ui, &format!("{now_ms} ms"), theme::mono(11.5))
-        + 8.0
-        + button_w(ui, &ui_kit::t!("Copy", "复制").to_string())
-        + 20.0;
+        + 16.0
+        + 28.0
+        + 28.0;
     let card_w = card_w.min(ui.available_width());
     let _ = ui.allocate_new_ui(
         egui::UiBuilder::new()
@@ -862,12 +932,19 @@ fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool) {
         |ui| {
             tool_card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.label(RichText::new(now_label.clone()).size(theme::fs_px(11.5)).color(p.muted));
-                    ui.label(RichText::new(format_ts(now_ms)).font(theme::mono(13.0)).color(p.text));
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    ui.label(RichText::new(now_label.clone()).size(theme::fs_px(12.5)).strong().color(p.text));
+                    ui.label(RichText::new(format_ts(now_ms)).font(theme::mono(12.5)).color(p.text));
                     ui.label(RichText::new(format!("{now_ms} ms")).font(theme::mono(11.5)).color(p.muted));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        copy_now = theme::button(ui, ui_kit::t!("Copy", "复制"), theme::BtnKind::Secondary).clicked();
+                        if ui_kit::widgets::tool_button(
+                            ui,
+                            Some(&crate::icons::COPY),
+                            "",
+                            &copy_label,
+                        ) {
+                            copy_now = true;
+                        }
                     });
                 })
             })
@@ -877,66 +954,72 @@ fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool) {
         ui.ctx().copy_text(now_ms.to_string());
     }
 
-    // 时间戳 → 日期(秒/毫秒自适应:>1e12 视为毫秒)。有输入才出结果行,
-    // 默认空态不摆一个空着的"日期"标签
-    tool_section(ui, &ui_kit::t!("Timestamp → Date", "时间戳 → 日期"), |ui| {
-        let w = 360.0_f32.min(ui.available_width());
-        tool_field(
-            ui,
-            &ui_kit::t!("Timestamp", "时间戳"),
-            "ts-in",
-            &mut t.stamp_in,
-            w,
-            &ui_kit::t!("Seconds or milliseconds, auto-detected", "秒或毫秒,自动识别"),
-        );
-        if t.stamp_in.trim() != t.last_stamp_in {
-            t.last_stamp_in = t.stamp_in.trim().to_string();
-            t.date_out = t
-                .stamp_in
-                .trim()
-                .parse::<i64>()
-                .map(|v| format_ts(if v > 1_000_000_000_000 { v } else { v * 1000 }))
-                .unwrap_or_else(|_| ui_kit::t!("Cannot parse (integer expected)", "无法解析(需为整数)").into());
-        }
-        if !t.stamp_in.trim().is_empty() {
-            ui.add_space(8.0);
-            if t.stamp_in.trim().parse::<i64>().is_ok() {
-                if tool_readout(ui, "ts-out", &t.date_out.clone(), w) {
-                    ui.ctx().copy_text(t.date_out.clone());
+    // 两栏并排(窄了上下排):时间戳 → 日期 | 日期 → 时间戳。段标题已经说明方向,
+    // 输入框不再套同名字段标签(此前"时间戳 → 日期"下面又是一行"时间戳")。
+    // 秒/毫秒自适应:>1e12 视为毫秒;有输入才出结果,默认空态不摆空着的"日期"
+    tool_row(ui, |ui| {
+        let col_w = (ui.available_width() - 12.0) / 2.0;
+        tool_cell(ui, col_w, |ui| {
+            tool_section(ui, &ui_kit::t!("Timestamp → Date", "时间戳 → 日期"), |ui| {
+                let w = ui.available_width();
+                theme::field_hint(
+                    ui,
+                    "ts-in",
+                    &mut t.stamp_in,
+                    w,
+                    false,
+                    &ui_kit::t!("Seconds or milliseconds, auto-detected", "秒或毫秒,自动识别").to_string(),
+                );
+                if t.stamp_in.trim() != t.last_stamp_in {
+                    t.last_stamp_in = t.stamp_in.trim().to_string();
+                    t.date_out = t
+                        .stamp_in
+                        .trim()
+                        .parse::<i64>()
+                        .map(|v| format_ts(if v > 1_000_000_000_000 { v } else { v * 1000 }))
+                        .unwrap_or_else(|_| ui_kit::t!("Cannot parse (integer expected)", "无法解析(需为整数)").into());
                 }
-            } else {
-                tool_error(ui, &t.date_out.clone());
-            }
-        }
-    });
-
-    // 日期 → 时间戳(本地时区)
-    tool_section(ui, &ui_kit::t!("Date → Timestamp", "日期 → 时间戳"), |ui| {
-        let w = 360.0_f32.min(ui.available_width());
-        tool_field(ui, &ui_kit::t!("Date", "日期"), "date-in", &mut t.date_in, w, "2026-11-28 10:30:00");
-        if t.date_in.trim() != t.last_date_in {
-            t.last_date_in = t.date_in.trim().to_string();
-            t.stamp_out = parse_date(&t.date_in)
-                .map(|ms| {
-                    let (s, ms_part) = (ms / 1000, ms % 1000);
-                    if ms_part == 0 {
-                        s.to_string()
+                if !t.stamp_in.trim().is_empty() {
+                    ui.add_space(8.0);
+                    if t.stamp_in.trim().parse::<i64>().is_ok() {
+                        if tool_readout(ui, "ts-out", &t.date_out.clone(), w) {
+                            ui.ctx().copy_text(t.date_out.clone());
+                        }
                     } else {
-                        format!("{s}.{ms_part:03}")
+                        tool_error(ui, &t.date_out.clone());
                     }
-                })
-                .unwrap_or_else(|_| ui_kit::t!("Cannot parse (date expected)", "无法解析(需为日期)").into());
-        }
-        if !t.date_in.trim().is_empty() {
-            ui.add_space(8.0);
-            if parse_date(&t.date_in).is_ok() {
-                if tool_readout(ui, "date-out", &t.stamp_out.clone(), w) {
-                    ui.ctx().copy_text(t.stamp_out.clone());
                 }
-            } else {
-                tool_error(ui, &t.stamp_out.clone());
-            }
-        }
+            });
+        });
+        tool_cell(ui, col_w, |ui| {
+            tool_section(ui, &ui_kit::t!("Date → Timestamp", "日期 → 时间戳"), |ui| {
+                let w = ui.available_width();
+                theme::field_hint(ui, "date-in", &mut t.date_in, w, false, "2026-11-28 10:30:00");
+                if t.date_in.trim() != t.last_date_in {
+                    t.last_date_in = t.date_in.trim().to_string();
+                    t.stamp_out = parse_date(&t.date_in)
+                        .map(|ms| {
+                            let (s, ms_part) = (ms / 1000, ms % 1000);
+                            if ms_part == 0 {
+                                s.to_string()
+                            } else {
+                                format!("{s}.{ms_part:03}")
+                            }
+                        })
+                        .unwrap_or_else(|_| ui_kit::t!("Cannot parse (date expected)", "无法解析(需为日期)").into());
+                }
+                if !t.date_in.trim().is_empty() {
+                    ui.add_space(8.0);
+                    if parse_date(&t.date_in).is_ok() {
+                        if tool_readout(ui, "date-out", &t.stamp_out.clone(), w) {
+                            ui.ctx().copy_text(t.stamp_out.clone());
+                        }
+                    } else {
+                        tool_error(ui, &t.stamp_out.clone());
+                    }
+                }
+            });
+        });
     });
 }
 
@@ -982,50 +1065,51 @@ pub struct UuidTool {
 }
 
 fn draw_uuid(ui: &mut egui::Ui, t: &mut UuidTool, wide: f32) {
-    let p = theme::c();
     tool_header(
         ui,
-        &ui_kit::t!("UUID Generator", "UUID 生成").to_string(),
         &ui_kit::t!("Batch-generate v4 (1-500), click to copy", "批量生成 v4(1-500 个),一键复制").to_string(),
     );
     tool_section(ui, &ui_kit::t!("Generate", "生成"), |ui| {
-        // form_row 的控件区是纵向布局:输入框和按钮并排要自己包 horizontal
-        ui.horizontal(|ui| {
-            theme::field_hint(ui, "uuid-count", &mut t.count, 120.0, false, "1-500");
-            if theme::button(ui, ui_kit::t!("Generate v4", "生成 v4"), theme::BtnKind::Primary).clicked() {
-                let n = t
-                    .count
-                    .trim()
-                    .parse::<usize>()
-                    .unwrap_or(1)
-                    .clamp(1, 500);
-                t.output = (0..n)
-                    .map(|_| uuid::Uuid::new_v4().to_string())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-            }
-            if theme::button(ui, ui_kit::t!("Copy all", "复制全部"), theme::BtnKind::Secondary).clicked()
-                && !t.output.is_empty()
-            {
-                ui.ctx().copy_text(t.output.clone());
-            }
-            if !t.output.is_empty() {
-                ui.label(
-                    RichText::new(ui_kit::tf!("{} items", "{} 个", t.output.lines().count()))
-                        .size(theme::fs_px(11.0))
-                        .color(p.muted),
-                );
-            }
-        })
+        tool_row(ui, |ui| {
+            tool_field(ui, &ui_kit::t!("Count", "数量"), "uuid-count", &mut t.count, 120.0, "1-500");
+            tool_ctl(ui, |ui| {
+                if theme::button(ui, ui_kit::t!("Generate v4", "生成 v4"), theme::BtnKind::Primary).clicked() {
+                    let n = t
+                        .count
+                        .trim()
+                        .parse::<usize>()
+                        .unwrap_or(1)
+                        .clamp(1, 500);
+                    t.output = (0..n)
+                        .map(|_| uuid::Uuid::new_v4().to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                }
+            });
+        });
     });
     // 结果段:有结果才出现;行数随结果走(2~14 行)不空撑
     if !t.output.is_empty() {
-        ui.add_space(4.0);
-        tool_section(ui, &ui_kit::t!("Result", "结果"), |ui| {
-            let mut shown = t.output.clone();
-            let rows = t.output.lines().count().clamp(2, 14);
-            theme::multiline_box_hinted(ui, "uuid-out", &mut shown, wide.min(ui.available_width()), rows, "");
-        });
+        let mut shown = t.output.clone();
+        let n = t.output.lines().count();
+        let rows = n.clamp(2, 14);
+        let text = t.output.clone();
+        tool_block(
+            ui,
+            &ui_kit::t!("Result", "结果").to_string(),
+            &ui_kit::tf!("{} items", "{} 个", n),
+            theme::c().muted,
+            "uuid-out",
+            &mut shown,
+            wide.min(ui.available_width()),
+            rows,
+            "",
+            |ui| {
+                if ghost_button(ui, &ui_kit::t!("Copy all", "复制全部").to_string()) {
+                    ui.ctx().copy_text(text);
+                }
+            },
+        );
     }
 }
 
@@ -1042,57 +1126,66 @@ fn draw_json(ui: &mut egui::Ui, t: &mut JsonTool, wide: f32) {
     let p = theme::c();
     tool_header(
         ui,
-        "JSON",
         &ui_kit::t!("Format / minify / validate, pretty-print with one click", "格式化 / 压缩 / 校验,一键美化").to_string(),
     );
     tool_section(ui, &ui_kit::t!("Input", "输入"), |ui| {
         theme::multiline_box_hinted(ui, "json-in", &mut t.input, wide.min(ui.available_width()), 7, r#"{"name": "数镜"}"#);
-        ui.add_space(6.0);
+        // 动作行贴着输入框下面:格式化是主操作,压缩/校验是轮廓按钮
+        ui.add_space(8.0);
         button_row(ui, |ui| {
-        if theme::button(ui, ui_kit::t!("Format", "格式化"), theme::BtnKind::Primary).clicked() {
-            match serde_json::from_str::<serde_json::Value>(&t.input) {
-                Ok(v) => {
-                    t.output = serde_json::to_string_pretty(&v).unwrap_or_default();
-                    t.error = None;
+            if theme::button(ui, ui_kit::t!("Format", "格式化"), theme::BtnKind::Primary).clicked() {
+                match serde_json::from_str::<serde_json::Value>(&t.input) {
+                    Ok(v) => {
+                        t.output = serde_json::to_string_pretty(&v).unwrap_or_default();
+                        t.error = None;
+                    }
+                    Err(e) => t.error = Some(e.to_string()),
                 }
-                Err(e) => t.error = Some(e.to_string()),
             }
-        }
-        if theme::button(ui, ui_kit::t!("Minify", "压缩"), theme::BtnKind::Secondary).clicked() {
-            match serde_json::from_str::<serde_json::Value>(&t.input) {
-                Ok(v) => {
-                    t.output = serde_json::to_string(&v).unwrap_or_default();
-                    t.error = None;
+            if theme::button(ui, ui_kit::t!("Minify", "压缩"), theme::BtnKind::Outline).clicked() {
+                match serde_json::from_str::<serde_json::Value>(&t.input) {
+                    Ok(v) => {
+                        t.output = serde_json::to_string(&v).unwrap_or_default();
+                        t.error = None;
+                    }
+                    Err(e) => t.error = Some(e.to_string()),
                 }
-                Err(e) => t.error = Some(e.to_string()),
             }
-        }
-        if theme::button(ui, ui_kit::t!("Validate", "校验"), theme::BtnKind::Secondary).clicked() {
-            t.error = Some(match serde_json::from_str::<serde_json::Value>(&t.input) {
-                Ok(_) => ui_kit::t!("Valid JSON ✓", "JSON 有效 ✓").to_string(),
-                Err(e) => e.to_string(),
-            });
-        }
-        if theme::button(ui, ui_kit::t!("Copy output", "复制输出"), theme::BtnKind::Secondary).clicked()
-            && !t.output.is_empty()
-        {
-            ui.ctx().copy_text(t.output.clone());
-        }
-        if let Some(e) = &t.error {
-            ui.label(
-                RichText::new(crate::icons::clip(e, 70))
-                    .size(theme::fs_px(11.5))
-                    .color(p.red),
-            );
-        }
-        })
+            if theme::button(ui, ui_kit::t!("Validate", "校验"), theme::BtnKind::Outline).clicked() {
+                t.error = Some(match serde_json::from_str::<serde_json::Value>(&t.input) {
+                    Ok(_) => ui_kit::t!("Valid JSON ✓", "JSON 有效 ✓").to_string(),
+                    Err(e) => e.to_string(),
+                });
+            }
+            if let Some(e) = &t.error {
+                // 校验成功时 t.error 里放的是"JSON 有效 ✓"(成功不是错,不用红字)
+                let ok = e.ends_with('✓');
+                ui.label(
+                    RichText::new(crate::icons::clip(e, 90))
+                        .size(theme::fs_px(12.0))
+                        .color(if ok { p.green } else { p.red }),
+                );
+            }
+        });
     });
-    ui.add_space(4.0);
-    tool_section(ui, &ui_kit::t!("Output", "输出"), |ui| {
-        theme::multiline_box_hinted(ui, "json-out", &mut t.output, wide.min(ui.available_width()), 9,
-            &ui_kit::t!("Formatted JSON appears here", "格式化结果会显示在这里").to_string());
-    });
-    let _ = p;
+    let mut shown = t.output.clone();
+    let out = t.output.clone();
+    tool_block(
+        ui,
+        &ui_kit::t!("Output", "输出").to_string(),
+        "",
+        p.muted,
+        "json-out",
+        &mut shown,
+        wide.min(ui.available_width()),
+        9,
+        &ui_kit::t!("Formatted JSON appears here", "格式化结果会显示在这里").to_string(),
+        |ui| {
+            if ghost_button(ui, &ui_kit::t!("Copy output", "复制输出").to_string()) && !out.is_empty() {
+                ui.ctx().copy_text(out);
+            }
+        },
+    );
 }
 
 // ---------------------------------------------------------------- 哈希 / HMAC
@@ -1230,16 +1323,152 @@ fn draw_hash(
 ) {
     tool_header(
         ui,
-        &ui_kit::t!("Hash / HMAC", "哈希 / HMAC").to_string(),
         &ui_kit::t!("MD5 / SHA-1 / SHA-256 / SHA-512 computed as you type; files supported", "MD5 / SHA-1 / SHA-256 / SHA-512,输入即算,支持文件").to_string(),
     );
+    ui.add_space(16.0);
     let mode = tool_tabs(ui, &hash_modes(), &mut t.mode);
-    ui.add_space(8.0);
+    ui.add_space(12.0);
     match mode {
         1 => draw_hash_hmac(ui, t, wide, actions),
         2 => draw_hash_file(ui, tab_id, t, wide, actions),
         _ => draw_hash_text(ui, t, wide, actions),
     }
+}
+
+/// "复制全部"给出的纯文本:每行"算法  摘要",不折行
+fn digest_plain(digests: &shujing_core::hashing::Digests, upper: bool) -> String {
+    Algo::ALL
+        .iter()
+        .zip(digests)
+        .map(|(a, d)| format!("{}  {}", a.name(), cased(d, upper)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 摘要列表卡:每个算法一行——算法名(muted mono 定宽列)+ 摘要(mono)+ 行尾复制图标。
+/// 点整行即复制该摘要。SHA-512(128 字符)一行放不下时中间省略(首尾各留一半),
+/// 悬停看全文,复制拿到的仍是完整值。标题行右侧是"大写"开关与"复制全部"。
+#[allow(clippy::too_many_arguments)]
+fn digest_card(
+    ui: &mut egui::Ui,
+    id: &str,
+    digests: &shujing_core::hashing::Digests,
+    upper: &mut bool,
+    actions: &mut Vec<TabAction>,
+) {
+    let p = theme::c();
+    let mut copy_all = false;
+    // 标题行闭包(复选框)要独占 upper,与内容闭包同时存活——行里用切换前的快照。
+    // 勾"大写"晚一帧生效,肉眼看不出来;复制全部在两个闭包都跑完后按最新值拼
+    let up = *upper;
+    tool_section_head(ui, &ui_kit::t!("Digest", "摘要").to_string(), |ui| {
+        if ghost_button(ui, &ui_kit::t!("Copy all", "复制全部").to_string()) {
+            copy_all = true;
+        }
+        theme::checkbox(ui, upper, ui_kit::t!("Uppercase", "大写"));
+    }, |ui| {
+        let name_w = 76.0;
+        let btn_w = 28.0;
+        tool_card(ui, |ui| {
+            let inner_w = ui.available_width();
+            let copy_tip = ui_kit::t!("Copy", "复制").to_string();
+            let mut clicked: Option<String> = None;
+            tool_rows(ui, Algo::ALL.len(), 34.0, |i, ui| {
+                let algo = Algo::ALL[i];
+                let full = cased(&digests[i], up);
+                let row = ui.max_rect();
+                let resp = ui.interact(row, egui::Id::new((id, "row", i)), egui::Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(row, 4.0, p.row_hover);
+                }
+                // 文字直接画在行矩形上:整行是同一个点击目标和无障碍节点
+                // (节点标签带完整摘要),位置按行矩形算,不依赖行内布局
+                let painter = ui.painter();
+                let text_x = row.left() + 4.0 + name_w + 12.0;
+                let name_g = painter.layout_no_wrap(algo.name().to_owned(), theme::mono(12.0), p.text2);
+                painter.galley(
+                    egui::pos2(row.left() + 4.0, row.center().y - name_g.size().y / 2.0),
+                    name_g,
+                    p.text2,
+                );
+                // 放得下就整段展示;放不下首尾各留 (容量-1)/2 个字符,中间用 … 接
+                let text_w_avail = inner_w - 4.0 - name_w - btn_w - 8.0;
+                let char_w = text_w(ui, "0", theme::mono(12.5));
+                let cap = (text_w_avail / char_w).floor() as usize;
+                let truncated = full.len() > cap;
+                let shown = if truncated {
+                    let keep = cap.saturating_sub(1) / 2;
+                    format!("{}…{}", &full[..keep], &full[full.len() - keep..])
+                } else {
+                    full.clone()
+                };
+                let g = painter.layout_no_wrap(shown, theme::mono(12.5), p.text);
+                painter.galley(egui::pos2(text_x, row.center().y - g.size().y / 2.0), g, p.text);
+                if truncated {
+                    // 只在被省略时给全文气泡:整行放得下还弹气泡是噪音
+                    resp.clone().tip(full.clone());
+                }
+                resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} {full}", algo.name()))
+                });
+                if resp.clicked() {
+                    clicked = Some(full.clone());
+                }
+                // 行尾复制图标(与整行点击同一个动作)
+                let icon_rect = egui::Rect::from_center_size(
+                    egui::pos2(row.right() - btn_w / 2.0, row.center().y),
+                    egui::vec2(btn_w, 28.0),
+                );
+                let br = ui.interact(icon_rect, egui::Id::new((id, "copy", i)), egui::Sense::click());
+                let hot = br.hovered() || resp.hovered();
+                if br.hovered() {
+                    ui.painter().rect_filled(icon_rect, 4.0, p.hover);
+                }
+                crate::icons::paint_icon(
+                    ui.painter(),
+                    &crate::icons::COPY,
+                    icon_rect.center(),
+                    14.0,
+                    if hot { p.text } else { p.muted },
+                );
+                br.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, copy_tip.clone()));
+                if br.clicked() {
+                    clicked = Some(full);
+                }
+            });
+            if let Some(text) = clicked {
+                actions.push(TabAction::CopyToClipboard { text, toast: copied().into() });
+            }
+        });
+    });
+    if copy_all {
+        actions.push(TabAction::CopyToClipboard {
+            text: digest_plain(digests, *upper),
+            toast: copied().into(),
+        });
+    }
+}
+
+/// 文本摘要:输入即算。输入变了才重算(大文本哈希有成本,不逐帧算)
+fn draw_hash_text(ui: &mut egui::Ui, t: &mut HashTool, wide: f32, actions: &mut Vec<TabAction>) {
+    tool_field_ml(ui, &ui_kit::t!("Input", "输入").to_string(), "hash-in", &mut t.input, wide, 6,
+        &ui_kit::t!("Digests are computed in real time as you type", "输入内容,摘要实时计算").to_string());
+    if t.last_input != t.input {
+        t.text_out = shujing_core::hashing::digest_bytes(t.input.as_bytes());
+        t.last_input = t.input.clone();
+    }
+    // 空态:同高的占位卡,不出一排没有值的算法名,也不出复制按钮
+    if t.input.is_empty() {
+        ui.add_space(6.0);
+        tool_empty(
+            ui,
+            wide.min(ui.available_width()),
+            4.0 * 34.0 + 3.0 + 20.0,
+            &ui_kit::t!("Digests appear here as you type", "输入内容后,四种摘要会显示在这里"),
+        );
+        return;
+    }
+    digest_card(ui, "hash-out", &t.text_out, &mut t.upper, actions);
 }
 
 fn cased(s: &str, upper: bool) -> String {
@@ -1248,30 +1477,6 @@ fn cased(s: &str, upper: bool) -> String {
     } else {
         s.to_string()
     }
-}
-
-/// 四种摘要拼成等宽文本块(算法名左对齐 8 字符,mono 字体下列对齐)。
-/// `wrap` 给显示用:超 64 字符的摘要折成两行,续行缩进到摘要列——
-/// 交给文本框自己折行的话续行会顶格,看着像多出来一行
-fn digest_block(
-    digests: &shujing_core::hashing::Digests,
-    upper: bool,
-    wrap: bool,
-) -> String {
-    Algo::ALL
-        .iter()
-        .zip(digests)
-        .flat_map(|(a, d)| {
-            let d = cased(d, upper);
-            let head = format!("{:<8}{}", a.name(), &d[..d.len().min(64)]);
-            if wrap && d.len() > 64 {
-                vec![head, format!("        {}", &d[64..])]
-            } else {
-                vec![head]
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// HMAC 输出:0 Hex 小写 / 1 Hex 大写 / 2 Base64
@@ -1284,73 +1489,6 @@ fn hmac_out(algo: usize, key: &str, data: &str, fmt: usize) -> String {
         2 => base64::engine::general_purpose::STANDARD.encode(raw),
         _ => raw.iter().map(|b| format!("{b:02x}")).collect(),
     }
-}
-
-/// 摘要输出框:每帧用临时副本显示(框里可选中复制,改动不回写)
-fn digest_box(ui: &mut egui::Ui, id: &str, text: &mut String, wide: f32, rows: usize, hint: &str) {
-    tool_field_ml(ui, &ui_kit::t!("Digest", "摘要").to_string(), id, text, wide, rows, hint);
-}
-
-/// 摘要下方的操作行:大写开关 + 每个算法一键复制 + 复制全部(窄窗口自动折行)。
-/// `plain` 是"复制全部"给出的文本(不带显示用的续行缩进)
-fn digest_actions(
-    ui: &mut egui::Ui,
-    digests: &shujing_core::hashing::Digests,
-    upper: &mut bool,
-    plain: &str,
-    actions: &mut Vec<TabAction>,
-) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(12.0, 8.0);
-        theme::checkbox(ui, upper, ui_kit::t!("Uppercase", "大写"));
-        for (i, a) in Algo::ALL.into_iter().enumerate() {
-            let clicked = theme::button(
-                ui,
-                &ui_kit::tf!("Copy {}", "复制 {}", a.name()),
-                theme::BtnKind::Secondary,
-            )
-            .clicked();
-            if clicked {
-                actions.push(TabAction::CopyToClipboard {
-                    text: cased(&digests[i], *upper),
-                    toast: copied().into(),
-                });
-            }
-        }
-        if theme::button(ui, ui_kit::t!("Copy all", "复制全部"), theme::BtnKind::Secondary).clicked() {
-            actions.push(TabAction::CopyToClipboard {
-                text: plain.to_string(),
-                toast: copied().into(),
-            });
-        }
-    });
-}
-
-/// 文本摘要:输入即算。输入变了才重算(大文本哈希有成本,不逐帧算)
-fn draw_hash_text(ui: &mut egui::Ui, t: &mut HashTool, wide: f32, actions: &mut Vec<TabAction>) {
-    tool_field_ml(ui, &ui_kit::t!("Input", "输入").to_string(), "hash-in", &mut t.input, wide, 6,
-        &ui_kit::t!("Digests are computed in real time as you type", "输入内容,摘要实时计算").to_string());
-    if t.last_input != t.input {
-        t.text_out = shujing_core::hashing::digest_bytes(t.input.as_bytes());
-        t.last_input = t.input.clone();
-    }
-    // 空态:框里是占位提示,不出一排没有值的算法名,也不出复制按钮
-    if t.input.is_empty() {
-        let mut empty = String::new();
-        digest_box(
-            ui,
-            "hash-out",
-            &mut empty,
-            wide,
-            5,
-            &ui_kit::t!("Digests appear here as you type", "输入内容后,四种摘要会显示在这里").to_string(),
-        );
-        return;
-    }
-    let mut shown = digest_block(&t.text_out, t.upper, true);
-    digest_box(ui, "hash-out", &mut shown, wide, 5, "");
-    let plain = digest_block(&t.text_out, t.upper, false);
-    digest_actions(ui, &t.text_out, &mut t.upper, &plain, actions);
 }
 
 /// HMAC:算法 / 输出格式 / 密钥 / 输入,四者任一变化才重算
@@ -1408,7 +1546,7 @@ fn draw_hash_hmac(ui: &mut egui::Ui, t: &mut HashTool, wide: f32, actions: &mut 
         String::new()
     };
     tool_block(ui, &ui_kit::t!("Digest", "摘要"), "", p.muted, "hash-hmac-out", &mut shown, wide.min(ui.available_width()), 3, &hint, |ui| {
-        if theme::mini_text_button(ui, ui_kit::t!("Copy digest", "复制摘要"), p.text2).0 {
+        if ghost_button(ui, &ui_kit::t!("Copy digest", "复制摘要").to_string()) {
             actions.push(TabAction::CopyToClipboard {
                 text: t.hmac_out.clone(),
                 toast: copied().into(),
@@ -1425,7 +1563,6 @@ fn draw_hash_file(
     wide: f32,
     actions: &mut Vec<TabAction>,
 ) {
-    let p = theme::c();
     let tab_id = tab_id.to_string();
 
     // 拖放区:还没有文件或在算时是大块;已有结果就收成一条细带,把结果提上来
@@ -1445,7 +1582,7 @@ fn draw_hash_file(
         },
         &ui_kit::t!("Drop a file here to hash", "把文件拖到这里计算摘要").to_string(),
         &ui_kit::t!("Choose file", "选择文件").to_string(),
-        if compact { theme::BtnKind::Secondary } else { theme::BtnKind::Primary },
+        if compact { theme::BtnKind::Outline } else { theme::BtnKind::Primary },
     );
     if let Some(path) = dropped {
         actions.push(TabAction::HashFile {
@@ -1479,56 +1616,46 @@ fn draw_file_state(
     ui: &mut egui::Ui,
     f: &FileHash,
     upper: &mut bool,
-    wide: f32,
+    _wide: f32,
     actions: &mut Vec<TabAction>,
 ) -> (bool, bool, bool) {
     let p = theme::c();
     let running = f.running.is_some();
     let mut clicked = [false; 3];
-    // 头部:文件名 + 大小在左,操作在右(计算中=取消;其余=重新计算 + 清除)
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(&f.name).size(theme::fs_px(13.0)).color(p.text));
-        ui.label(
-            RichText::new(crate::app::fmt_bytes(f.total.max(f.done)))
-                .size(theme::fs_px(11.5))
-                .color(p.muted),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            if running {
-                clicked[0] = theme::button(ui, ui_kit::t!("Cancel", "取消"), theme::BtnKind::Secondary).clicked();
-            } else {
-                clicked[2] = theme::button(ui, ui_kit::t!("Clear", "清除"), theme::BtnKind::Secondary).clicked();
-                clicked[1] = theme::button(ui, ui_kit::t!("Recompute", "重新计算"), theme::BtnKind::Secondary).clicked();
-            }
-        });
+    // 段标题行:文件名在左(粗体),操作在右(计算中=取消;其余=重新计算 + 清除)。
+    // 标题闭包只借 clicked,内容闭包借 f / upper / actions,互不重叠
+    let head = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if running {
+            clicked[0] = theme::button(ui, ui_kit::t!("Cancel", "取消"), theme::BtnKind::Outline).clicked();
+        } else {
+            clicked[2] = theme::button(ui, ui_kit::t!("Clear", "清除"), theme::BtnKind::Outline).clicked();
+            clicked[1] = theme::button(ui, ui_kit::t!("Recompute", "重新计算"), theme::BtnKind::Outline).clicked();
+        }
+    };
+    let name = f.name.clone();
+    let line = format!(
+        "{}  ·  {}",
+        f.path,
+        crate::app::fmt_bytes(f.total.max(f.done))
+    );
+    tool_section_head(ui, &name, head, |ui| {
+        ui.label(RichText::new(line).font(theme::mono(11.5)).color(p.muted));
+        if running {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                theme::progress_bar(ui, f.done, f.total, 260.0);
+                ui.label(RichText::new(progress_text(f.done, f.total)).size(theme::fs_px(12.0)).color(p.muted));
+            });
+        } else if let Some(e) = &f.error {
+            tool_error(ui, &ui_kit::tf!("Read failed: {e}", "读取失败:{e}"));
+        } else if f.cancelled {
+            ui.label(RichText::new(ui_kit::t!("Cancelled", "已取消")).size(theme::fs_px(12.5)).color(p.muted));
+        } else {
+            digest_card(ui, "hash-file-out", &f.digests, upper, actions);
+        }
     });
-    ui.add_space(4.0);
-    ui.label(RichText::new(&f.path).size(theme::fs_px(11.0)).color(p.muted));
-
-    if running {
-        ui.horizontal(|ui| {
-            theme::progress_bar(ui, f.done, f.total, 260.0);
-            ui.label(
-                RichText::new(progress_text(f.done, f.total))
-                    .size(theme::fs_px(11.5))
-                    .color(p.muted),
-            );
-        });
-    } else if let Some(e) = &f.error {
-        ui.label(
-            RichText::new(ui_kit::tf!("Read failed: {e}", "读取失败:{e}"))
-                .size(theme::fs_px(12.0))
-                .color(p.red),
-        );
-    } else if f.cancelled {
-        ui.label(RichText::new(ui_kit::t!("Cancelled", "已取消")).size(theme::fs_px(12.0)).color(p.muted));
-    } else {
-        let mut shown = digest_block(&f.digests, *upper, true);
-        digest_box(ui, "hash-file-out", &mut shown, wide, 5, "");
-        let plain = digest_block(&f.digests, *upper, false);
-        digest_actions(ui, &f.digests, upper, &plain, actions);
-    }
     (clicked[0], clicked[1], clicked[2])
 }
 
@@ -1626,7 +1753,7 @@ fn jwt_part(
     let p = theme::c();
     let snapshot = text.clone();
     tool_block(ui, title, note, p.muted, id, text, width, rows, "", |ui| {
-        if theme::mini_text_button(ui, ui_kit::t!("Copy", "复制"), p.text2).0 {
+        if ghost_button(ui, ui_kit::t!("Copy", "复制")) {
             actions.push(TabAction::CopyToClipboard {
                 text: snapshot.clone(),
                 toast: copied().into(),
@@ -1635,29 +1762,26 @@ fn jwt_part(
     });
 }
 
-/// payload 里的时间声明,一声明一行(本地时间;悬停看原始秒数)
+/// payload 里的时间声明:header 下面的小卡片,一声明一行(本地时间;悬停看原始秒数)
 fn jwt_time_claims(ui: &mut egui::Ui, claims: &[shujing_core::jwt::TimeClaim]) {
     let p = theme::c();
     if claims.is_empty() {
         return;
     }
-    ui.add_space(8.0);
+    ui.add_space(10.0);
     tool_label(ui, &ui_kit::t!("Time claims", "时间声明").to_string());
-    for c in claims {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+    tool_card(ui, |ui| {
+        tool_rows(ui, claims.len(), 26.0, |i, ui| {
+            let c = &claims[i];
+            ui.add_space(4.0);
             ui.label(RichText::new(c.name).font(theme::mono(12.0)).color(p.text2));
             ui.add(
-                egui::Label::new(
-                    RichText::new(&c.local)
-                        .font(theme::mono(11.5))
-                        .color(p.text),
-                )
-                .sense(egui::Sense::hover()),
+                egui::Label::new(RichText::new(&c.local).font(theme::mono(12.0)).color(p.text))
+                    .sense(egui::Sense::hover()),
             )
             .tip(ui_kit::tf!("{} (s)", "{} (秒)", c.ts));
         });
-    }
+    });
 }
 
 /// JWT 解码与验签。解码 ≠ 可信:没验签时状态行明说"内容可被伪造"
@@ -1665,9 +1789,9 @@ fn draw_jwt(ui: &mut egui::Ui, t: &mut JwtTool, wide: f32, actions: &mut Vec<Tab
     let p = theme::c();
     tool_header(
         ui,
-        "JWT",
         &ui_kit::t!("Decode header/payload, verify signature (HS/RS/PS/ES/EdDSA)", "解码 header / payload,验签(HS / RS / PS / ES / EdDSA)").to_string(),
     );
+    ui.add_space(16.0);
     tool_field_ml(
         ui,
         &ui_kit::t!("Token", "令牌"),
@@ -1913,9 +2037,9 @@ fn draw_cron(
     let p = theme::c();
     tool_header(
         ui,
-        &ui_kit::t!("Cron Expression", "Cron 表达式").to_string(),
         &ui_kit::t!("5-field and Quartz 6/7-field, next triggers previewed", "5 段与 Quartz 6/7 段,触发时刻预演").to_string(),
     );
+    ui.add_space(16.0);
     // 表达式 + 常用表达式(动作选择器:始终显示"常用表达式",选中即填入——
     // 不再回显输入框里的内容,那是第二个只读的表达式框)
     let preset_w = 150.0;
@@ -1970,21 +2094,22 @@ fn draw_cron(
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(d.clone()).size(theme::fs_px(13.5)).strong().color(p.text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        copy = theme::mini_text_button(ui, ui_kit::t!("Copy description", "复制描述"), p.text2).0;
+                        copy = ghost_button(ui, ui_kit::t!("Copy description", "复制描述"));
                     });
                 });
             });
             if copy {
                 actions.push(TabAction::CopyToClipboard { text: d, toast: copied().into() });
             }
-            // 接下来几次触发(每次渲染按当前时刻现算)
+            // 接下来几次触发(每次渲染按当前时刻现算):等高行列表,行间发丝线
             tool_section(ui, &ui_kit::t!("Next 6 fires", "接下来 6 次触发"), |ui| {
-                let now_local = chrono::Local::now();
-                let now = now_local.naive_local();
+                let now = chrono::Local::now().naive_local();
                 let now_ms = now.and_utc().timestamp_millis();
+                let fires: Vec<(chrono::NaiveDateTime, i64)> =
+                    c.next_n(now, 6).into_iter().map(|f| (f, f.and_utc().timestamp_millis())).collect();
                 tool_card(ui, |ui| {
-                    for fire in c.next_n(now, 6) {
-                        let fire_ms = fire.and_utc().timestamp_millis();
+                    tool_rows(ui, fires.len(), 32.0, |i, ui| {
+                        let (fire, fire_ms) = fires[i];
                         let wd = [
                             ui_kit::t!("Sun", "周日"),
                             ui_kit::t!("Mon", "周一"),
@@ -1994,21 +2119,19 @@ fn draw_cron(
                             ui_kit::t!("Fri", "周五"),
                             ui_kit::t!("Sat", "周六"),
                         ][fire.weekday().num_days_from_sunday() as usize];
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 12.0;
-                            ui.label(
-                                RichText::new(fire.format("%Y-%m-%d %H:%M").to_string())
-                                    .font(theme::mono(12.5))
-                                    .color(p.text),
-                            );
-                            ui.label(RichText::new(wd).size(theme::fs_px(11.5)).color(p.text2));
-                            ui.label(
-                                RichText::new(ui_kit::tf!("in {}", "{}后", human_duration_ms(fire_ms - now_ms)))
-                                    .size(theme::fs_px(11.5))
-                                    .color(p.muted),
-                            );
-                        });
-                    }
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(fire.format("%Y-%m-%d %H:%M").to_string())
+                                .font(theme::mono(12.5))
+                                .color(p.text),
+                        );
+                        ui.label(RichText::new(wd).size(theme::fs_px(12.5)).color(p.text2));
+                        ui.label(
+                            RichText::new(ui_kit::tf!("in {}", "{}后", human_duration_ms(fire_ms - now_ms)))
+                                .size(theme::fs_px(12.0))
+                                .color(p.muted),
+                        );
+                    });
                 });
             });
         }
@@ -2081,9 +2204,9 @@ fn draw_regex(
     let p = theme::c();
     tool_header(
         ui,
-        &ui_kit::t!("Regex Tester", "正则测试").to_string(),
         &ui_kit::t!("Match list and replacement preview, flags i/m/s", "匹配列表与替换预览,支持 i/m/s 标志").to_string(),
     );
+    ui.add_space(16.0);
     // 表达式 + 常用正则(动作选择器:始终显示"常用正则",选中即填入)
     let preset_w = 190.0;
     tool_row(ui, |ui| {
@@ -2222,7 +2345,7 @@ fn draw_regex(
                     let mut shown = r.replaced.clone();
                     let w = ui.available_width();
                     tool_block(ui, &ui_kit::t!("Result", "结果"), "", p.muted, "regex-replaced", &mut shown, w, 4, "", |ui| {
-                        if theme::mini_text_button(ui, ui_kit::t!("Copy result", "复制结果"), p.text2).0 {
+                        if ghost_button(ui, ui_kit::t!("Copy result", "复制结果")) {
                             actions.push(TabAction::CopyToClipboard {
                                 text: r.replaced.clone(),
                                 toast: copied().into(),
@@ -2366,9 +2489,9 @@ fn draw_sm4(ui: &mut egui::Ui, t: &mut Sm4Tool, wide: f32, actions: &mut Vec<Tab
     let p = theme::c();
     tool_header(
         ui,
-        &ui_kit::t!("SM4", "SM4 国密").to_string(),
         &ui_kit::t!("ECB/CBC + PKCS7 padding, CTR stream mode", "ECB/CBC + PKCS7 填充,CTR 流模式").to_string(),
     );
+    ui.add_space(16.0);
     let dirs = [ui_kit::t!("Encrypt", "加密"), ui_kit::t!("Decrypt", "解密")];
     let before = usize::from(!t.encrypt);
     let mut dir = before;
@@ -2402,7 +2525,7 @@ fn draw_sm4(ui: &mut egui::Ui, t: &mut Sm4Tool, wide: f32, actions: &mut Vec<Tab
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 theme::field_hint(ui, "sm4-key", &mut t.key, field_w, false, &hint);
-                if theme::button(ui, &random_label, theme::BtnKind::Secondary).clicked() {
+                if theme::button(ui, &random_label, theme::BtnKind::Outline).clicked() {
                     t.key = shujing_core::sm4_tool::random_hex16();
                 }
             })
@@ -2412,7 +2535,7 @@ fn draw_sm4(ui: &mut egui::Ui, t: &mut Sm4Tool, wide: f32, actions: &mut Vec<Tab
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     theme::field_hint(ui, "sm4-iv", &mut t.iv, field_w, false, &hint);
-                    if theme::button(ui, &random_label, theme::BtnKind::Secondary).clicked() {
+                    if theme::button(ui, &random_label, theme::BtnKind::Outline).clicked() {
                         t.iv = shujing_core::sm4_tool::random_hex16();
                     }
                 })
@@ -2462,12 +2585,12 @@ fn draw_sm4(ui: &mut egui::Ui, t: &mut Sm4Tool, wide: f32, actions: &mut Vec<Tab
     // 右起:复制输出 在最右,输出变输入 在它左边
     tool_block(ui, out_title, "", p.muted, "sm4-out", &mut shown, w, 4, &out_hint, |ui| {
         let Some(out) = ok_out else { return };
-        if theme::mini_text_button(ui, ui_kit::t!("Output → input", "输出变输入"), p.text2).0
+        if ghost_button(ui, ui_kit::t!("Output → input", "输出变输入"))
             && !out.is_empty()
         {
             t.input = out.clone();
         }
-        if theme::mini_text_button(ui, ui_kit::t!("Copy output", "复制输出"), p.text2).0 {
+        if ghost_button(ui, ui_kit::t!("Copy output", "复制输出")) {
             actions.push(TabAction::CopyToClipboard { text: out, toast: copied().into() });
         }
     });
@@ -2738,7 +2861,6 @@ fn draw_faker(
     let p = theme::c();
     tool_header(
         ui,
-        &ui_kit::t!("Test Data", "测试数据").to_string(),
         &ui_kit::t!("Seeded fake data: reproducible, valid formats", "种子可控的造假数据:可复现、格式合法").to_string(),
     );
 
@@ -2791,7 +2913,7 @@ fn draw_faker(
                 (w_param, ui_kit::t!("Parameter", "参数")),
                 (w_unique, ui_kit::t!("Unique", "唯一")),
             ] {
-                tool_cell(ui, w, |ui| tool_label(ui, label));
+                tool_cell(ui, w, |ui| tool_label_dim(ui, label));
             }
         });
         ui.add_space(2.0);
@@ -2813,10 +2935,13 @@ fn draw_faker(
                     &fk_param_hint(f.kind),
                     has_param,
                 );
-                tool_ctl_h(ui, 18.0, |ui| {
-                    theme::checkbox(ui, &mut f.unique, "");
+                // 行里没有标签槽:唯一开关/删除按钮按输入框高度居中(tool_ctl 会多垫一个标签槽)。
+                // 开关占满"唯一"列(w_unique),在列内居中——删除按钮才落在页面列右缘
+                tool_ctl_bare(ui, egui::vec2(w_unique, 18.0), |ui| {
+                    ui.add_space((w_unique - 15.0) / 2.0);
+                    theme::checkbox_named(ui, &mut f.unique, "", ui_kit::t!("Unique", "唯一"));
                 });
-                tool_ctl(ui, |ui| {
+                tool_ctl_bare(ui, egui::vec2(28.0, 28.0), |ui| {
                     if tool_remove(ui) {
                         remove = Some(i);
                     }
@@ -2830,7 +2955,7 @@ fn draw_faker(
             }
         }
         ui.add_space(4.0);
-        if theme::button(ui, ui_kit::t!("+ Add field", "+ 添加字段"), theme::BtnKind::Secondary).clicked() {
+        if theme::button(ui, ui_kit::t!("+ Add field", "+ 添加字段"), theme::BtnKind::Outline).clicked() {
             t.fields.push(FkField::default());
         }
     });
@@ -2845,8 +2970,9 @@ fn draw_faker(
         Some(Ok(out)) => {
             let mut shown = out.clone();
             let w = ui.available_width();
+            ui.add_space(14.0);
             tool_block(ui, &ui_kit::t!("Preview", "预览"), "", p.muted, "fk-out", &mut shown, w, 10, "", |ui| {
-                if theme::mini_text_button(ui, ui_kit::t!("Copy output", "复制输出"), p.text2).0 {
+                if ghost_button(ui, ui_kit::t!("Copy output", "复制输出")) {
                     actions.push(TabAction::CopyToClipboard { text: out.clone(), toast: copied().into() });
                 }
             });
@@ -2895,6 +3021,8 @@ pub fn toolbox_faker_field_for_test(
 // ---------------------------------------------------------------- HTTP 客户端
 
 const HTTP_METHODS: [&str; 7] = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
+/// 响应区高度:与响应体块(10 行)同高,空态/发送中的占位卡也用它,页面不跳
+const RESP_H: f32 = 10.0 * 17.0 + 12.0;
 /// 请求体模式(显示名;各处按下标分派)
 fn http_body_modes() -> [&'static str; 4] {
     [
@@ -2917,6 +3045,8 @@ pub struct HttpTool {
     pub body: String,
     pub follow: bool,
     pub timeout_s: String,
+    /// 响应区分段页签:0 响应体 / 1 响应头
+    pub resp_tab: usize,
     /// 发送代次:每次发送 +1
     gen: u64,
     pub running: bool,
@@ -2933,6 +3063,7 @@ impl Default for HttpTool {
             body: String::new(),
             follow: true,
             timeout_s: "30".into(),
+            resp_tab: 0,
             gen: 0,
             running: false,
             result: None,
@@ -3018,9 +3149,9 @@ fn draw_http(
     let p = theme::c();
     tool_header(
         ui,
-        &ui_kit::t!("HTTP Client", "HTTP 客户端").to_string(),
         &ui_kit::t!("Method/URL/headers/body, cURL preview", "方法 / URL / 请求头 / 请求体,可预览 cURL").to_string(),
     );
+    ui.add_space(16.0);
 
     // 请求行:方法 / URL / 发送——一个复合控件,不带标签。右到左排:
     // 发送按钮、吃掉剩余宽度的 URL、方法(在最左)
@@ -3049,32 +3180,14 @@ fn draw_http(
         ui.label(RichText::new(ui_kit::t!("s", "秒")).size(theme::fs_px(11.5)).color(p.muted));
     });
 
-    // 请求头:名/值/删;删除收集到行尾统一应用(避免同帧 id 复用)。
-    // 「+ 添加头」在段标题行右侧
+    // 请求头:名/值/删,一行一个复合控件(左到右:名称、吃剩余宽度的值、行尾删除)。
+    // 删除收集到循环后统一应用(避免同帧 id 复用)。「+ 添加头」在段标题行右侧。
+    // 此前删除按钮用 tool_ctl 垫了一个标签槽,落到输入框下方半个行高
     let mut add_header = false;
     tool_section_head(ui, &ui_kit::t!("Request headers", "请求头"), |ui| {
-        add_header = theme::button(ui, ui_kit::t!("+ Add header", "+ 添加头"), theme::BtnKind::Secondary).clicked();
+        add_header = theme::button(ui, ui_kit::t!("+ Add header", "+ 添加头"), theme::BtnKind::Outline).clicked();
     }, |ui| {
-        let avail = ui.available_width();
-        let (w_hk, w_rm) = (180.0, 28.0);
-        let w_hv = (avail - w_hk - w_rm - 16.0).max(120.0);
-        let mut remove: Option<usize> = None;
-        ui.spacing_mut().item_spacing.y = 6.0;
-        for (i, (k, v)) in t.headers.iter_mut().enumerate() {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                theme::field_hint(ui, &format!("http-hk-{i}"), k, w_hk, false, ui_kit::t!("Name", "名称"));
-                theme::field_hint(ui, &format!("http-hv-{i}"), v, w_hv, false, ui_kit::t!("Value", "值"));
-                tool_ctl(ui, |ui| {
-                    if tool_remove(ui) {
-                        remove = Some(i);
-                    }
-                });
-            });
-        }
-        if let Some(i) = remove {
-            t.headers.remove(i);
-        }
+        kv_rows(ui, "http", ui_kit::t!("Name", "名称"), ui_kit::t!("Value", "值"), &mut t.headers);
     });
     if add_header {
         t.headers.push((String::new(), String::new()));
@@ -3090,6 +3203,7 @@ fn draw_http(
                 _ => ("", "text/plain"),
             };
             let hint = if hint.is_empty() { ui_kit::t!("Raw request body", "原始请求体") } else { hint };
+            ui.add_space(12.0);
             tool_field_ml(ui, &ui_kit::t!("Body", "内容"), "http-body", &mut t.body, wide, 4, hint);
             ui.add_space(6.0);
             tool_note(ui, &ui_kit::tf!(
@@ -3100,85 +3214,130 @@ fn draw_http(
         }
     });
 
-    // 响应区:空态有占位,发送后状态/头/体依次排开
-    tool_section(ui, &ui_kit::t!("Response", "响应"), |ui| {
+    // 响应区:状态行在段标题行(状态码 + 耗时/大小;复制 cURL / 复制响应体在右),
+    // 下面是"响应体 / 响应头"分段页签。空态与发送中给同高的占位,页面不在
+    // "有结果/没结果"之间大幅跳动(此前空态是一条单行输入框样子的框)
+    let mut copy_curl = false;
+    let mut copy_body = false;
+    // 标题行只读得到页签快照:内容闭包要可变借 t.resp_tab(分段页签),两个闭包同时存活
+    let tab_now = t.resp_tab;
+    tool_section_head(ui, &ui_kit::t!("Response", "响应"), |ui| {
+        let Some(Ok(r)) = &t.result else { return };
+        if ghost_button(ui, ui_kit::t!("Copy cURL", "复制 cURL")) {
+            copy_curl = true;
+        }
+        if tab_now == 0 && ghost_button(ui, ui_kit::t!("Copy response body", "复制响应体")) {
+            copy_body = true;
+        }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let st_color = if r.status < 400 { p.green } else { p.red };
+            ui.label(
+                RichText::new(format!("{} {}", r.status, r.reason))
+                    .size(theme::fs_px(12.5))
+                    .strong()
+                    .color(st_color),
+            );
+            ui.label(
+                RichText::new(ui_kit::tf!(
+                    "{} ms · {}",
+                    "{} ms · {}",
+                    r.duration_ms,
+                    fmt_bytes(r.body_bytes)
+                ))
+                .size(theme::fs_px(12.0))
+                .color(p.muted),
+            );
+        });
+    }, |ui| {
+        let w = ui.available_width();
         if t.running {
-            tool_card(ui, |ui| {
-                ui.label(RichText::new(ui_kit::t!("Sending…", "发送中…")).size(theme::fs_px(12.5)).color(p.accent));
-            });
+            tool_empty(ui, w, RESP_H, &ui_kit::t!("Sending…", "发送中…"));
+            return;
         }
         match &t.result {
-            None => {
-                if !t.running {
-                    tool_card(ui, |ui| {
-                        tool_note(ui, &ui_kit::t!("Send a request; the response appears here", "发送请求后,响应会显示在这里"));
-                    });
-                }
-            }
+            None => tool_empty(
+                ui,
+                w,
+                RESP_H,
+                &ui_kit::t!("Send a request; the response appears here", "发送请求后,响应会显示在这里"),
+            ),
             Some(Err(e)) => tool_error(ui, e),
             Some(Ok(r)) => {
-                let st_color = if r.status < 400 { p.green } else { p.red };
-                let mut copy_curl = false;
-                tool_card(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(
-                            RichText::new(format!("{} {}", r.status, r.reason))
-                                .size(theme::fs_px(13.5))
-                                .strong()
-                                .color(st_color),
-                        );
-                        ui.label(
-                            RichText::new(format!("· {} · {}", r.duration_ms, fmt_bytes(r.body_bytes)))
-                                .size(theme::fs_px(12.0))
-                                .color(p.muted),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            copy_curl = theme::mini_text_button(ui, ui_kit::t!("Copy cURL", "复制 cURL"), p.text2).0;
-                        });
-                    });
-                    if r.redirected {
-                        ui.label(
-                            RichText::new(ui_kit::tf!("Redirected to {}", "已重定向 → {}", r.final_url))
-                                .size(theme::fs_px(11.5))
-                                .color(p.muted),
-                        );
-                    }
-                });
-                if copy_curl {
-                    let curl = shujing_core::http_tool::to_curl(&t.build_request());
-                    actions.push(TabAction::CopyToClipboard { text: curl, toast: copied().into() });
+                let body_tab = ui_kit::t!("Body", "响应体");
+                let head_tab = ui_kit::tf!("Headers ({})", "响应头({})", r.headers.len());
+                let tab = theme::form_tabs(ui, &[body_tab, head_tab.as_str()], &mut t.resp_tab);
+                ui.add_space(12.0);
+                if r.redirected {
+                    ui.label(
+                        RichText::new(ui_kit::tf!("Redirected to {}", "已重定向 → {}", r.final_url))
+                            .size(theme::fs_px(12.0))
+                            .color(p.muted),
+                    );
+                    ui.add_space(8.0);
                 }
-                ui.add_space(8.0);
-                tool_label(ui, &ui_kit::tf!("Headers ({})", "响应头({})", r.headers.len()));
-                tool_card(ui, |ui| {
-                    for (k, v) in &r.headers {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 12.0;
-                            ui.label(RichText::new(k.clone()).font(theme::mono(11.5)).color(p.muted));
-                            ui.label(RichText::new(v.clone()).font(theme::mono(11.5)).color(p.text));
+                if tab == 0 {
+                    let mut shown = r.body.clone();
+                    theme::code_box(ui, "http-body-out", &mut shown, w, 10, "");
+                    if r.body_truncated {
+                        ui.add_space(6.0);
+                        tool_note(ui, &ui_kit::tf!(
+                            "Preview truncated, {} bytes in total. Use Copy response body for the full content",
+                            "预览截断,共 {} 字节;完整内容请用「复制响应体」",
+                            fmt_bytes(r.body_bytes)
+                        ));
+                    }
+                } else {
+                    tool_card(ui, |ui| {
+                        let mut copy: Option<String> = None;
+                        tool_rows(ui, r.headers.len(), 32.0, |i, ui| {
+                            let (k, v) = &r.headers[i];
+                            let row = ui.max_rect();
+                            let resp = ui.interact(row, egui::Id::new(("http-resp-h", i)), egui::Sense::click());
+                            if resp.hovered() {
+                                ui.painter().rect_filled(row, 4.0, p.row_hover);
+                            }
+                            // 文字直接画在行矩形上(整行一个点击目标);值超长在卡片内
+                            // 尾部省略、悬停看全文;点整行复制"名: 值"
+                            let painter = ui.painter();
+                            let key_w = 180.0_f32.min(row.width() * 0.4);
+                            let g = painter.layout_job(clip_job(k, key_w, theme::mono(12.0)));
+                            painter.galley(egui::pos2(row.left() + 4.0, row.center().y - g.size().y / 2.0), g, p.text2);
+                            let avail = (row.right() - (row.left() + 4.0) - key_w - 12.0 - 12.0).max(40.0);
+                            let clipped = text_w(ui, v, theme::mono(12.5)) > avail;
+                            let g = painter.layout_job(clip_job(v, avail, theme::mono(12.5)));
+                            painter.galley(
+                                egui::pos2(row.left() + 4.0 + key_w + 12.0, row.center().y - g.size().y / 2.0),
+                                g,
+                                p.text,
+                            );
+                            if clipped {
+                                resp.clone().tip(v.clone());
+                            }
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{k}: {v}"))
+                            });
+                            if resp.clicked() {
+                                copy = Some(format!("{k}: {v}"));
+                            }
                         });
-                    }
-                });
-                ui.add_space(8.0);
-                let mut shown = r.body.clone();
-                let w = ui.available_width();
-                tool_block(ui, &ui_kit::t!("Body", "响应体"), "", p.muted, "http-body-out", &mut shown, w, 10, "", |ui| {
-                    if theme::mini_text_button(ui, ui_kit::t!("Copy response body", "复制响应体"), p.text2).0 {
-                        actions.push(TabAction::CopyToClipboard { text: r.body.clone(), toast: copied().into() });
-                    }
-                });
-                if r.body_truncated {
-                    ui.add_space(6.0);
-                    tool_note(ui, &ui_kit::tf!(
-                        "Preview truncated, {} bytes in total. Use Copy response body for the full content",
-                        "预览截断,共 {} 字节;完整内容请用「复制响应体」",
-                        fmt_bytes(r.body_bytes)
-                    ));
+                        if let Some(text) = copy {
+                            actions.push(TabAction::CopyToClipboard { text, toast: copied().into() });
+                        }
+                    });
                 }
             }
         }
     });
+    if copy_curl {
+        let curl = shujing_core::http_tool::to_curl(&t.build_request());
+        actions.push(TabAction::CopyToClipboard { text: curl, toast: copied().into() });
+    }
+    if copy_body {
+        if let Some(Ok(r)) = &t.result {
+            actions.push(TabAction::CopyToClipboard { text: r.body.clone(), toast: copied().into() });
+        }
+    }
     ui.add_space(8.0);
     tool_note(
         ui,
@@ -3552,7 +3711,6 @@ fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions
     let p = theme::c();
     tool_header(
         ui,
-        "RSA",
         &ui_kit::t!("Generate key pairs, OAEP/PSS encrypt-decrypt and signing", "生成密钥对,OAEP / PSS 加解密与签名").to_string(),
     );
 
@@ -3621,7 +3779,7 @@ fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions
                 "-----BEGIN PRIVATE KEY-----",
                 |ui| {
                     if priv_ok
-                        && theme::mini_text_button(ui, ui_kit::t!("Copy private key", "复制私钥"), p.text2).0
+                        && ghost_button(ui, ui_kit::t!("Copy private key", "复制私钥"))
                     {
                         copy_priv = true;
                     }
@@ -3641,7 +3799,7 @@ fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions
                 "-----BEGIN PUBLIC KEY-----",
                 |ui| {
                     if pub_ok
-                        && theme::mini_text_button(ui, ui_kit::t!("Copy public key", "复制公钥"), p.text2).0
+                        && ghost_button(ui, ui_kit::t!("Copy public key", "复制公钥"))
                     {
                         copy_pub = true;
                     }
@@ -3684,7 +3842,7 @@ fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions
             .ok()
             .map(rsa::public_pem_from_private)
             .unwrap_or(Err(String::new()));
-        if theme::button(ui, ui_kit::t!("Derive public key from private key", "从私钥导出公钥"), theme::BtnKind::Secondary).clicked()
+        if theme::button(ui, ui_kit::t!("Derive public key from private key", "从私钥导出公钥"), theme::BtnKind::Outline).clicked()
             && exported.is_ok()
         {
             t.public_key = exported.unwrap_or_default();
@@ -3795,7 +3953,7 @@ fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions
                         _ => None,
                     };
                     if let Some((op, label, to_sig)) = next {
-                        if theme::mini_text_button(ui, label, p.text2).0 {
+                        if ghost_button(ui, label) {
                             if to_sig {
                                 t.sig_input = snapshot.clone();
                             } else {
@@ -3804,7 +3962,7 @@ fn draw_rsa(ui: &mut egui::Ui, tab_id: &str, t: &mut RsaTool, wide: f32, actions
                             t.op = op;
                         }
                     }
-                    if theme::mini_text_button(ui, ui_kit::t!("Copy output", "复制输出"), p.text2).0 {
+                    if ghost_button(ui, ui_kit::t!("Copy output", "复制输出")) {
                         actions.push(TabAction::CopyToClipboard { text: snapshot.clone(), toast: copied().into() });
                     }
                 });
@@ -4108,9 +4266,9 @@ fn draw_ws(ui: &mut egui::Ui, tab_id: &str, t: &mut WsTool, actions: &mut Vec<Ta
     let p = theme::c();
     tool_header(
         ui,
-        "WebSocket / TCP",
         &ui_kit::t!("Connect, send/receive, Ping/Close message log", "连接 / 收发 / Ping / 关闭,消息日志").to_string(),
     );
+    ui.add_space(16.0);
 
     // 地址行不设"模式"下拉:地址本身就说明了协议(ws:// wss:// 是 WebSocket,
     // 主机:端口 是 TCP),解读实时显示在下面一行。
@@ -4132,7 +4290,7 @@ fn draw_ws(ui: &mut egui::Ui, tab_id: &str, t: &mut WsTool, actions: &mut Vec<Ta
             theme::button(ui, ui_kit::t!("Connecting…", "连接中…"), theme::BtnKind::Secondary);
         } else if t.state == WS_CLOSING {
             theme::button(ui, ui_kit::t!("Closing…", "关闭中…"), theme::BtnKind::Secondary);
-        } else if theme::button(ui, ui_kit::t!("Disconnect", "断开"), theme::BtnKind::Secondary).clicked() {
+        } else if theme::button(ui, ui_kit::t!("Disconnect", "断开"), theme::BtnKind::Outline).clicked() {
             actions.push(TabAction::WsDisconnect { tab_id: tab_id.to_string() });
         }
         ui.label(RichText::new(ui_kit::t!("s", "秒")).size(theme::fs_px(11.5)).color(p.muted));
@@ -4159,84 +4317,58 @@ fn draw_ws(ui: &mut egui::Ui, tab_id: &str, t: &mut WsTool, actions: &mut Vec<Ta
     if is_ws {
         let mut add_header = false;
         tool_section_head(ui, &ui_kit::t!("Request headers", "请求头"), |ui| {
-            add_header = theme::button(ui, ui_kit::t!("+ Add header", "+ 添加请求头"), theme::BtnKind::Secondary).clicked();
+            add_header = theme::button(ui, ui_kit::t!("+ Add header", "+ 添加请求头"), theme::BtnKind::Outline).clicked();
         }, |ui| {
-            let avail = ui.available_width();
-            let (w_hk, w_rm) = (180.0, 28.0);
-            let w_hv = (avail - w_hk - w_rm - 16.0).max(140.0);
-            let mut remove: Option<usize> = None;
-            ui.spacing_mut().item_spacing.y = 6.0;
-            for (i, (k, v)) in t.headers.iter_mut().enumerate() {
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    theme::field_hint(ui, &format!("ws-hk-{i}"), k, w_hk, false, ui_kit::t!("Header name", "请求头名称"));
-                    theme::field_hint(ui, &format!("ws-hv-{i}"), v, w_hv, false, ui_kit::t!("Value", "值"));
-                    tool_ctl(ui, |ui| {
-                        if tool_remove(ui) {
-                            remove = Some(i);
-                        }
-                    });
-                });
-            }
-            if let Some(i) = remove {
-                t.headers.remove(i);
-            }
+            kv_rows(ui, "ws", ui_kit::t!("Header name", "请求头名称"), ui_kit::t!("Value", "值"), &mut t.headers);
         });
         if add_header {
             t.headers.push((String::new(), String::new()));
         }
     }
 
-    // 事件日志:标题行 = 段标题 + 状态(圆点 + 说明)+ 右侧操作
-    ui.add_space(12.0);
-    let w = ui.available_width();
-    let _ = ui.allocate_new_ui(
-        egui::UiBuilder::new()
-            .max_rect(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(w, f32::INFINITY)))
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-        |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.label(
-                    RichText::new(ui_kit::t!("Event log", "事件日志"))
-                        .size(theme::fs_px(11.5))
-                        .strong()
-                        .color(p.text2),
-                );
-                // 会话到哪一步了:圆点是画出来的(● 字符会随字体回退撑乱行高)
-                let color = match t.state {
-                    WS_CONNECTED => p.green,
-                    WS_CONNECTING | WS_CLOSING => p.orange,
-                    WS_ENDED if t.rows.last().is_some_and(|r| r.error) => p.red,
-                    _ => p.muted,
-                };
-                let (dot, _) = ui.allocate_exact_size(egui::vec2(9.0, 18.0), egui::Sense::hover());
-                ui.painter().circle_filled(dot.center(), 3.5, color);
-                ui.label(RichText::new(&t.note).size(theme::fs_px(12.0)).color(color));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if t.is_connected() && is_ws {
-                        if theme::button(ui, "Ping", theme::BtnKind::Secondary).clicked() {
-                            actions.push(TabAction::WsPing { tab_id: tab_id.to_string() });
-                        }
-                    }
-                    if !t.rows.is_empty() {
-                        if theme::button(ui, ui_kit::t!("Clear timeline", "清空时间线"), theme::BtnKind::Secondary).clicked() {
-                            t.rows.clear();
-                        }
-                        let text = t.timeline_text();
-                        if theme::button(ui, ui_kit::t!("Copy timeline", "复制时间线"), theme::BtnKind::Secondary).clicked() {
-                            actions.push(TabAction::CopyToClipboard { text, toast: copied().into() });
-                        }
-                    }
-                });
-            });
-        },
-    );
-    ui.add_space(8.0);
+    // 事件日志:段标题行 = 标题 + 状态(圆点 + 说明)+ 右侧操作(Ping / 清空 / 复制)
+    let mut clear_rows = false;
+    let mut copy_timeline = false;
+    let timeline_text = t.timeline_text();
+    // 内容闭包留空:时间线要可变借 t 之后自己画;标题闭包只共享借 t 读状态
+    tool_section_head(ui, &ui_kit::t!("Event log", "事件日志"), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if !t.rows.is_empty() {
+            if theme::button(ui, ui_kit::t!("Copy timeline", "复制时间线"), theme::BtnKind::Outline).clicked() {
+                copy_timeline = true;
+            }
+            if theme::button(ui, ui_kit::t!("Clear timeline", "清空时间线"), theme::BtnKind::Outline).clicked() {
+                clear_rows = true;
+            }
+        }
+        if t.is_connected() && is_ws {
+            if theme::button(ui, "Ping", theme::BtnKind::Outline).clicked() {
+                actions.push(TabAction::WsPing { tab_id: tab_id.to_string() });
+            }
+        }
+        // 会话到哪一步了:圆点是画出来的(● 字符会随字体回退撑乱行高)
+        let color = match t.state {
+            WS_CONNECTED => p.green,
+            WS_CONNECTING | WS_CLOSING => p.orange,
+            WS_ENDED if t.rows.last().is_some_and(|r| r.error) => p.red,
+            _ => p.muted,
+        };
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 7.0;
+            let (dot, _) = ui.allocate_exact_size(egui::vec2(9.0, 18.0), egui::Sense::hover());
+            ui.painter().circle_filled(dot.center(), 3.5, color);
+            ui.label(RichText::new(&t.note).size(theme::fs_px(12.5)).color(color));
+        });
+    }, |_ui| {});
+    if clear_rows {
+        t.rows.clear();
+    }
+    if copy_timeline {
+        actions.push(TabAction::CopyToClipboard { text: timeline_text, toast: copied().into() });
+    }
 
     // 时间线:与代码框同款底框,高度随内容收缩(最多 280),新行自动到底
-    ui.add_space(4.0);
+    ui.add_space(2.0);
     // 不用 Frame 包:Frame::show 会吃满剩余高度(滚动区又把父 ui 撑满)。
     // 改成先在背景层放一个占位形状,滚动区画完后把底框替换进去(egui 给 Frame 画底色
     // 也是这个手法),框的高度就等于内容高度
@@ -4336,6 +4468,7 @@ fn draw_ws(ui: &mut egui::Ui, tab_id: &str, t: &mut WsTool, actions: &mut Vec<Ta
         } else {
             ui_kit::t!("Text to send (JSON, message…)", "要发送的文本(JSON、消息…)")
         };
+        tool_label(ui, &ui_kit::t!("Message", "消息").to_string());
         let resp = theme::code_box(ui, "ws-input", &mut t.input, ui.available_width(), 3, hint);
         if can_send
             && resp.has_focus()
@@ -4441,9 +4574,9 @@ fn draw_qr(ui: &mut egui::Ui, tab_id: &str, t: &mut QrTool, _wide: f32, actions:
     let p = theme::c();
     tool_header(
         ui,
-        &ui_kit::t!("QR Code", "二维码").to_string(),
         &ui_kit::t!("Generate PNG/SVG, export with version and ECC", "生成 PNG / SVG,带版本与纠错等级导出").to_string(),
     );
+    ui.add_space(12.0);
     t.refresh();
     let avail = ui.available_width();
     // 预览列固定 340:模块像素 = 340 ÷ 模块数取整,列再宽也不变(测试按这个像素纪律量)
@@ -4581,7 +4714,7 @@ fn draw_qr(ui: &mut egui::Ui, tab_id: &str, t: &mut QrTool, _wide: f32, actions:
                 actions.push(TabAction::QrSave { tab_id: tab_id.clone(), fmt: 0 });
             }
             let svg = ui.add_enabled(has, |ui: &mut egui::Ui| {
-                theme::button(ui, ui_kit::t!("Save SVG…", "保存 SVG…"), theme::BtnKind::Secondary)
+                theme::button(ui, ui_kit::t!("Save SVG…", "保存 SVG…"), theme::BtnKind::Outline)
             });
             if svg.clicked() {
                 actions.push(TabAction::QrSave { tab_id: tab_id.clone(), fmt: 1 });
@@ -4800,7 +4933,6 @@ fn draw_img(ui: &mut egui::Ui, tab_id: &str, t: &mut ImpTool, actions: &mut Vec<
     let p = theme::c();
     tool_header(
         ui,
-        &ui_kit::t!("Image Converter", "图片转换").to_string(),
         &ui_kit::t!("Convert between JPEG/PNG/BMP/GIF/WebP/TGA, with scaling", "JPEG / PNG / BMP / GIF / WebP / TGA 互转,可缩放").to_string(),
     );
     let avail = ui.available_width();
@@ -4825,7 +4957,7 @@ fn draw_img(ui: &mut egui::Ui, tab_id: &str, t: &mut ImpTool, actions: &mut Vec<
                     },
                     &ui_kit::t!("Drop an image here to convert", "把图片拖到这里转换").to_string(),
                     &ui_kit::t!("Choose image…", "选择图片…").to_string(),
-                    if t.path.is_empty() { theme::BtnKind::Primary } else { theme::BtnKind::Secondary },
+                    if t.path.is_empty() { theme::BtnKind::Primary } else { theme::BtnKind::Outline },
                 );
                 if let Some(path) = dropped {
                     actions.push(TabAction::ImgFile { tab_id: tab_id.clone(), path });
@@ -5023,6 +5155,96 @@ pub fn toolbox_jwt_sample_for_shot() -> String {
     format!("{h}.{p}.{}", b64(&sig))
 }
 
+/// 纯数据的自截图场景名 → 工具(装机包自截图与测试诊断图共用同一份示例数据,
+/// 两边的图才对得上)。qr / ws / img 场景带环境变量驱动的真动作(真写文件/真连),
+/// 留在 app.rs 里分派,数据部分仍调 shot_fill
+pub(crate) fn shot_tool(scene: &str) -> Option<Tool> {
+    Some(match scene {
+        "toolbox-codec" => Tool::Codec,
+        "toolbox-timestamp" => Tool::Timestamp,
+        "toolbox-uuid" => Tool::Uuid,
+        "toolbox-json" => Tool::Json,
+        "toolbox-hash" => Tool::Hash,
+        "toolbox-faker" => Tool::Faker,
+        "toolbox-http" => Tool::Http,
+        "toolbox-sm4" => Tool::Sm4,
+        "toolbox-regex" => Tool::Regex,
+        "toolbox-cron" | "toolbox-cron-quartz" => Tool::Cron,
+        "toolbox-jwt" => Tool::Jwt,
+        "toolbox-rsa" => Tool::Rsa,
+        _ => return None,
+    })
+}
+
+/// 给工具页填自截图/诊断图用的示例数据(场景名见 [`shot_tool`];ws 只填表单不真连)
+pub(crate) fn shot_fill(tb: &mut ToolboxTab, scene: &str) {
+    match scene {
+        "toolbox-codec" => tb.codec.input = "数镜 shujing-native\n第二行".into(),
+        "toolbox-timestamp" => {
+            tb.ts.stamp_in = "1796309100".into();
+            tb.ts.date_in = "2026-11-28 10:30:00".into();
+        }
+        "toolbox-uuid" => {
+            tb.uuid.count = "5".into();
+            tb.uuid.output = (0..5)
+                .map(|_| uuid::Uuid::new_v4().to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        "toolbox-json" => {
+            tb.json.input = r#"{"name":"数镜","tags":["数据库","客户端"],"version":0.15}"#.into();
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&tb.json.input) {
+                tb.json.output = serde_json::to_string_pretty(&v).unwrap_or_default();
+            }
+        }
+        "toolbox-hash" => tb.hash.input = "hello 数镜".into(),
+        "toolbox-faker" => tb.faker.rows = "8".into(),
+        "toolbox-http" => {
+            tb.http.method = 1; // POST
+            tb.http.url = "https://api.example.com/v1/users".into();
+            tb.http.headers = vec![
+                ("Authorization".into(), "Bearer demo-token".into()),
+                ("X-Trace-Id".into(), "shot-001".into()),
+            ];
+            tb.http.body_mode = 1;
+            tb.http.body = r#"{"name":"张三","role":"admin"}"#.into();
+        }
+        "toolbox-sm4" => {
+            tb.sm4.key = "0123456789abcdeffedcba9876543210".into();
+            tb.sm4.iv = "000102030405060708090a0b0c0d0e0f".into();
+            tb.sm4.input = "数镜 SM4 加解密测试".into();
+        }
+        "toolbox-regex" => {
+            tb.regex.pattern = r"\b1[3-9]\d{9}\b".into();
+            tb.regex.text = "联系 13800138000 或 19912345678".into();
+            tb.regex.replacement = "[手机]".into();
+        }
+        "toolbox-cron" => tb.cron.expr = "0 9 * * 1-5".into(),
+        // Quartz 6 段:秒级 + 末个工作日
+        "toolbox-cron-quartz" => tb.cron.expr = "0 0 12 15W * ?".into(),
+        "toolbox-jwt" => {
+            tb.jwt.token = toolbox_jwt_sample_for_shot();
+            tb.jwt.key = "k".into();
+        }
+        "toolbox-qr" => {
+            tb.qr.input = "https://example.com/query?order=20261129&store=明日科技".into();
+        }
+        // 现生成一对 2048 位密钥(发布版约百毫秒)
+        "toolbox-rsa" => {
+            if let Ok(g) = shujing_core::rsa_tool::generate(2048) {
+                tb.rsa.private_key = g.private_pem;
+                tb.rsa.public_key = g.public_pem;
+            }
+            tb.rsa.input = "数镜 RSA 加解密测试".into();
+        }
+        "toolbox-ws" => {
+            tb.ws.address = "wss://echo.example.com/ws".into();
+            tb.ws.input = "Hello from 数镜".into();
+        }
+        _ => {}
+    }
+}
+
 /// 测试入口:直接调用转换纯函数(渲染层每帧算,这里给行为测试用)
 #[cfg(test)]
 pub fn toolbox_codec_convert_for_test(mode: usize, input: &str) -> String {
@@ -5037,15 +5259,6 @@ pub fn toolbox_timestamp_for_test(v: i64) -> String {
 #[cfg(test)]
 pub fn toolbox_hmac_for_test(algo: usize, key: &str, data: &str, fmt: usize) -> String {
     hmac_out(algo, key, data, fmt)
-}
-
-#[cfg(test)]
-pub fn toolbox_digest_block_for_test(
-    digests: &shujing_core::hashing::Digests,
-    upper: bool,
-) -> String {
-    // 测试要的是可复制的原始文本(不带显示用的续行缩进)
-    digest_block(digests, upper, false)
 }
 
 #[cfg(test)]
