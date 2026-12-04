@@ -13282,3 +13282,148 @@ fn toolbox_row_actions_apply_by_click() {
     assert_eq!(got, "x-test: 1", "点响应头行应复制「名: 值」");
 }
 
+
+/// 非法输入巡检:每件工具喂垃圾值,断言错误如实渲染(有具体原因的红字/提示)、
+/// 页面不炸(此处 panic 会直接红)。错误文案与 core 单测同一份措辞
+#[test]
+fn toolbox_invalid_inputs_show_errors() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    // 时间戳:非整数
+    let mut h = tool_fixture(crate::toolbox::Tool::Timestamp, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.ts.stamp_in = "abc".into();
+        }
+    }
+    h.run_steps(2);
+    assert_text_contains(&h, "无法解析(需为整数)");
+
+    // Cron:段数不对
+    let mut h = tool_fixture(crate::toolbox::Tool::Cron, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.cron.expr = "hello world".into();
+        }
+    }
+    h.run_steps(2);
+    assert_text_contains(&h, "应为 5 段");
+
+    // 正则:括号不闭合(regex crate 的原文错误)
+    let mut h = tool_fixture(crate::toolbox::Tool::Regex, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.regex.pattern = "(".into();
+            tb.regex.text = "x".into();
+        }
+    }
+    h.run_steps(2);
+    assert_text_contains(&h, "regex parse error");
+
+    // SM4:密钥长度不对
+    let mut h = tool_fixture(crate::toolbox::Tool::Sm4, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.sm4.key = "abcd".into();
+            tb.sm4.iv = "000102030405060708090a0b0c0d0e0f".into();
+            tb.sm4.input = "x".into();
+        }
+    }
+    h.run_steps(2);
+    assert_text_contains(&h, "必须是 16 字节");
+
+    // 造假器:行数非整数 / 超上限
+    let mut h = tool_fixture(crate::toolbox::Tool::Faker, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.faker.rows = "abc".into();
+        }
+    }
+    h.run_steps(2);
+    assert_text_contains(&h, "行数应是非负整数");
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.faker.rows = "2000".into();
+        }
+    }
+    h.run_steps(2);
+    assert_text_contains(&h, "行数上限 1000");
+
+    // UUID:数量钳制(999→500,非数字→1),不出错误而是收着办
+    let mut h = tool_fixture(crate::toolbox::Tool::Uuid, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.uuid.count = "999".into();
+        }
+    }
+    h.run_steps(2);
+    click_by_label(&mut h, "生成 v4");
+    h.run_steps(2);
+    assert_text_contains(&h, "500 个");
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.uuid.count = "abc".into();
+        }
+    }
+    h.run_steps(2);
+    click_by_label(&mut h, "生成 v4");
+    h.run_steps(2);
+    assert_text_contains(&h, "1 个");
+
+    // 图片:质量非法,点「转换」后红字点明要求(要先有源图)
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/AppIcon-128.png");
+    let mut app = toolbox_app(crate::toolbox::Tool::Img);
+    app.auto_connect_done = true;
+    app.shot_img_scene(src.display().to_string(), std::fs::read(&src).unwrap(), None);
+    let app = std::cell::RefCell::new(app);
+    let setup = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1360.0, 860.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup.get() {
+                    setup.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                let mut b = app.borrow_mut();
+                draw_app(&mut b, ctx);
+                b.drain_events(ctx);
+            },
+            app,
+        );
+    let ctx = egui::Context::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.state().borrow().toolbox.img.loading {
+        assert!(std::time::Instant::now() < deadline, "图片解码没回报");
+        app_drain(&mut h, &ctx);
+    }
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.img.quality = "abc".into();
+        }
+    }
+    h.run_steps(2);
+    click_by_label(&mut h, "转换");
+    h.run_steps(2);
+    assert_text_contains(&h, "JPEG 质量应是 1-100 的整数");
+}
+
+/// harness 外部排空后台事件的小助手(draw_app 之外补 drain_events)
+fn app_drain(h: &mut egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>, ctx: &egui::Context) {
+    h.state().borrow_mut().drain_events(ctx);
+    h.run_steps(1);
+}
