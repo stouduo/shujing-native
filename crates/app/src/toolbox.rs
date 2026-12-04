@@ -718,7 +718,7 @@ fn draw_tool_page(ui: &mut egui::Ui, tab_id: &str, tb: &mut ToolboxTab, wide: f3
         Tool::Timestamp => draw_timestamp(ui, &mut tb.ts, actions),
         Tool::Uuid => draw_uuid(ui, &mut tb.uuid, wide, actions),
         Tool::Faker => draw_faker(ui, &mut tb.faker, wide, actions),
-        Tool::Json => draw_json(ui, &mut tb.json, wide),
+        Tool::Json => draw_json(ui, &mut tb.json, wide, actions),
         Tool::Hash => draw_hash(ui, tab_id, &mut tb.hash, wide, actions),
         Tool::Jwt => draw_jwt(ui, &mut tb.jwt, wide, actions),
         Tool::Cron => draw_cron(ui, &mut tb.cron, wide, actions),
@@ -903,6 +903,8 @@ pub struct TsTool {
     /// 日期差:起 / 止
     pub diff_a: String,
     pub diff_b: String,
+    /// 批量转换(批次135):每行一个时间戳
+    pub batch_in: String,
 }
 
 /// 键值行结果卡(名称 + mono 值 + 行尾复制图标):当前时间/换算结果/时区行/日期差
@@ -1202,6 +1204,36 @@ fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool, actions: &mut Vec<TabAction
         }
     });
 
+    // 批量转换(批次135):每行一个时间戳,逐行识别单位换本地时间;坏行如实标错
+    tool_section(ui, &ui_kit::t!("Batch Convert", "批量转换"), |ui| {
+        let w = ui.available_width();
+        theme::multiline_box_hinted(ui, "ts-batch", &mut t.batch_in, w, 3, "");
+        let input = t.batch_in.trim().to_string();
+        if input.is_empty() {
+            return;
+        }
+        ui.add_space(8.0);
+        let mut rows: Vec<(String, String)> = Vec::new();
+        let mut bad = 0;
+        for (i, line) in input.lines().filter(|l| !l.trim().is_empty()).enumerate() {
+            match ts::detect(line) {
+                Ok(m) => rows.push((format!("{}{}", ui_kit::t!("Line", "行"), i + 1), ts::local_string(m.ms))),
+                Err(_) => {
+                    bad += 1;
+                    rows.push((format!("{}{}", ui_kit::t!("Line", "行"), i + 1), format!("{} {}", line.trim(), ui_kit::t!("(invalid)", "(无效)"))));
+                }
+            }
+            if rows.len() >= 200 {
+                break;
+            }
+        }
+        kv_card(ui, "ts-batch-out", &rows, actions);
+        if bad > 0 {
+            ui.add_space(6.0);
+            tool_note(ui, &ui_kit::tf!("{} invalid line(s) kept in place", "有 {} 行无效,原样保留在对应行", bad));
+        }
+    });
+
     // 常用时间戳:里程碑参考,点行复制秒值
     tool_section(ui, &ui_kit::t!("Common Epochs", "常用时间戳"), |ui| {
         let rows: Vec<(String, String)> = ts::milestones()
@@ -1338,9 +1370,11 @@ pub struct JsonTool {
     pub input: String,
     pub output: String,
     pub error: Option<String>,
+    /// JSONPath 查询(批次134 子集语法:$.a.b[0] $..key [*] [0,1])
+    pub path_in: String,
 }
 
-fn draw_json(ui: &mut egui::Ui, t: &mut JsonTool, wide: f32) {
+fn draw_json(ui: &mut egui::Ui, t: &mut JsonTool, wide: f32, actions: &mut Vec<TabAction>) {
     let p = theme::c();
     tool_header(
         ui,
@@ -1418,6 +1452,52 @@ fn draw_json(ui: &mut egui::Ui, t: &mut JsonTool, wide: f32) {
             }
         },
     );
+    // JSONPath 查询(批次135 子集):$.a.b[0] $..key [*] [0,1];每行一个命中
+    ui.add_space(20.0);
+    tool_section(ui, &ui_kit::t!("JSONPath", "JSONPath"), |ui| {
+        let w = ui.available_width();
+        theme::field_hint(
+            ui,
+            "json-path",
+            &mut t.path_in,
+            w,
+            false,
+            &ui_kit::t!("$.store.book[*].author  $..price", "$.store.book[*].author  $..price").to_string(),
+        );
+        let path = t.path_in.trim().to_string();
+        if path.is_empty() || t.input.trim().is_empty() {
+            return;
+        }
+        match serde_json::from_str::<serde_json::Value>(&t.input) {
+            Err(e) => tool_error(ui, &e.to_string()),
+            Ok(v) => match shujing_core::json_tool::jsonpath(&v, &path) {
+                Err(e) => tool_error(ui, &e),
+                Ok(hits) => {
+                    if hits.is_empty() {
+                        ui.add_space(6.0);
+                        tool_note(ui, &ui_kit::t!("No match in this JSON", "这份 JSON 里没有命中").to_string());
+                    } else {
+                        ui.add_space(6.0);
+                        let rows: Vec<(String, String)> = hits
+                            .iter()
+                            .enumerate()
+                            .map(|(i, hit)| {
+                                let text = serde_json::to_string(hit).unwrap_or_default();
+                                (
+                                    format!("{}{}",
+                                        ui_kit::t!("Hit", "命中"),
+                                        i + 1),
+                                    text,
+                                )
+                            })
+                            .collect();
+                        kv_card(ui, "json-path-out", &rows, actions);
+                    }
+                }
+            },
+        }
+    });
+
 }
 
 // ---------------------------------------------------------------- 哈希 / HMAC
@@ -1448,6 +1528,8 @@ pub struct FileHash {
     pub total: u64,
     pub done: u64,
     pub digests: shujing_core::hashing::Digests,
+    /// CRC32(IEEE)十六进制;非密码学,文件校验场景用
+    pub crc32: String,
     pub error: Option<String>,
     /// 用户取消(与读失败区分展示)
     pub cancelled: bool,
@@ -1460,6 +1542,8 @@ pub struct HashTool {
     /// 0 文本摘要 / 1 HMAC / 2 文件
     pub mode: usize,
     pub upper: bool,
+    /// 摘要以 Base64 显示(默认 hex;CRC32 行恒为 hex)
+    pub b64: bool,
     /// 文本摘要与 HMAC 共用
     pub input: String,
     pub text_out: shujing_core::hashing::Digests,
@@ -1481,6 +1565,7 @@ impl Default for HashTool {
         HashTool {
             mode: 0,
             upper: false,
+            b64: false,
             input: String::new(),
             text_out: Default::default(),
             last_input: String::new(),
@@ -1514,6 +1599,7 @@ impl HashTool {
             total: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
             done: 0,
             digests: Default::default(),
+            crc32: String::new(),
             error: None,
             cancelled: false,
             running: Some(self.gen),
@@ -1585,6 +1671,8 @@ fn digest_card(
     ui: &mut egui::Ui,
     id: &str,
     digests: &shujing_core::hashing::Digests,
+    crc32: Option<&str>,
+    b64: &mut bool,
     upper: &mut bool,
     actions: &mut Vec<TabAction>,
 ) {
@@ -1593,11 +1681,13 @@ fn digest_card(
     // 标题行闭包(复选框)要独占 upper,与内容闭包同时存活——行里用切换前的快照。
     // 勾"大写"晚一帧生效,肉眼看不出来;复制全部在两个闭包都跑完后按最新值拼
     let up = *upper;
+    let use_b64 = *b64;
     tool_section_head(ui, &ui_kit::t!("Digest", "摘要").to_string(), |ui| {
         if ghost_button(ui, &ui_kit::t!("Copy all", "复制全部").to_string()) {
             copy_all = true;
         }
         theme::checkbox(ui, upper, ui_kit::t!("Uppercase", "大写"));
+        theme::checkbox(ui, b64, ui_kit::t!("Base64", "Base64"));
     }, |ui| {
         let name_w = 76.0;
         let btn_w = 28.0;
@@ -1605,9 +1695,49 @@ fn digest_card(
             let inner_w = ui.available_width();
             let copy_tip = ui_kit::t!("Copy", "复制").to_string();
             let mut clicked: Option<String> = None;
-            tool_rows(ui, Algo::ALL.len(), 34.0, |i, ui| {
+            let row_count = Algo::ALL.len() + usize::from(crc32.is_some());
+            tool_rows(ui, row_count, 34.0, |i, ui| {
+                // 第 5 行(可选)= CRC32:恒 hex,不受大写/Base64 影响
+                if let Some(crc) = crc32 {
+                    if i == Algo::ALL.len() {
+                        let row = ui.max_rect();
+                        let resp = ui.interact(row, egui::Id::new((id, "row", "crc")), egui::Sense::click());
+                        if resp.hovered() {
+                            ui.painter().rect_filled(row, 4.0, p.row_hover);
+                        }
+                        let painter = ui.painter();
+                        let g = painter.layout_no_wrap("CRC32".to_owned(), theme::mono(12.0), p.text2);
+                        painter.galley(
+                            egui::pos2(row.left() + 4.0, row.center().y - g.size().y / 2.0),
+                            g,
+                            p.text2,
+                        );
+                        let text_x = row.left() + 4.0 + name_w + 12.0;
+                        let g = painter.layout_no_wrap(crc.to_owned(), theme::mono(12.5), p.text);
+                        painter.galley(
+                            egui::pos2(text_x, row.center().y - g.size().y / 2.0),
+                            g,
+                            p.text,
+                        );
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Button,
+                                true,
+                                format!("CRC32 {crc}"),
+                            )
+                        });
+                        if resp.clicked() {
+                            clicked = Some(crc.to_owned());
+                        }
+                        return;
+                    }
+                }
                 let algo = Algo::ALL[i];
-                let full = cased(&digests[i], up);
+                let full = if use_b64 {
+                    shujing_core::hashing::hex_digest_to_base64(&digests[i])
+                } else {
+                    cased(&digests[i], up)
+                };
                 let row = ui.max_rect();
                 let resp = ui.interact(row, egui::Id::new((id, "row", i)), egui::Sense::click());
                 if resp.hovered() {
@@ -1674,10 +1804,14 @@ fn digest_card(
         });
     });
     if copy_all {
-        actions.push(TabAction::CopyToClipboard {
-            text: digest_plain(digests, *upper),
-            toast: copied().into(),
-        });
+        let mut text = digest_plain(digests, *upper);
+        if let Some(crc) = crc32 {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&format!("CRC32 {crc}"));
+        }
+        actions.push(TabAction::CopyToClipboard { text, toast: copied().into() });
     }
 }
 
@@ -1695,12 +1829,13 @@ fn draw_hash_text(ui: &mut egui::Ui, t: &mut HashTool, wide: f32, actions: &mut 
         tool_empty(
             ui,
             wide.min(ui.available_width()),
-            4.0 * 34.0 + 3.0 + 20.0,
+            5.0 * 34.0 + 4.0 + 20.0,
             &ui_kit::t!("Digests appear here as you type", "输入内容后,四种摘要会显示在这里"),
         );
         return;
     }
-    digest_card(ui, "hash-out", &t.text_out, &mut t.upper, actions);
+    let crc = shujing_core::hashing::crc32_hex(t.input.as_bytes());
+    digest_card(ui, "hash-out", &t.text_out, Some(&crc), &mut t.b64, &mut t.upper, actions);
 }
 
 fn cased(s: &str, upper: bool) -> String {
@@ -1831,7 +1966,7 @@ fn draw_hash_file(
     };
     let path: std::path::PathBuf = f.path.clone().into();
     ui.add_space(6.0);
-    let (cancel, redo, clear) = draw_file_state(ui, f, &mut t.upper, wide, actions);
+    let (cancel, redo, clear) = draw_file_state(ui, f, &mut t.upper, &mut t.b64, wide, actions);
     if cancel {
         t.cancel();
     }
@@ -1848,6 +1983,7 @@ fn draw_file_state(
     ui: &mut egui::Ui,
     f: &FileHash,
     upper: &mut bool,
+    b64: &mut bool,
     _wide: f32,
     actions: &mut Vec<TabAction>,
 ) -> (bool, bool, bool) {
@@ -1885,7 +2021,7 @@ fn draw_file_state(
         } else if f.cancelled {
             ui.label(RichText::new(ui_kit::t!("Cancelled", "已取消")).size(theme::fs_px(12.5)).color(p.muted));
         } else {
-            digest_card(ui, "hash-file-out", &f.digests, upper, actions);
+            digest_card(ui, "hash-file-out", &f.digests, Some(&f.crc32), b64, upper, actions);
         }
     });
     (clicked[0], clicked[1], clicked[2])
@@ -5615,6 +5751,31 @@ fn draw_img(ui: &mut egui::Ui, tab_id: &str, t: &mut ImpTool, actions: &mut Vec<
                 if theme::button(ui, ui_kit::t!("Save…", "保存…"), theme::BtnKind::Primary).clicked() {
                     actions.push(TabAction::ImgSave { tab_id: tab_id.clone() });
                 }
+                // data URI / Base64(批次135):嵌网页、贴配置用的两种复制
+                let mime = match out.format {
+                    shujing_core::img_tool::ImgFormat::Png => "image/png",
+                    shujing_core::img_tool::ImgFormat::Jpeg => "image/jpeg",
+                    shujing_core::img_tool::ImgFormat::Bmp => "image/bmp",
+                    shujing_core::img_tool::ImgFormat::Gif => "image/gif",
+                    shujing_core::img_tool::ImgFormat::Webp => "image/webp",
+                };
+                ui.add_space(6.0);
+                tool_row(ui, |ui| {
+                    use base64::Engine as _;
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&out.bytes);
+                    if ghost_button(ui, &ui_kit::t!("Copy data URI", "复制 data URI").to_string()) {
+                        actions.push(TabAction::CopyToClipboard {
+                            text: format!("data:{mime};base64,{b64}"),
+                            toast: copied().into(),
+                        });
+                    }
+                    if ghost_button(ui, &ui_kit::t!("Copy Base64", "复制 Base64").to_string()) {
+                        actions.push(TabAction::CopyToClipboard {
+                            text: b64,
+                            toast: copied().into(),
+                        });
+                    }
+                });
             }
         });
     };
@@ -5714,6 +5875,7 @@ pub(crate) fn shot_fill(tb: &mut ToolboxTab, scene: &str) {
             tb.ts.calc_h = "-8".into();
             tb.ts.diff_a = "2026-01-01 00:00:00".into();
             tb.ts.diff_b = "2026-12-31 23:59:59".into();
+            tb.ts.batch_in = "1796309100\nabc\n1796309100000".into();
         }
         "toolbox-uuid" => {
             tb.uuid.count = "5".into();
@@ -5723,10 +5885,11 @@ pub(crate) fn shot_fill(tb: &mut ToolboxTab, scene: &str) {
                 .join("\n");
         }
         "toolbox-json" => {
-            tb.json.input = r#"{"name":"数镜","tags":["数据库","客户端"],"version":0.15}"#.into();
+            tb.json.input = r#"{"name":"数镜","price":128,"tags":["数据库","客户端"],"version":0.15}"#.into();
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&tb.json.input) {
                 tb.json.output = serde_json::to_string_pretty(&v).unwrap_or_default();
             }
+            tb.json.path_in = "$..price".into();
         }
         "toolbox-hash" => tb.hash.input = "hello 数镜".into(),
         "toolbox-faker" => tb.faker.rows = "8".into(),

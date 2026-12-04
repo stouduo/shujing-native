@@ -6963,6 +6963,7 @@ impl ShujingApp {
                             f.done = r.size;
                             f.total = r.size;
                             f.digests = r.digests;
+                            f.crc32 = format!("{:08x}", r.crc32);
                             f.error = None;
                         }
                         Err(e) => f.error = Some(e),

@@ -38,6 +38,8 @@ pub type Digests = [String; 4];
 pub struct FileDigests {
     pub size: u64,
     pub digests: Digests,
+    /// CRC32(IEEE,非密码学,文件校验场景用)
+    pub crc32: u32,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -73,6 +75,51 @@ pub fn digest_bytes(data: &[u8]) -> Digests {
     ]
 }
 
+/// CRC32(IEEE,zip 等用的那种)。不是密码学摘要,放这里只是给校验场景一个
+/// 顺手可用的值;哈希卡片把它作为第 5 行单独展示(不分大小写切换)
+pub fn crc32_hex(data: &[u8]) -> String {
+    let mut h = crc32fast::Hasher::new();
+    h.update(data);
+    format!("{:08x}", h.finalize())
+}
+
+/// 十六进制摘要 → Base64(批次135:哈希卡的输出格式切换)。
+/// 输入不是合法 hex(理论不会发生)时原样返回
+pub fn hex_digest_to_base64(hex_str: &str) -> String {
+    use base64::Engine as _;
+    let clean: String = hex_str.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut bytes = Vec::with_capacity(clean.len() / 2);
+    let b = clean.as_bytes();
+    let val = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
+    if clean.len() % 2 != 0 {
+        return hex_str.to_string();
+    }
+    let mut ok = true;
+    let mut i = 0;
+    while i < b.len() {
+        match (val(b[i]), val(b[i + 1])) {
+            (Some(hi), Some(lo)) => bytes.push(hi << 4 | lo),
+            _ => {
+                ok = false;
+                break;
+            }
+        }
+        i += 2;
+    }
+    if ok {
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    } else {
+        hex_str.to_string()
+    }
+}
+
 /// HMAC 原始摘要字节。密钥长度不限:超块长先散列、过短补零(RFC 2104)
 pub fn hmac_bytes(algo: Algo, key: &[u8], data: &[u8]) -> Vec<u8> {
     // RFC 2104 对密钥长度没有限制,new_from_slice 永不返回 Err
@@ -103,6 +150,7 @@ struct FileHashers {
     sha1: Sha1,
     sha256: Sha256,
     sha512: Sha512,
+    crc: crc32fast::Hasher,
 }
 
 impl FileHashers {
@@ -111,6 +159,11 @@ impl FileHashers {
         Digest::update(&mut self.sha1, data);
         Digest::update(&mut self.sha256, data);
         Digest::update(&mut self.sha512, data);
+        self.crc.update(data);
+    }
+
+    fn crc32(&self) -> u32 {
+        self.crc.clone().finalize()
     }
 
     fn finish(self) -> Digests {
@@ -119,6 +172,7 @@ impl FileHashers {
             sha1,
             sha256,
             sha512,
+            ..
         } = self;
         [
             hex(&md5.finalize()),
@@ -145,6 +199,7 @@ pub fn digest_file(
         sha1: Sha1::new(),
         sha256: Sha256::new(),
         sha512: Sha512::new(),
+        crc: crc32fast::Hasher::new(),
     };
     let mut done = 0u64;
     loop {
@@ -161,9 +216,11 @@ pub fn digest_file(
         done += n as u64;
         on_progress(done);
     }
+    let crc32 = hs.crc32();
     Ok(FileDigests {
         size: done,
         digests: hs.finish(),
+        crc32,
     })
 }
 
@@ -358,5 +415,20 @@ mod tests {
             "{err:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod crc_tests {
+    use super::*;
+
+    #[test]
+    fn crc32_matches_known_vectors() {
+        // 经典校验值:"123456789" → CBF43926(IEEE 802.3 反射表)
+        assert_eq!(crc32_hex(b"123456789"), "cbf43926");
+        assert_eq!(crc32_hex(b""), "00000000");
+        // base64 转换:hex 字节原样转 b64
+        assert_eq!(hex_digest_to_base64("d41d8cd98f00b204e9800998ecf8427e"), "1B2M2Y8AsgTpgAmY7PhCfg==");
+        assert_eq!(hex_digest_to_base64("zz"), "zz"); // 非法 hex 原样返回
     }
 }

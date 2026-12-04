@@ -26,6 +26,7 @@ digest = { workspace = true }
 ring = { workspace = true }
 regex = { workspace = true }
 sm4 = { workspace = true }
+crc32fast = { workspace = true }
 # pkcs1v15 不在默认特性里;PKCS#1 v1.5 加解密/签名靠它
 rsa = { version = "0.10", features = ["pkcs1v15"] }
 # 两代 sha1 并存:上面的 sha1(0.10)给 hashing 的摘要;rsa 0.10 用的是 digest 0.11 一代

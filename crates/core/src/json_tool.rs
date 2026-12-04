@@ -91,3 +91,250 @@ mod tests {
         assert!(validate("{\"a\":1}").is_ok());
     }
 }
+
+// ---------------------------------------------------------------- JSONPath 子集
+
+/// JSONPath 的常用子集(批次135):`$` 根、`.key` / `['key']` 取成员、
+/// `[n]` / `[n,m]` 数组下标(支持负数 = 从尾数)、`[*]` / `.*` 全部元素、
+/// `..key` 递归下降。过滤表达式([?(@.x>1)])不在支持范围,报错说明。
+/// 返回全部命中(保持文档顺序)
+pub fn jsonpath(value: &Value, path: &str) -> Result<Vec<Value>, String> {
+    let segments = parse_path(path)?;
+    let mut nodes = vec![value.clone()];
+    for seg in segments {
+        let mut next = Vec::new();
+        for node in &nodes {
+            match &seg {
+                Seg::Key(k) => match node {
+                    Value::Object(map) => {
+                        if let Some(v) = map.get(k) {
+                            next.push(v.clone());
+                        }
+                    }
+                    _ => {}
+                },
+                Seg::Wildcard => match node {
+                    Value::Object(map) => next.extend(map.values().cloned()),
+                    Value::Array(arr) => next.extend(arr.iter().cloned()),
+                    _ => {}
+                },
+                Seg::Index(i) => {
+                    if let Value::Array(arr) = node {
+                        let idx = if *i < 0 { arr.len() as i64 + *i } else { *i };
+                        if idx >= 0 && (idx as usize) < arr.len() {
+                            next.push(arr[idx as usize].clone());
+                        }
+                    }
+                }
+                Seg::Multi(idxs) => {
+                    if let Value::Array(arr) = node {
+                        for i in idxs {
+                            let idx = if *i < 0 { arr.len() as i64 + *i } else { *i };
+                            if idx >= 0 && (idx as usize) < arr.len() {
+                                next.push(arr[idx as usize].clone());
+                            }
+                        }
+                    }
+                }
+                Seg::Recursive(k) => collect_recursive(node, k, &mut next),
+            }
+        }
+        nodes = next;
+    }
+    Ok(nodes)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Seg {
+    Key(String),
+    Wildcard,
+    Index(i64),
+    Multi(Vec<i64>),
+    Recursive(String),
+}
+
+fn parse_path(path: &str) -> Result<Vec<Seg>, String> {
+    let p = path.trim();
+    if p.is_empty() {
+        return Err(i18n::t!("Enter a path", "请输入路径").to_string());
+    }
+    if !p.starts_with('$') {
+        return Err(i18n::t!("The path must start with $", "路径必须以 $ 开头").to_string());
+    }
+    let chars: Vec<char> = p.chars().collect();
+    let mut i = 1usize;
+    let mut segs = Vec::new();
+    while i < chars.len() {
+        match chars[i] {
+            '.' if i + 1 < chars.len() && chars[i + 1] == '.' => {
+                // 递归下降 ..key(也可能是 ..[...] → 不支持,报错)
+                i += 2;
+                let start = i;
+                while i < chars.len() && chars[i] != '.' && chars[i] != '[' {
+                    i += 1;
+                }
+                let k: String = chars[start..i].iter().collect();
+                if k.is_empty() || k == "*" {
+                    return Err(i18n::t!("Recursive descent needs a key, e.g. ..name", "递归下降需要键名,如 ..name").to_string());
+                }
+                segs.push(Seg::Recursive(k));
+            }
+            '.' => {
+                i += 1;
+                if i < chars.len() && chars[i] == '*' {
+                    segs.push(Seg::Wildcard);
+                    i += 1;
+                } else {
+                    let start = i;
+                    while i < chars.len() && chars[i] != '.' && chars[i] != '[' {
+                        i += 1;
+                    }
+                    let k: String = chars[start..i].iter().collect();
+                    if k.is_empty() {
+                        return Err(i18n::t!("Empty member name in the path", "路径里有空的成员名").to_string());
+                    }
+                    segs.push(Seg::Key(k));
+                }
+            }
+            '[' => {
+                i += 1;
+                if i < chars.len() && chars[i] == '\'' {
+                    // ['key']
+                    i += 1;
+                    let start = i;
+                    while i < chars.len() && chars[i] != '\'' {
+                        i += 1;
+                    }
+                    if i >= chars.len() {
+                        return Err(i18n::t!("Unclosed ['key']", "['key'] 没有闭合").to_string());
+                    }
+                    let k: String = chars[start..i].iter().collect();
+                    segs.push(Seg::Key(k));
+                    i += 1; // 引号
+                    if i < chars.len() && chars[i] == ']' {
+                        i += 1;
+                    }
+                } else if i < chars.len() && chars[i] == '*' {
+                    segs.push(Seg::Wildcard);
+                    i += 1;
+                    if i < chars.len() && chars[i] == ']' {
+                        i += 1;
+                    }
+                } else {
+                    // 数字与逗号
+                    let start = i;
+                    while i < chars.len() && chars[i] != ']' {
+                        i += 1;
+                    }
+                    if i >= chars.len() {
+                        return Err(i18n::t!("Unclosed [index]", "[下标] 没有闭合").to_string());
+                    }
+                    let body: String = chars[start..i].iter().collect();
+                    i += 1;
+                    if body.contains('?') || body.contains('(') || body.contains('@') {
+                        return Err(i18n::t!(
+                            "Filter expressions [?(...)] are not supported; use index/wildcard paths",
+                            "暂不支持过滤表达式 [?(…)],请用下标或通配写法"
+                        ).to_string());
+                    }
+                    let idxs: Result<Vec<i64>, _> =
+                        body.split(',').map(|x| x.trim().parse::<i64>()).collect();
+                    let idxs = idxs.map_err(|_| {
+                        i18n::t!("Index must be an integer", "下标必须是整数").to_string()
+                    })?;
+                    if idxs.is_empty() {
+                        return Err(i18n::t!("Empty index", "下标为空").to_string());
+                    }
+                    if idxs.len() == 1 {
+                        segs.push(Seg::Index(idxs[0]));
+                    } else {
+                        segs.push(Seg::Multi(idxs));
+                    }
+                }
+            }
+            c => {
+                // 裸键名($store 之类不标准写法)按成员处理,容错
+                let start = i;
+                let mut j = i;
+                while j < chars.len() && chars[j] != '.' && chars[j] != '[' {
+                    j += 1;
+                }
+                i = j;
+                let k: String = chars[start..i].iter().collect();
+                if k.is_empty() {
+                    return Err(i18n::tf!("Unexpected character: {c}", "无法识别的字符:{c}"));
+                }
+                segs.push(Seg::Key(k));
+            }
+        }
+    }
+    Ok(segs)
+}
+
+fn collect_recursive(node: &Value, key: &str, out: &mut Vec<Value>) {
+    if let Value::Object(map) = node {
+        if let Some(v) = map.get(key) {
+            out.push(v.clone());
+        }
+        for v in map.values() {
+            collect_recursive(v, key, out);
+        }
+    } else if let Value::Array(arr) = node {
+        for v in arr {
+            collect_recursive(v, key, out);
+        }
+    }
+}
+
+#[cfg(test)]
+mod jsonpath_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn store() -> Value {
+        json!({
+            "store": {
+                "book": [
+                    {"title": "A", "price": 10, "author": "alice"},
+                    {"title": "B", "price": 20, "author": "bob"}
+                ],
+                "location": "1F"
+            },
+            "author": "root"
+        })
+    }
+
+    #[test]
+    fn jsonpath_covers_common_syntax() {
+        let v = store();
+        // 取成员与数组下标
+        assert_eq!(
+            jsonpath(&v, "$.store.book[0].title").unwrap(),
+            vec![json!("A")]
+        );
+        // 负下标
+        assert_eq!(jsonpath(&v, "$.store.book[-1].title").unwrap(), vec![json!("B")]);
+        // 多下标
+        assert_eq!(
+            jsonpath(&v, "$.store.book[0,1].title").unwrap(),
+            vec![json!("A"), json!("B")]
+        );
+        // 通配
+        assert_eq!(jsonpath(&v, "$.store.book[*].price").unwrap(), vec![json!(10), json!(20)]);
+        // 递归下降(文档顺序,先命中外层)
+        let got = jsonpath(&v, "$..author").unwrap();
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0], json!("root"));
+        assert_eq!(got[1], json!("alice"));
+        assert_eq!(got[2], json!("bob"));
+        // ['key'] 写法与对象通配
+        assert_eq!(jsonpath(&v, "$['store']['location']").unwrap(), vec![json!("1F")]);
+        assert_eq!(jsonpath(&v, "$.store.*").unwrap().len(), 2); // book 数组 + location
+        // 错误:不以 $ 开头、空路径、过滤表达式不支持
+        assert!(jsonpath(&v, "store.book").is_err());
+        assert!(jsonpath(&v, "").is_err());
+        let err = jsonpath(&v, "$..book[?(@.price>10)]").unwrap_err();
+        assert!(err.contains("过滤表达式") || err.contains("Filter"), "{err}");
+    }
+}
+

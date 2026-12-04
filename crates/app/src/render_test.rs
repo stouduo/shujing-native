@@ -8722,6 +8722,7 @@ fn render_toolbox_hash() {
             total: 198 * 1024 * 1024,
             done: 83 * 1024 * 1024,
             digests: Default::default(),
+            crc32: String::new(),
             error: None,
             cancelled: false,
             running: Some(1),
@@ -8734,6 +8735,7 @@ fn render_toolbox_hash() {
             total: 198 * 1024 * 1024,
             done: 198 * 1024 * 1024,
             digests: std::array::from_fn(|i| ABC[i].to_string()),
+            crc32: "deadbeef".into(),
             error: None,
             cancelled: false,
             running: None,
@@ -10958,6 +10960,7 @@ fn screenshot_waits_for_toolbox_background_work() {
         total: 9,
         done: 3,
         digests: Default::default(),
+        crc32: String::new(),
         error: None,
         cancelled: false,
         running: Some(1),
@@ -11196,6 +11199,7 @@ fn toolbox_hash_stale_events_discarded() {
             result: Ok(shujing_core::hashing::FileDigests {
                 size: 4096,
                 digests: shujing_core::hashing::digest_bytes(b"x"),
+            crc32: 0xCBF43926,
             }),
         })
         .unwrap();
@@ -13772,4 +13776,85 @@ fn toolbox_http_curl_import_fills() {
     click_by_label(&mut h, "解析并填入");
     h.run_steps(2);
     assert!(!h.state().borrow().toolbox.http.curl_err.is_empty(), "无 URL 应报错");
+}
+
+// ---------------------------------------------------------------- 批次135
+
+/// JSONPath 查询:命中逐行展示、点行复制;无命中与错误如实提示
+#[test]
+fn toolbox_jsonpath_query() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zh = ui_kit::i18n::english_scope(false);
+    let mut h = tool_fixture(crate::toolbox::Tool::Json, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.json.input = r#"{"store":{"book":[{"t":"A","price":10},{"t":"B","price":20}]},"price":1}"#.into();
+            tb.json.path_in = "$..price".into();
+        }
+    }
+    h.run_steps(3);
+    assert_text_contains(&h, "命中1");
+    assert_text_contains(&h, "命中3");
+    assert_text_contains(&h, "20");
+    // 不支持的表达式如实报错
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.json.path_in = "$..book[?(@.price>1)]".into();
+        }
+    }
+    h.run_steps(2);
+    assert_text_contains(&h, "过滤表达式");
+}
+
+/// 哈希:CRC32 行恒 hex(经典向量);Base64 开关切换摘要显示
+#[test]
+fn toolbox_hash_crc32_and_b64() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zh = ui_kit::i18n::english_scope(false);
+    let mut h = tool_fixture(crate::toolbox::Tool::Hash, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.hash.input = "123456789".into();
+        }
+    }
+    h.run_steps(3);
+    // CRC32 行:经典向量 cbf43926
+    assert_text_contains(&h, "cbf43926");
+    // Base64 开关:SHA-256("123456789") 的 Base64 值(与 openssl 口径一致,现算)
+    use base64::Engine as _;
+    let want_b64 = {
+        let d = shujing_core::hashing::digest_bytes(b"123456789");
+        shujing_core::hashing::hex_digest_to_base64(&d[2])
+    };
+    assert!(!has_text(&h, &want_b64), "未勾 Base64 前不应显示 b64 摘要");
+    click_by_label(&mut h, "Base64");
+    h.run_steps(2);
+    assert_text_contains(&h, &want_b64);
+    // CRC32 在 b64 模式下仍显示 hex
+    assert_text_contains(&h, "cbf43926");
+}
+
+/// 时间戳批量:逐行识别换本地时间,坏行原样保留并提示
+#[test]
+fn toolbox_ts_batch_convert() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zh = ui_kit::i18n::english_scope(false);
+    let mut h = tool_fixture(crate::toolbox::Tool::Timestamp, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.ts.batch_in = "1796309100\nabc\n1796309100000".into();
+        }
+    }
+    h.run_steps(3);
+    assert_text_contains(&h, "行1");
+    assert_text_contains(&h, "行3");
+    // 行1 与 行3 是同一时刻(秒/毫秒识别一致)
+    let want = shujing_core::ts_tool::local_string(1_796_309_100_000);
+    assert_text_contains(&h, &want);
+    assert_text_contains(&h, "(无效)");
+    assert_text_contains(&h, "1 行无效");
 }
