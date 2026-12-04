@@ -38,6 +38,8 @@ ctr = { workspace = true }
 rand = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true }
+# 命名时区(含 DST 规则):时间戳工具的多时区换算用
+chrono-tz = { workspace = true }
 uuid = { workspace = true }
 futures-util = { workspace = true }
 rdkafka = { workspace = true, optional = true }

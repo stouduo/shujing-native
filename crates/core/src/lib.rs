@@ -49,6 +49,7 @@ pub mod transfer;
 pub mod backup;
 pub mod ssh;
 pub mod sm4_tool;
+pub mod ts_tool;
 mod search;
 pub mod sql_advisor;
 pub mod sql_format;

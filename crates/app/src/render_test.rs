@@ -12735,6 +12735,15 @@ fn toolbox_pages_never_overflow_horizontally() {
             );
         }),
         (Tool::Qr, |tb| tb.qr.input = "https://example.com".into()),
+        (Tool::Timestamp, |tb| {
+            tb.ts.stamp_in = "1796309100000".into();
+            tb.ts.date_in = "2026-11-28 10:30:00".into();
+            tb.ts.calc_base = "2026-01-31 12:00:00".into();
+            tb.ts.calc_mo = "1".into();
+            tb.ts.calc_d = "10".into();
+            tb.ts.diff_a = "2026-01-01".into();
+            tb.ts.diff_b = "2026-12-31".into();
+        }),
         (Tool::Hash, |tb| {
             tb.hash.mode = 1;
             tb.hash.hmac_key = "secret".into();
@@ -12852,6 +12861,7 @@ fn toolbox_dump_pngs() {
         // 摘要卡/结果列表/响应区的样子;不给就是空态
         if shot_env("SHOT_FILL").is_some() {
             crate::toolbox::shot_fill(&mut app.toolbox, &format!("toolbox-{name}"));
+            eprintln!("[dbg dump] {name} stamp_in={:?} date_in={:?}", app.toolbox.ts.stamp_in, app.toolbox.ts.date_in);
         }
         // 完整 draw(侧栏+标签条+工具页),比单画工具页更接近真机
         let cell = std::cell::RefCell::new(app);
@@ -13298,7 +13308,7 @@ fn toolbox_invalid_inputs_show_errors() {
         }
     }
     h.run_steps(2);
-    assert_text_contains(&h, "无法解析(需为整数)");
+    assert_text_contains(&h, "无法解析(需为数字)");
 
     // Cron:段数不对
     let mut h = tool_fixture(crate::toolbox::Tool::Cron, egui::vec2(1360.0, 860.0));
@@ -13426,4 +13436,102 @@ fn toolbox_invalid_inputs_show_errors() {
 fn app_drain(h: &mut egui_kittest::Harness<'static, std::cell::RefCell<ShujingApp>>, ctx: &egui::Context) {
     h.state().borrow_mut().drain_events(ctx);
     h.run_steps(1);
+}
+
+/// 时间戳页升级(批次133):多精度识别提示、多格式/多时区结果卡、宽松解析、
+/// 时刻加减(月末钳制)、日期差、常用里程碑;kv 行真实点击复制
+#[test]
+fn toolbox_timestamp_rich_features() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zh = ui_kit::i18n::english_scope(false); // 文案断言在中文语境下做
+    let mut h = tool_fixture(crate::toolbox::Tool::Timestamp, egui::vec2(1360.0, 860.0));
+
+    // ① 多精度识别:13 位数字 → 毫秒,给出识别提示 + UTC 行 + 时区行
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.ts.stamp_in = "1796309100000".into();
+        }
+    }
+    h.run_steps(2);
+    assert_text_contains(&h, "识别为:毫秒");
+    assert_text_contains(&h, "纽约");
+    {
+        let b = h.state().borrow();
+        let m = shujing_core::ts_tool::detect("1796309100000").unwrap();
+        assert_eq!(m.unit, shujing_core::ts_tool::Unit::Millis);
+    }
+
+    // ② 宽松解析:ISO 8601 带 Z,秒行给出精确值(与 UTC 换算一致,与时区无关)
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.ts.date_in = "2026-11-28T10:30:00Z".into();
+        }
+    }
+    h.run_steps(2);
+    let want_secs = {
+        let dt = chrono::DateTime::parse_from_rfc3339("2026-11-28T10:30:00Z").unwrap();
+        dt.timestamp()
+    };
+    assert_text_contains(&h, &want_secs.to_string());
+
+    // ③ 时刻加减:2026-01-31 +1 个月(钳到 2-28)+10 天 → 3 月 10 日
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.ts.calc_base = "2026-01-31 12:00:00".into();
+            tb.ts.calc_mo = "1".into();
+            tb.ts.calc_d = "10".into();
+        }
+    }
+    h.run_steps(2);
+    {
+        let b = h.state().borrow();
+        let base = shujing_core::ts_tool::parse_input("2026-01-31 12:00:00").unwrap();
+        let rms = shujing_core::ts_tool::add(base, 0, 1, 10, 0, 0, 0).unwrap();
+        assert!(h
+            .query_all_by(|n: &egui_kittest::kittest::Node| n
+                .label()
+                .map_or(false, |l| l.contains("结果"))
+                || n.value().map_or(false, |v| v.contains("结果")))
+            .next()
+            .is_some(), "加减段应有「结果」行");
+        assert!(has_text(&h, &shujing_core::ts_tool::local_string(rms)));
+    }
+
+    // ④ 日期差:整年的间隔,总秒精确
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.ts.diff_a = "2026-01-01 00:00:00".into();
+            tb.ts.diff_b = "2026-01-02 00:00:00".into();
+        }
+    }
+    h.run_steps(2);
+    assert_text_contains(&h, "86400");
+
+    // ⑤ 常用里程碑:2038 那一行在,且日期是 2038(断言具体日期,防止秒/毫秒再串单位)
+    assert_text_contains(&h, "2038-01-19");
+
+    // ⑥ kv 行真实点击复制:结果卡「本地」行的值进剪贴板
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.ts.stamp_in = "1796309100".into();
+        }
+    }
+    h.run_steps(2);
+    let want = shujing_core::ts_tool::local_string(1_796_309_100_000);
+    let pos = {
+        let n = h
+            .query_all_by(|n: &egui_kittest::kittest::Node| {
+                n.label().as_deref() == Some(&format!("本地 {want}"))
+            })
+            .next()
+            .expect("应有「本地」结果行");
+        node_rect(&n).center()
+    };
+    let got = click_and_read(&mut h, pos);
+    assert_eq!(got, want, "点时间戳结果行应复制该行值");
 }
