@@ -836,7 +836,7 @@ fn draw_codec(ui: &mut egui::Ui, t: &mut CodecTool, wide: f32) {
         ui,
         &ui_kit::t!("Base64 / URL / Hex / Unicode, converts as you type", "Base64 / URL / Hex / Unicode,输入即输出").to_string(),
     );
-    ui.add_space(16.0);
+    ui.add_space(20.0);
     tool_tabs(ui, &codec_modes(), &mut t.mode);
     ui.add_space(12.0);
     tool_field_ml(ui, &ui_kit::t!("Input", "输入").to_string(), "codec-input", &mut t.input, wide, 8, "");
@@ -905,7 +905,7 @@ fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool) {
         ui,
         &ui_kit::t!("Second/millisecond timestamps and dates, converted both ways", "秒/毫秒时间戳与日期互转,本地时区").to_string(),
     );
-    ui.add_space(12.0);
+    ui.add_space(20.0);
 
     // 当前时间(实时):一条结果卡——"当前时间"标签 + 日期时间 mono + 弱化的 ms,
     // 复制在行尾。卡片宽度贴合内容:定宽的话右侧按钮会离文字很远
@@ -4576,7 +4576,7 @@ fn draw_qr(ui: &mut egui::Ui, tab_id: &str, t: &mut QrTool, _wide: f32, actions:
         ui,
         &ui_kit::t!("Generate PNG/SVG, export with version and ECC", "生成 PNG / SVG,带版本与纠错等级导出").to_string(),
     );
-    ui.add_space(12.0);
+    ui.add_space(20.0);
     t.refresh();
     let avail = ui.available_width();
     // 预览列固定 340:模块像素 = 340 ÷ 模块数取整,列再宽也不变(测试按这个像素纪律量)

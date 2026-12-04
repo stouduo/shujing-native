@@ -1914,6 +1914,19 @@ pub fn select(
     if resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
     }
+    // 闭合的下拉框也要有可访问身份:此前整个控件没写 widget_info,读屏器看不见
+    // 它的名称与当前值,kittest 也查不到——只能靠强开弹层绕过
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::ComboBox,
+            true,
+            if placeholder {
+                crate::t!("Select…", "请选择…")
+            } else {
+                shown
+            },
+        )
+    });
 
     let mut picked = None;
     if opened {

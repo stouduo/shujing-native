@@ -2893,8 +2893,14 @@ fn toolbox_tools_are_tabs() {
 fn entry_points_are_unique() {
     use egui_kittest::kittest::Queryable as _;
     type H<'a> = egui_kittest::Harness<'a, std::cell::RefCell<ShujingApp>>;
+    // 闭合态下拉框现在也带「当前值」标签(ComboBox a11y),与弹出项同名不再唯一;
+    // 故存在性判断自己写:标签或值精确相等(Label 的文字在 value 里)
     fn has(h: &H<'_>, label: &str) -> bool {
-        h.query_by_label(label).is_some()
+        h.query_all_by(|n: &egui_kittest::kittest::Node| {
+            n.label().as_deref() == Some(label) || n.value().as_deref() == Some(label)
+        })
+        .next()
+        .is_some()
     }
     fn open_menu(h: &mut H<'_>, label: &str) {
         {
@@ -3368,8 +3374,14 @@ fn query_tab_never_binds_middleware_conn() {
 fn query_conn_dropdown_lists_only_query_surfaces() {
     use egui_kittest::kittest::Queryable as _;
     type H<'a> = egui_kittest::Harness<'a, std::cell::RefCell<ShujingApp>>;
+    // 闭合态下拉框现在也带「当前值」标签(ComboBox a11y),与弹出项同名不再唯一;
+    // 故存在性判断自己写:标签或值精确相等(Label 的文字在 value 里)
     fn has(h: &H<'_>, label: &str) -> bool {
-        h.query_by_label(label).is_some()
+        h.query_all_by(|n: &egui_kittest::kittest::Node| {
+            n.label().as_deref() == Some(label) || n.value().as_deref() == Some(label)
+        })
+        .next()
+        .is_some()
     }
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use shujing_core::DbType as T;
@@ -3503,8 +3515,14 @@ fn mongo_collection_menu_offers_no_sql_entries() {
 fn global_search_lists_only_sql_conns() {
     use egui_kittest::kittest::Queryable as _;
     type H<'a> = egui_kittest::Harness<'a, std::cell::RefCell<ShujingApp>>;
+    // 闭合态下拉框现在也带「当前值」标签(ComboBox a11y),与弹出项同名不再唯一;
+    // 故存在性判断自己写:标签或值精确相等(Label 的文字在 value 里)
     fn has(h: &H<'_>, label: &str) -> bool {
-        h.query_by_label(label).is_some()
+        h.query_all_by(|n: &egui_kittest::kittest::Node| {
+            n.label().as_deref() == Some(label) || n.value().as_deref() == Some(label)
+        })
+        .next()
+        .is_some()
     }
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use shujing_core::DbType as T;
@@ -3572,8 +3590,14 @@ fn global_search_lists_only_sql_conns() {
 fn diff_entry_gates_and_target_lists() {
     use egui_kittest::kittest::Queryable as _;
     type H<'a> = egui_kittest::Harness<'a, std::cell::RefCell<ShujingApp>>;
+    // 闭合态下拉框现在也带「当前值」标签(ComboBox a11y),与弹出项同名不再唯一;
+    // 故存在性判断自己写:标签或值精确相等(Label 的文字在 value 里)
     fn has(h: &H<'_>, label: &str) -> bool {
-        h.query_by_label(label).is_some()
+        h.query_all_by(|n: &egui_kittest::kittest::Node| {
+            n.label().as_deref() == Some(label) || n.value().as_deref() == Some(label)
+        })
+        .next()
+        .is_some()
     }
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
@@ -3721,8 +3745,14 @@ fn diff_entry_gates_and_target_lists() {
 fn shortcuts_modal_is_standalone() {
     use egui_kittest::kittest::Queryable as _;
     type H<'a> = egui_kittest::Harness<'a, std::cell::RefCell<ShujingApp>>;
+    // 闭合态下拉框现在也带「当前值」标签(ComboBox a11y),与弹出项同名不再唯一;
+    // 故存在性判断自己写:标签或值精确相等(Label 的文字在 value 里)
     fn has(h: &H<'_>, label: &str) -> bool {
-        h.query_by_label(label).is_some()
+        h.query_all_by(|n: &egui_kittest::kittest::Node| {
+            n.label().as_deref() == Some(label) || n.value().as_deref() == Some(label)
+        })
+        .next()
+        .is_some()
     }
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let plain = egui::Modifiers::NONE;
@@ -12812,6 +12842,12 @@ fn toolbox_dump_pngs() {
         let mut app = full_app("role");
         app.open_tool_tab(tool);
         app.toolbox_open = true;
+        // SHOT_DENSITY=compact:紧凑档渲染(工具页此前只有标准档图;行高写死的
+        // 页面要在两档下都看过才算数)
+        let density = match shot_env("SHOT_DENSITY").as_deref() {
+            Some("compact") => 1,
+            _ => 0,
+        };
         // SHOT_FILL=1:填与装机包自截图同一份示例数据(shot_fill),有内容的图才看得出
         // 摘要卡/结果列表/响应区的样子;不给就是空态
         if shot_env("SHOT_FILL").is_some() {
@@ -12829,6 +12865,7 @@ fn toolbox_dump_pngs() {
                         setup_done.set(true);
                         ShujingApp::apply_fonts(ctx);
                         crate::theme::set_dark(dark);
+                        crate::theme::set_density(density);
                         crate::theme::apply(ctx);
                         return;
                     }
@@ -12840,7 +12877,408 @@ fn toolbox_dump_pngs() {
         h.run_steps(8);
         let img = h.render().expect("render");
         img.save(format!("{out_dir}/{name}.png")).expect("save");
+        crate::theme::set_density(0);
     }
     println!("诊断图已写入 {out_dir}({size:?} @ {ppp}x)");
+}
+
+
+// ---------------------------------------------------------------- 交互巡检(批次132·二)
+//
+// 此前的工具页测试大多直接改状态字段(t.mode = 1 之类),真实点击路径基本没人走:
+// 分段页签点不点得动、下拉弹层选完落不落值、复选框/小按钮有没有反应,全靠这里。
+// 一律真实指针事件(PointerMoved→按下→松开),与真机同一套命中逻辑。
+
+/// 找到标签恰为 `label` 的节点,真实点击其中心
+fn click_by_label<S>(h: &mut egui_kittest::Harness<'_, S>, label: &str) {
+    let pos = {
+        let n = h
+            .query_all_by(|n: &egui_kittest::kittest::Node| n.label().as_deref() == Some(label))
+            .next()
+            .unwrap_or_else(|| panic!("应有标签为 {label} 的节点"));
+        node_rect(&n).center()
+    };
+    click_at(h, pos);
+}
+
+/// 下拉交互:真实点击闭合框(标签=当前值)→ 弹层里点选项。选项节点必须
+/// 在闭合框下方(弹层在控件下方展开,以此区分同名节点);正则预置这类
+/// 选项把「名称  两空格 表达式」拼在一张标签里,按前缀匹配
+fn pick_select<S>(h: &mut egui_kittest::Harness<'_, S>, shown: &str, option: &str) {
+    let sel_rect = {
+        let n = h
+            .query_all_by(|n: &egui_kittest::kittest::Node| n.label().as_deref() == Some(shown))
+            .next()
+            .unwrap_or_else(|| panic!("应有显示为 {shown} 的下拉框"));
+        node_rect(&n)
+    };
+    click_at(h, sel_rect.center());
+    let item_pos = {
+        let n = h
+            .query_all_by(|n: &egui_kittest::kittest::Node| {
+                n.label()
+                    .map_or(false, |l| l == option || l.starts_with(&format!("{option}  ")))
+            })
+            .filter(|n| node_rect(n).top() >= sel_rect.bottom() - 1.0)
+            .next()
+            .unwrap_or_else(|| panic!("弹层里应有选项 {option}"));
+        node_rect(&n).center()
+    };
+    click_at(h, item_pos);
+}
+
+/// 分段页签:哈希页 文本摘要→HMAC→文件,编解码页 URL/Unicode/Hex,全部真实点击。
+/// 页签点不动 = 模式永远切不过去,这是工具页最高频的操作
+#[test]
+fn toolbox_tabs_switch_by_click() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = tool_fixture(crate::toolbox::Tool::Hash, egui::vec2(1360.0, 860.0));
+    click_by_label(&mut h, "HMAC");
+    assert!(has_text(&h, "密钥"), "点 HMAC 后应出现密钥字段");
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.hash.hmac_key = "k".into();
+            tb.hash.input = "hello".into();
+        }
+    }
+    h.run_steps(3);
+    {
+        let b = h.state().borrow();
+        assert!(
+            !b.toolbox.hash.hmac_out.is_empty(),
+            "切到 HMAC 且有密钥/输入后应算出 HMAC"
+        );
+    }
+    click_by_label(&mut h, "文件");
+    assert!(
+        has_text(&h, "把文件拖到这里计算摘要"),
+        "点文件后应出现拖放区"
+    );
+
+    // 编解码:切模式后输出按新模式实时重算(输入里给 & 和非 ASCII,区分度才够)
+    let mut h = tool_fixture(crate::toolbox::Tool::Codec, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.codec.input = "a&b 数".into();
+        }
+    }
+    h.run_steps(2);
+    click_by_label(&mut h, "URL 编码");
+    assert_value_contains(&h, "a%26b%20%E6%95%B0");
+    click_by_label(&mut h, "Unicode 转义");
+    assert_value_contains(&h, "a&b \\u{6570}");
+    click_by_label(&mut h, "Hex 编码");
+    let hex: String = "a&b 数".bytes().map(|b| format!("{b:02X}")).collect();
+    assert_value_contains(&h, &hex);
+}
+
+/// 下拉:正则预置/定时表达式/SM4 输出格式/二维码纠错,全部真实点开弹层再点选项
+#[test]
+fn toolbox_selects_apply_by_click() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    // 正则:动作选择器,选中即把表达式填进输入框
+    let mut h = tool_fixture(crate::toolbox::Tool::Regex, egui::vec2(1360.0, 860.0));
+    pick_select(&mut h, "常用正则", "邮箱");
+    h.run_steps(2);
+    assert_value_contains(&h, r"[\w.+-]+@[\w-]+\.[\w.]+");
+    {
+        let b = h.state().borrow();
+        assert!(b.toolbox.regex.pattern.contains("@["), "点邮箱预置应填表达式");
+    }
+
+    // 定时表达式:选预设落表达式,预演重算
+    let mut h = tool_fixture(crate::toolbox::Tool::Cron, egui::vec2(1360.0, 860.0));
+    pick_select(&mut h, "常用表达式", "*/5 * * * *");
+    h.run_steps(2);
+    {
+        let b = h.state().borrow();
+        assert_eq!(b.toolbox.cron.expr, "*/5 * * * *", "点预设应填表达式");
+    }
+    assert_text_contains(&h, "每 5 分钟");
+
+    // SM4:输出格式 Hex→Base64,密文随之变 base64
+    let mut h = tool_fixture(crate::toolbox::Tool::Sm4, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.sm4.key = "0123456789abcdefedcba9876543210".into();
+            tb.sm4.iv = "000102030405060708090a0b0c0d0e0f".into();
+            tb.sm4.input = "数镜".into();
+        }
+    }
+    h.run_steps(2);
+    pick_select(&mut h, "Hex", "Base64");
+    h.run_steps(2);
+    {
+        let b = h.state().borrow();
+        assert_eq!(b.toolbox.sm4.out_fmt, 2, "点 Base64 应落输出格式");
+    }
+
+    // 二维码:纠错 M→Q
+    let mut h = tool_fixture(crate::toolbox::Tool::Qr, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            crate::toolbox::shot_fill(&mut b.toolbox, "toolbox-qr");
+        }
+    }
+    h.run_steps(2);
+    pick_select(&mut h, "M(15%)", "Q(25%)");
+    h.run_steps(2);
+    {
+        let b = h.state().borrow();
+        assert_eq!(b.toolbox.qr.ecc, 2, "点 Q(25%) 应落纠错等级");
+    }
+}
+
+/// 复选框:正则忽略大小写改变匹配数;哈希大写改变摘要显示
+#[test]
+fn toolbox_checkboxes_apply_by_click() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let mut h = tool_fixture(crate::toolbox::Tool::Regex, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.regex.pattern = "abc".into();
+            tb.regex.text = "ABC abc xabc".into();
+        }
+    }
+    h.run_steps(3);
+    assert_text_contains(&h, "2 处匹配");
+    click_by_label(&mut h, "忽略大小写");
+    h.run_steps(2);
+    assert_text_contains(&h, "3 处匹配");
+    {
+        let b = h.state().borrow();
+        assert!(b.toolbox.regex.flag_i, "点复选框应置 flag_i");
+    }
+
+    let mut h = tool_fixture(crate::toolbox::Tool::Hash, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.hash.input = "hello".into();
+        }
+    }
+    h.run_steps(3);
+    let want = shujing_core::hashing::digest_bytes(b"hello");
+    let md5 = &want[0];
+    assert_text_contains(&h, &md5);
+    assert!(!has_text(&h, &md5.to_uppercase()), "未勾大写前不应有大写摘要");
+    click_by_label(&mut h, "大写");
+    h.run_steps(2);
+    assert_text_contains(&h, &md5.to_uppercase());
+    assert!(!has_text(&h, &md5), "勾了大写后不应再有小写摘要");
+}
+
+/// 小按钮:UUID 生成按数量出结果;JSON 压缩/校验;SM4 两个随机都落 32 位 Hex
+#[test]
+fn toolbox_buttons_apply_by_click() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let mut h = tool_fixture(crate::toolbox::Tool::Uuid, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.uuid.count = "2".into();
+        }
+    }
+    h.run_steps(2);
+    click_by_label(&mut h, "生成 v4");
+    h.run_steps(2);
+    {
+        let b = h.state().borrow();
+        assert_eq!(b.toolbox.uuid.output.lines().count(), 2, "点生成应出 2 个 v4");
+    }
+    assert_text_contains(&h, "2 个");
+
+    let mut h = tool_fixture(crate::toolbox::Tool::Json, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.json.input = "{\n  \"a\": 1\n}".into();
+        }
+    }
+    h.run_steps(2);
+    click_by_label(&mut h, "压缩");
+    h.run_steps(2);
+    {
+        let b = h.state().borrow();
+        assert_eq!(b.toolbox.json.output, r#"{"a":1}"#, "点压缩应输出单行");
+    }
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.json.input = "{bad".into();
+        }
+    }
+    h.run_steps(2);
+    click_by_label(&mut h, "校验");
+    h.run_steps(2);
+    {
+        let b = h.state().borrow();
+        let err = b.toolbox.json.error.clone().unwrap_or_default();
+        assert!(err.contains("✗") || !err.is_empty(), "点校验应报错,实际 {err:?}");
+    }
+
+    // 编解码:ghost「复制输出」写剪贴板
+    let mut h = tool_fixture(crate::toolbox::Tool::Codec, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.codec.input = "复制我".into();
+        }
+    }
+    h.run_steps(2);
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD.encode("复制我");
+    assert_value_contains(&h, &b64);
+    let pos = {
+        let n = h
+            .query_all_by(|n: &egui_kittest::kittest::Node| {
+                n.label().as_deref() == Some("复制输出")
+            })
+            .next()
+            .expect("应有复制输出按钮");
+        node_rect(&n).center()
+    };
+    let got = click_and_read(&mut h, pos);
+    assert_eq!(got, b64, "点复制输出应剪贴板拿到 Base64");
+
+    // Cron:描述卡右上「复制描述」
+    let mut h = tool_fixture(crate::toolbox::Tool::Cron, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.cron.expr = "0 9 * * 1-5".into();
+        }
+    }
+    h.run_steps(2);
+    let pos = {
+        let n = h
+            .query_all_by(|n: &egui_kittest::kittest::Node| {
+                n.label().as_deref() == Some("复制描述")
+            })
+            .next()
+            .expect("应有复制描述按钮");
+        node_rect(&n).center()
+    };
+    let got = click_and_read(&mut h, pos);
+    assert_eq!(got, "每周一-周五 09:00", "点复制描述应拿到人话描述");
+
+    let mut h = tool_fixture(crate::toolbox::Tool::Sm4, egui::vec2(1360.0, 860.0));
+    // 树序:第一个「随机」在密钥行,第二个在 IV 行
+    click_by_label(&mut h, "随机");
+    let iv_pos = {
+        let n = h
+            .query_all_by_label("随机")
+            .nth(1)
+            .expect("IV 行应有随机按钮");
+        node_rect(&n).center()
+    };
+    click_at(&mut h, iv_pos);
+    h.run_steps(2);
+    {
+        let b = h.state().borrow();
+        let (key, iv) = (b.toolbox.sm4.key.clone(), b.toolbox.sm4.iv.clone());
+        assert_eq!(key.len(), 32, "随机后密钥应是 32 位 Hex: {key}");
+        assert!(key.chars().all(|c| c.is_ascii_hexdigit()), "密钥应全 Hex: {key}");
+        assert_eq!(iv.len(), 32, "随机后 IV 应是 32 位 Hex: {iv}");
+        assert_ne!(key, iv, "两次随机的密钥和 IV 不应相同");
+    }
+}
+
+/// 行级按钮:测试数据加字段/删字段;HTTP 响应头行点整行复制「名: 值」
+#[test]
+fn toolbox_row_actions_apply_by_click() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let mut h = tool_fixture(crate::toolbox::Tool::Faker, egui::vec2(1360.0, 860.0));
+    h.run_steps(2);
+    click_by_label(&mut h, "+ 添加字段");
+    h.run_steps(2);
+    {
+        let b = h.state().borrow();
+        assert_eq!(b.toolbox.faker.fields.len(), 4, "点添加字段应加一行");
+    }
+    // 删最后一行:布局会回流,点前现查位置
+    let pos = {
+        let n = h
+            .query_all_by_label("删除此行")
+            .last()
+            .expect("应有删除按钮");
+        node_rect(&n).center()
+    };
+    click_at(&mut h, pos);
+    h.run_steps(2);
+    {
+        let b = h.state().borrow();
+        assert_eq!(b.toolbox.faker.fields.len(), 3, "点删除应减一行");
+    }
+
+    // HTTP 响应头行:真实发送 → 切响应头页签 → 点行复制
+    let base = http_test_server(|req| {
+        if req.starts_with("GET /ok ") {
+            http_resp_bytes(200, "OK", &[("X-Test", "1")], b"body")
+        } else {
+            http_resp_bytes(404, "Not Found", &[], b"nope")
+        }
+    });
+    let mut app = toolbox_app(crate::toolbox::Tool::Http);
+    app.auto_connect_done = true;
+    { let tb = &mut app.toolbox;
+        tb.http.url = format!("{base}/ok");
+    }
+    let app = std::cell::RefCell::new(app);
+    let setup = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1360.0, 860.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup.get() {
+                    setup.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                let mut b = app.borrow_mut();
+                draw_app(&mut b, ctx);
+                b.drain_events(ctx);
+            },
+            app,
+        );
+    h.run_steps(6);
+    h.get_by_label("发送").click();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !has_text(&h, "body") {
+        assert!(std::time::Instant::now() < deadline, "响应未到达");
+        h.run_steps(2);
+    }
+    let head_tab = h
+        .query_all_by(|n: &egui_kittest::kittest::Node| {
+            n.label().map_or(false, |l| l.starts_with("响应头("))
+        })
+        .next()
+        .expect("应有响应头页签");
+    head_tab.click();
+    h.run_steps(2);
+    // reqwest 迭代响应头时键名统一小写(HTTP 头大小写不敏感),行文案照实小写
+    let pos = {
+        let n = h
+            .query_all_by(|n: &egui_kittest::kittest::Node| {
+                n.label().map_or(false, |l| l.contains("x-test"))
+            })
+            .next()
+            .expect("应有响应头行");
+        node_rect(&n).center()
+    };
+    let got = click_and_read(&mut h, pos);
+    assert_eq!(got, "x-test: 1", "点响应头行应复制「名: 值」");
 }
 
