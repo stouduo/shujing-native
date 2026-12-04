@@ -32,7 +32,7 @@ cipher = "0.5"
 ctr = "0.10"
 rand = "0.8"
 base64 = "0.22"
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "v7"] }
 chrono = "0.4"
 chrono-tz = "0.10"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

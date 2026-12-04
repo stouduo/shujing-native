@@ -9,6 +9,175 @@ use std::time::{Duration, Instant};
 
 /// 一次请求:方法/URL/头/体。body 的 content_type 由 UI 按 body 模式给
 /// (JSON/表单/原文),用户在头表里显式写了 Content-Type 时以用户为准
+/// 从 cURL 命令行导入(批次134)。支持:方法(-X/--request,含 -XPOST 与
+/// --request=POST 连写)、请求头(-H/--header,可多个)、请求体(-d/--data/
+/// --data-raw/--data-ascii/--data-binary/--data-urlencode,多个用 & 连接)、
+/// Basic 认证(-u/--user)、--url 与裸 URL、-L/--location(照抄到跟随重定向)、
+/// -I/--head。其余开关(-s/-k/-v 等)忽略;未知开关若下一个 token 不以 - 开头
+/// 且不是 URL,按“开关带值”吞掉。引号与反斜杠按 shell 词法处理
+#[derive(Debug, Clone)]
+pub struct CurlImport {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<String>,
+    pub follow: bool,
+}
+
+/// shell 词法切词:单引号字面;双引号内对 " \ $ ` 转义,其余反斜杠保留;
+/// 反斜杠转义下一个字符
+fn shell_tokens(cmd: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut chars = cmd.chars().peekable();
+    let mut started = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                started = true;
+                for c2 in chars.by_ref() {
+                    if c2 == '\'' {
+                        break;
+                    }
+                    cur.push(c2);
+                }
+            }
+            '"' => {
+                started = true;
+                while let Some(c2) = chars.next() {
+                    if c2 == '"' {
+                        break;
+                    }
+                    if c2 == '\\' {
+                        if let Some(c3) = chars.next() {
+                            if matches!(c3, '"' | '\\' | '$' | '`') {
+                                cur.push(c3);
+                            } else {
+                                cur.push('\\');
+                                cur.push(c3);
+                            }
+                        }
+                    } else {
+                        cur.push(c2);
+                    }
+                }
+            }
+            '\\' => {
+                started = true;
+                if let Some(c2) = chars.next() {
+                    cur.push(c2);
+                }
+            }
+            c if c.is_whitespace() => {
+                if started {
+                    out.push(std::mem::take(&mut cur));
+                    started = false;
+                }
+            }
+            c => {
+                started = true;
+                cur.push(c);
+            }
+        }
+    }
+    if started {
+        out.push(cur);
+    }
+    out
+}
+
+/// 解析 curl 命令 → 请求要素。没有 URL 时如实报错;
+/// 有请求体而未显式给方法时按 curl 的行为默认 POST
+pub fn parse_curl(cmd: &str) -> Result<CurlImport, String> {
+    let mut vals = shell_tokens(cmd).into_iter().peekable();
+    if let Some(f) = vals.peek() {
+        let fl = f.trim().to_lowercase();
+        if fl == "curl" || fl == "curl.exe" {
+            vals.next();
+        }
+    }
+    let mut method: Option<String> = None;
+    let mut url = String::new();
+    let mut headers: Vec<(String, String)> = Vec::new();
+    let mut bodies: Vec<String> = Vec::new();
+    let mut follow = false;
+    let mut data_seen = false;
+    while let Some(tok) = vals.next() {
+        let (flag, inline): (String, Option<String>) = if let Some(rest) = tok.strip_prefix("--") {
+            match rest.split_once('=') {
+                Some((k, v)) => (format!("--{k}"), Some(v.to_string())),
+                None => (tok.clone(), None),
+            }
+        } else if tok.len() > 2 && tok.starts_with("-X") {
+            ("-x".into(), Some(tok[2..].to_string()))
+        } else {
+            (tok.clone(), None)
+        };
+        match flag.to_lowercase().as_str() {
+            "-x" | "--request" => {
+                if let Some(v) = inline.or_else(|| vals.next()) {
+                    method = Some(v.to_uppercase());
+                }
+            }
+            "-h" | "--header" => {
+                if let Some(v) = inline.or_else(|| vals.next()) {
+                    if let Some((k, val)) = v.split_once(':') {
+                        headers.push((k.trim().to_string(), val.trim().to_string()));
+                    }
+                }
+            }
+            "-d" | "--data" | "--data-raw" | "--data-ascii" | "--data-binary" | "--data-urlencode" => {
+                if let Some(v) = inline.or_else(|| vals.next()) {
+                    bodies.push(v);
+                    data_seen = true;
+                }
+            }
+            "-u" | "--user" => {
+                if let Some(v) = inline.or_else(|| vals.next()) {
+                    use base64::Engine as _;
+                    let enc = base64::engine::general_purpose::STANDARD.encode(v.as_bytes());
+                    headers.push(("Authorization".into(), format!("Basic {enc}")));
+                }
+            }
+            "--url" => {
+                if let Some(v) = inline.or_else(|| vals.next()) {
+                    url = v;
+                }
+            }
+            "-l" | "--location" => follow = true,
+            "-i" | "--head" => method = Some("HEAD".into()),
+            "-g" | "--get" => {}
+            _ if tok.starts_with('-') => {
+                // 未知开关:若下一个 token 不以 - 开头且不是 URL,按“开关带值”吞掉
+                if let Some(n) = vals.peek() {
+                    if !n.starts_with('-') && !n.contains("://") {
+                        vals.next();
+                    }
+                }
+            }
+            _ => {
+                if url.is_empty() {
+                    url = tok;
+                }
+            }
+        }
+    }
+    if url.is_empty() {
+        return Err(i18n::t!("No URL found in the curl command", "cURL 里没有找到 URL").to_string());
+    }
+    let method = method
+        .or_else(|| (data_seen || !bodies.is_empty()).then(|| "POST".to_string()))
+        .unwrap_or_else(|| "GET".into());
+    let body = (!bodies.is_empty()).then(|| bodies.join("&"));
+    Ok(CurlImport {
+        method,
+        url,
+        headers,
+        body,
+        follow,
+    })
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct HttpRequest {
     pub method: String,
@@ -397,6 +566,40 @@ mod tests {
     }
 
     /// cURL 导出:方法/URL/头/体齐,单引号按 shell 规则转义,无体时无 --data-raw
+    #[test]
+    fn parse_curl_covers_common_shapes() {
+        use super::parse_curl;
+        use base64::Engine as _;
+        // 常规:双引号、-X、多 -H、-d
+        let c = parse_curl(
+            r#"curl -X 'POST' 'https://api.example.com/v1/users' -H 'Content-Type: application/json' -H "Authorization: Bearer abc" --data-raw '{"name":"张三"}'"#,
+        )
+        .unwrap();
+        assert_eq!(c.method, "POST");
+        assert_eq!(c.url, "https://api.example.com/v1/users");
+        assert_eq!(c.headers.len(), 2);
+        assert_eq!(c.headers[0].0, "Content-Type");
+        assert_eq!(c.body.as_deref(), Some(r#"{"name":"张三"}"#));
+
+        // 裸 URL + GET 默认;多个 -d 用 & 连接;-L 照抄跟随
+        let c = parse_curl(r#"curl https://a.example.com/ping -d a=1 -d b=2 -L"#).unwrap();
+        assert_eq!(c.method, "POST"); // 有 -d 未显式给方法 → POST(curl 行为)
+        assert_eq!(c.body.as_deref(), Some("a=1&b=2"));
+        assert!(c.follow);
+
+        // -u 转 Basic;-XPOST 连写;--request=POST 连写;未知开关吞值
+        let c = parse_curl(r#"curl -u zhang:pw --url https://x.example.com/ -XGET"#).unwrap();
+        assert_eq!(c.method, "GET");
+        assert_eq!(c.headers[0], ("Authorization".into(), format!("Basic {}", base64::engine::general_purpose::STANDARD.encode("zhang:pw"))));
+        let c = parse_curl(r#"curl --request=PUT https://x.example.com/ --retry 3"#).unwrap();
+        assert_eq!(c.method, "PUT");
+        // 无 URL 报错
+        assert!(parse_curl("curl -sS").is_err());
+        // 反斜杠转义(转义空格不切词)
+        let c = parse_curl(r#"curl https://a.example.com/a\ b"#).unwrap();
+        assert_eq!(c.url, "https://a.example.com/a b");
+    }
+
     #[test]
     fn curl_export() {
         let req = HttpRequest {

@@ -384,6 +384,15 @@ pub enum TabAction {
         tab_id: String,
         path: std::path::PathBuf,
     },
+    /// 二维码识别:选图片文件
+    QrPickFile {
+        tab_id: String,
+    },
+    /// 二维码识别:拖入/选中图片,后台解码
+    QrDecodeFile {
+        tab_id: String,
+        path: std::path::PathBuf,
+    },
     /// 图片转换:后台执行转换
     ImgConvert {
         tab_id: String,
@@ -4989,6 +4998,8 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
         TabAction::WsPing { tab_id } => app.toolbox_ws_ping(&tab_id),
         TabAction::QrSave { tab_id, fmt } => app.toolbox_qr_save(&tab_id, fmt),
         TabAction::ImgPickFile { tab_id } => app.toolbox_img_pick_file(&tab_id),
+        TabAction::QrPickFile { tab_id } => app.toolbox_qr_pick_file(&tab_id),
+        TabAction::QrDecodeFile { tab_id, path } => app.toolbox_qr_open_file(&tab_id, path),
         TabAction::ImgFile { tab_id, path } => app.toolbox_img_open_file(&tab_id, path),
         TabAction::ImgConvert { tab_id } => app.toolbox_img_convert(&tab_id),
         TabAction::ImgSave { tab_id } => app.toolbox_img_save(&tab_id),

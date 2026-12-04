@@ -12721,9 +12721,13 @@ fn toolbox_pages_never_overflow_horizontally() {
             tb.sm4.input = "hello".into();
         }),
         (Tool::Regex, |tb| {
-            tb.regex.pattern = r"\\b1[3-9]\\d{9}\\b".into();
-            tb.regex.text = "call 13800138000 or 19912345678".into();
-            tb.regex.replacement = "[手机]".into();
+            tb.regex.pattern = r"(\\d{3})-(\\d{4})".into();
+            tb.regex.text = "call 138-1234 or 199-5678".into();
+            tb.regex.replacement = "[$1 $2]".into();
+        }),
+        (Tool::Http, |tb| {
+            tb.http.curl_in =
+                r#"curl -X 'POST' 'https://api.example.com/v1/users' -H 'Content-Type: application/json' -d '{"name":"张三"}'"#.into();
         }),
         (Tool::Jwt, |tb| {
             use base64::Engine as _;
@@ -13534,4 +13538,238 @@ fn toolbox_timestamp_rich_features() {
     };
     let got = click_and_read(&mut h, pos);
     assert_eq!(got, want, "点时间戳结果行应复制该行值");
+}
+
+// ---------------------------------------------------------------- 批次134:对照网上实现的功能优化
+
+/// 正则:高亮段 + 捕获组。高亮是画出来的 galley(无节点),断言段标题与
+/// 捕获组行;高亮本身的像素对照看渲染矩阵
+#[test]
+fn toolbox_regex_highlight_and_groups() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zh = ui_kit::i18n::english_scope(false);
+    let mut h = tool_fixture(crate::toolbox::Tool::Regex, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.regex.pattern = r"(\d{3})-(\d{4})".into();
+            tb.regex.text = "联系 138-1234 或 199-5678".into();
+            tb.regex.replacement = "[$1 $2]".into();
+        }
+    }
+    h.run_steps(3);
+    assert_text_contains(&h, "高亮");
+    assert_text_contains(&h, "2 处匹配");
+    // 捕获组面板:每个匹配展开 $1 / $2
+    assert_text_contains(&h, "$1");
+    assert_text_contains(&h, "$2");
+    assert_text_contains(&h, "138");
+    assert_text_contains(&h, "5678");
+}
+
+/// JWT 重签发:编辑 payload → 重签 → 新令牌可被同一密钥验签;算法切换生效
+#[test]
+fn toolbox_jwt_resign_flow() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zh = ui_kit::i18n::english_scope(false);
+    let mut h = tool_fixture(crate::toolbox::Tool::Jwt, egui::vec2(1360.0, 860.0));
+    let sample = shujing_core::jwt::decode("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJkZW1vIiwicm9sZSI6InVzZXIifQ.K5Uw5g0M1k0vXqvUw5M-Y8XJLT1nQj05F3d9b1F3Z1o");
+    // 上面这枚是随手构造的,签名无效也没关系——重签发不需要原签名有效
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.jwt.token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJkZW1vIiwicm9sZSI6InVzZXIifQ.9B7fHqzfK0wMJg5Um2R1xR-Qm5Z9d8bfvB2LXQ7B1mY".into();
+            tb.jwt.key = "secret".into();
+        }
+    }
+    h.run_steps(3);
+    let _ = sample;
+    click_by_label(&mut h, "编辑 payload");
+    h.run_steps(2);
+    // 改 payload:role 提成 admin
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.jwt.payload_edit = r#"{"sub":"demo","role":"admin"}"#.into();
+        }
+    }
+    h.run_steps(2);
+    click_by_label(&mut h, "重签发");
+    h.run_steps(2);
+    assert_text_contains(&h, "新令牌");
+    let new_token = {
+        let b = h.state().borrow();
+        let r = b.toolbox.jwt.resigned.clone().expect("应已有重签结果");
+        r.expect("重签应成功")
+    };
+    // 新令牌用同一密钥应验签通过,且 payload 已是 admin
+    let decoded = shujing_core::jwt::decode(&new_token).unwrap();
+    assert_eq!(decoded.payload["role"], "admin");
+    assert_eq!(
+        shujing_core::jwt::verify(&decoded, "secret").unwrap(),
+        shujing_core::jwt::VerifyResult::Valid
+    );
+    // 令牌填回输入框应显示"签名有效"
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.jwt.token = new_token;
+        }
+    }
+    h.run_steps(3);
+    assert_text_contains(&h, "签名有效");
+}
+
+/// 二维码识别:生成→PNG→用图片识码管线读回文本(与 core 的 quircs 往返同路)
+#[test]
+fn toolbox_qr_recognize_roundtrip() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zh = ui_kit::i18n::english_scope(false);
+    let mut h = tool_fixture(crate::toolbox::Tool::Qr, egui::vec2(1360.0, 860.0));
+    // 先真编码一张码图落盘
+    let text = "https://shujing.example.com/batch-134";
+    let m = shujing_core::qr_tool::encode(text, shujing_core::qr_tool::Ecc::Medium).unwrap();
+    let png = shujing_core::qr_tool::render_png(&m, 6, 4).unwrap();
+    let path = std::env::temp_dir().join(format!("shujing_qr_dec_{}.png", std::process::id()));
+    std::fs::write(&path, &png).unwrap();
+    {
+        let mut b = h.state().borrow_mut();
+        b.toolbox_qr_open_file("qr", path.clone());
+    }
+    let ctx = egui::Context::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.state().borrow().toolbox.qr.dec_loading {
+        assert!(std::time::Instant::now() < deadline, "识别没回报");
+        h.state().borrow_mut().drain_events(&ctx);
+        h.run_steps(1);
+    }
+    assert_text_contains(&h, text);
+    let _ = std::fs::remove_file(&path);
+    // 识别不出的图如实报错
+    let bad = std::env::temp_dir().join(format!("shujing_qr_bad_{}.png", std::process::id()));
+    std::fs::write(&bad, b"not an image").unwrap();
+    {
+        let mut b = h.state().borrow_mut();
+        b.toolbox_qr_open_file("qr", bad.clone());
+    }
+    while h.state().borrow().toolbox.qr.dec_loading {
+        assert!(std::time::Instant::now() < deadline, "识别没回报");
+        h.state().borrow_mut().drain_events(&ctx);
+        h.run_steps(1);
+    }
+    assert!(!h.state().borrow().toolbox.qr.dec_err.is_empty(), "坏图应有错误提示");
+    let _ = std::fs::remove_file(&bad);
+}
+
+/// UUID:v7 生成有序、格式切换生效、解析显示版本与内嵌时间
+#[test]
+fn toolbox_uuid_v7_formats_and_parse() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zh = ui_kit::i18n::english_scope(false);
+    let mut h = tool_fixture(crate::toolbox::Tool::Uuid, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.uuid.ver = 1; // v7
+            tb.uuid.count = "3".into();
+            tb.uuid.fmt = 1; // 大写
+        }
+    }
+    h.run_steps(2);
+    click_by_label(&mut h, "生成 v7");
+    h.run_steps(2);
+    {
+        let b = h.state().borrow();
+        let out = b.toolbox.uuid.output.clone();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 3);
+        for l in &lines {
+            assert!(l.chars().all(|c| c.is_ascii_hexdigit() || c == '-'), "应是大写连字符格式: {l}");
+            assert!(l.chars().any(|c| c.is_ascii_uppercase()), "应含大写: {l}");
+        }
+    }
+    // 解析:v7 → 版本 7 + 内嵌时间
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            let out = tb.uuid.output.clone();
+            tb.uuid.parse_in = out.lines().next().unwrap().to_string();
+        }
+    }
+    h.run_steps(2);
+    assert_text_contains(&h, "内嵌时间(本地)");
+    assert_text_contains(&h, "7");
+}
+
+/// JSON:转义/去转义往返;校验错误带行列定位
+#[test]
+fn toolbox_json_escape_and_linecol() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zh = ui_kit::i18n::english_scope(false);
+    let mut h = tool_fixture(crate::toolbox::Tool::Json, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.json.input = "a\"b\n中文".into();
+        }
+    }
+    h.run_steps(2);
+    click_by_label(&mut h, "转义");
+    h.run_steps(2);
+    assert_value_contains(&h, r##""a\"b\n中文""##);
+    click_by_label(&mut h, "去转义");
+    h.run_steps(2);
+    assert_value_contains(&h, "a\"b\n中文");
+
+    // 校验错误带行列:坏逗号在第 3 行
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.json.input = "{\n  \"a\": 1,\n  \"b\":,\n}".into();
+        }
+    }
+    h.run_steps(2);
+    click_by_label(&mut h, "校验");
+    h.run_steps(2);
+    assert_text_contains(&h, "第 3 行");
+}
+
+/// HTTP:粘贴 cURL → 解析并填入(方法/URL/头/体/体模式自动判)
+#[test]
+fn toolbox_http_curl_import_fills() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zh = ui_kit::i18n::english_scope(false);
+    let mut h = tool_fixture(crate::toolbox::Tool::Http, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.http.curl_in = r#"curl -X 'POST' 'https://api.example.com/v1/users' -H 'Content-Type: application/json' -H 'Authorization: Bearer t1' -d '{"name":"张三"}' -L"#.into();
+        }
+    }
+    h.run_steps(2);
+    click_by_label(&mut h, "解析并填入");
+    h.run_steps(2);
+    {
+        let b = h.state().borrow();
+        let http = &b.toolbox.http;
+        assert_eq!(http.url, "https://api.example.com/v1/users");
+        assert_eq!(crate::toolbox::HTTP_METHODS[http.method], "POST");
+        assert_eq!(http.headers.len(), 2);
+        assert_eq!(http.headers[1].0, "Authorization");
+        assert_eq!(http.body, r#"{"name":"张三"}"#);
+        assert_eq!(http.body_mode, 1, "JSON 体应自动切到 JSON 模式");
+        assert!(http.follow, "curl 带 -L 应打开跟随重定向");
+        assert!(http.curl_in.is_empty(), "填完应清空导入框");
+    }
+    // 无 URL 的命令如实报错
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.http.curl_in = "curl -sS".into();
+        }
+    }
+    h.run_steps(2);
+    click_by_label(&mut h, "解析并填入");
+    h.run_steps(2);
+    assert!(!h.state().borrow().toolbox.http.curl_err.is_empty(), "无 URL 应报错");
 }

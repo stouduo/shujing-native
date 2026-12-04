@@ -244,6 +244,53 @@ pub fn verify(jwt: &DecodedJwt, key: &str) -> Result<VerifyResult, String> {
 }
 
 /// HS 系列的签名核对(Mac::verify 内部恒定时间比较)
+/// HMAC 签名(批次134:重签发用)。alg ∈ {HS256, HS384, HS512}
+fn hmac_sign(alg: &str, key: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
+    macro_rules! sign {
+        ($d:ty) => {{
+            let mut mac = <Hmac<$d> as KeyInit>::new_from_slice(key)
+                .expect("HMAC 密钥长度不受限");
+            Mac::update(&mut mac, data);
+            Mac::finalize(mac).into_bytes().to_vec()
+        }};
+    }
+    match alg {
+        "HS256" => Ok(sign!(Sha256)),
+        "HS384" => Ok(sign!(Sha384)),
+        "HS512" => Ok(sign!(Sha512)),
+        _ => Err(i18n::tf!(
+            "Resigning supports HS256/384/512 only, got {}",
+            "重签发只支持 HS256/384/512,收到 {}",
+            alg
+        )),
+    }
+}
+
+/// 从编辑后的 header/payload JSON 重签一个 HS 系 JWT,返回新令牌。
+/// header 的 alg 覆盖为签名算法,其余字段保留;payload 先压缩成紧凑 JSON
+/// (键序按 serde_json 的序,与原令牌的字节序不同——签名的是我们产出的字节,
+/// 服务端解析不受影响)
+pub fn resign_hs(alg: &str, key: &str, header: &Value, payload: &Value) -> Result<String, String> {
+    if key.is_empty() {
+        return Err(i18n::t!("Enter a key to resign", "重签发需要先填密钥").to_string());
+    }
+    let mut header = header.clone();
+    if let Some(obj) = header.as_object_mut() {
+        obj.insert("alg".into(), Value::String(alg.to_string()));
+    }
+    let b64 = |v: &Value| -> Result<String, String> {
+        let compact = serde_json::to_vec(v)
+            .map_err(|e| i18n::tf!("JSON encode failed: {e}", "JSON 编码失败:{e}"))?;
+        Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(compact))
+    };
+    let h = b64(&header)?;
+    let p = b64(payload)?;
+    let input = format!("{h}.{p}");
+    let sig = hmac_sign(alg, key.as_bytes(), input.as_bytes())?;
+    let sig_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig);
+    Ok(format!("{input}.{sig_b64}"))
+}
+
 fn hmac_matches(alg: &str, key: &[u8], data: &[u8], signature: &[u8]) -> bool {
     // RFC 2104 对密钥长度没有限制,new_from_slice 永不返回 Err
     macro_rules! check {
@@ -570,6 +617,30 @@ mod tests {
                 "{alg} 的 openssl/python 基准签名应验签通过"
             );
         }
+    }
+
+    #[test]
+    fn resign_hs_roundtrips_and_switches_alg() {
+        let v = vectors();
+        // 原 HS256 令牌 → 改 payload → 重签 → 新令牌验签应通过
+        let jwt = decode(&token(&v, "HS256")).unwrap();
+        let mut payload = jwt.payload.clone();
+        payload["role"] = Value::String("admin".into());
+        let new = resign_hs("HS256", &right_key(&v, "HS256"), &jwt.header, &payload).unwrap();
+        let decoded = decode(&new).unwrap();
+        assert_eq!(decoded.payload["role"], Value::String("admin".into()));
+        assert_eq!(verify(&decoded, &right_key(&v, "HS256")).unwrap(), VerifyResult::Valid);
+        // 算法切换:同一 header/payload 重签成 HS512,用 HS512 密钥验签通过
+        let new512 = resign_hs("HS512", &right_key(&v, "HS512"), &jwt.header, &jwt.payload).unwrap();
+        let d512 = decode(&new512).unwrap();
+        assert_eq!(d512.alg, "HS512");
+        assert_eq!(verify(&d512, &right_key(&v, "HS512")).unwrap(), VerifyResult::Valid);
+        // 用错密钥验新令牌应无效
+        assert_eq!(verify(&decoded, "wrong").unwrap(), VerifyResult::Invalid);
+        // 空密钥如实拒绝
+        assert!(resign_hs("HS256", "", &jwt.header, &jwt.payload).is_err());
+        // 非 HS 算法如实拒绝
+        assert!(resign_hs("RS256", "k", &jwt.header, &jwt.payload).is_err());
     }
 
     #[test]

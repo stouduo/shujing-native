@@ -239,6 +239,10 @@ pub enum BgEvent {
             String,
         >,
     },
+    ToolboxQrDecoded {
+        tab_id: String,
+        result: Result<Vec<String>, String>,
+    },
     ToolboxImgConverted {
         tab_id: String,
         gen: u64,
@@ -1639,6 +1643,48 @@ impl ShujingApp {
         { let tb = &mut self.toolbox;
             tb.ws.close();
         }
+    }
+
+    /// 工具箱·二维码识别:选图片文件
+    pub fn toolbox_qr_pick_file(&mut self, tab_id: &str) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(
+                ui_kit::t!("Images", "图片"),
+                &["png", "jpg", "jpeg", "bmp", "webp", "gif"],
+            )
+            .pick_file()
+        else {
+            return;
+        };
+        self.toolbox_qr_open_file(tab_id, path);
+    }
+
+    /// 工具箱·二维码识别:拖入/选中图片 → 读字节 → 后台解码
+    pub fn toolbox_qr_open_file(&mut self, tab_id: &str, path: std::path::PathBuf) {
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.toast_error(ui_kit::tf!(
+                    "Cannot read {}: {e}",
+                    "读取 {} 失败:{e}",
+                    path.display()
+                ));
+                return;
+            }
+        };
+        {
+            let tb = &mut self.toolbox;
+            tb.qr.dec_path = path.display().to_string();
+            tb.qr.dec_loading = true;
+            tb.qr.dec_err.clear();
+            tb.qr.dec_rows.clear();
+        }
+        let tx = self.event_tx.clone();
+        let tid = tab_id.to_string();
+        net::spawn_blocking(move || {
+            let result = shujing_core::qr_tool::decode_image(&bytes);
+            let _ = tx.send(BgEvent::ToolboxQrDecoded { tab_id: tid, result });
+        });
     }
 
     /// 工具箱·图片:选文件 → 同步读字节 → 后台解码信息+缩略(大图解码不能卡 UI)
@@ -6939,6 +6985,20 @@ impl ShujingApp {
                         tb.img.convert_done(gen, result);
                         dirty = true;
                     }
+                }
+                BgEvent::ToolboxQrDecoded { tab_id: _, result } => {
+                    match result {
+                        Ok(rows) => {
+                            self.toolbox.qr.dec_rows = rows;
+                            self.toolbox.qr.dec_err.clear();
+                        }
+                        Err(e) => {
+                            self.toolbox.qr.dec_err = e;
+                            self.toolbox.qr.dec_rows.clear();
+                        }
+                    }
+                    self.toolbox.qr.dec_loading = false;
+                    dirty = true;
                 }
                 BgEvent::ToolboxRsaGenDone { tab_id, gen, result } => {
                     // 代次不匹配(关标签后重开/重复点击)=迟到消息,丢弃

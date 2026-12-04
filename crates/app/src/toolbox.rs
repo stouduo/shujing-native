@@ -716,7 +716,7 @@ fn draw_tool_page(ui: &mut egui::Ui, tab_id: &str, tb: &mut ToolboxTab, wide: f3
     match tb.tool {
         Tool::Codec => draw_codec(ui, &mut tb.codec, wide),
         Tool::Timestamp => draw_timestamp(ui, &mut tb.ts, actions),
-        Tool::Uuid => draw_uuid(ui, &mut tb.uuid, wide),
+        Tool::Uuid => draw_uuid(ui, &mut tb.uuid, wide, actions),
         Tool::Faker => draw_faker(ui, &mut tb.faker, wide, actions),
         Tool::Json => draw_json(ui, &mut tb.json, wide),
         Tool::Hash => draw_hash(ui, tab_id, &mut tb.hash, wide, actions),
@@ -1224,28 +1224,51 @@ fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool, actions: &mut Vec<TabAction
 pub struct UuidTool {
     pub count: String,
     pub output: String,
+    /// 版本档:0=v4 随机,1=v7 时间有序(批次134)
+    pub ver: usize,
+    /// 显示格式:0=小写,1=大写,2=无连字符(批次134)
+    pub fmt: usize,
+    /// 解析(批次134):输入 UUID → 版本/变体/内嵌时间
+    pub parse_in: String,
 }
 
-fn draw_uuid(ui: &mut egui::Ui, t: &mut UuidTool, wide: f32) {
+fn draw_uuid(ui: &mut egui::Ui, t: &mut UuidTool, wide: f32, actions: &mut Vec<TabAction>) {
+    use shujing_core::uuid_tool as ut;
     tool_header(
         ui,
-        &ui_kit::t!("Batch-generate v4 (1-500), click to copy", "批量生成 v4(1-500 个),一键复制").to_string(),
+        &ui_kit::t!(
+            "Batch-generate v4 / v7 (1-500), formats and parsing",
+            "批量生成 v4 / v7(1-500 个),格式与解析"
+        )
+        .to_string(),
     );
+    // 生成:v4 / v7 分档,结果显示格式可选
     tool_section(ui, &ui_kit::t!("Generate", "生成"), |ui| {
         tool_row(ui, |ui| {
-            tool_field(ui, &ui_kit::t!("Count", "数量"), "uuid-count", &mut t.count, 120.0, "1-500");
+            tool_select(ui, &ui_kit::t!("Version", "版本"), "uuid-ver", &["v4", "v7"], &mut t.ver, 100.0);
+            tool_field(ui, &ui_kit::t!("Count", "数量"), "uuid-count", &mut t.count, 110.0, "1-500");
+            let fmt_labels = [
+                ui_kit::t!("lowercase", "小写"),
+                ui_kit::t!("uppercase", "大写"),
+                ui_kit::t!("no hyphens", "无连字符"),
+            ];
+            tool_select(ui, &ui_kit::t!("Format", "格式"), "uuid-fmt", &fmt_labels, &mut t.fmt, 130.0);
             tool_ctl(ui, |ui| {
-                if theme::button(ui, ui_kit::t!("Generate v4", "生成 v4"), theme::BtnKind::Primary).clicked() {
-                    let n = t
-                        .count
-                        .trim()
-                        .parse::<usize>()
-                        .unwrap_or(1)
-                        .clamp(1, 500);
-                    t.output = (0..n)
-                        .map(|_| uuid::Uuid::new_v4().to_string())
-                        .collect::<Vec<_>>()
-                        .join("\n");
+                let label = if t.ver == 1 { "Generate v7" } else { "Generate v4" };
+                let label = ui_kit::t!(label, if t.ver == 1 { "生成 v7" } else { "生成 v4" });
+                if theme::button(ui, label, theme::BtnKind::Primary).clicked() {
+                    let n = t.count.trim().parse::<usize>().unwrap_or(1).clamp(1, 500);
+                    let fmt = [
+                        ut::Format::Lower,
+                        ut::Format::Upper,
+                        ut::Format::Compact,
+                    ][t.fmt.min(2)];
+                    let list = if t.ver == 1 {
+                        ut::generate_v7(n)
+                    } else {
+                        ut::generate_v4(n)
+                    };
+                    t.output = list.iter().map(|u| fmt.render(u)).collect::<Vec<_>>().join("\n");
                 }
             });
         });
@@ -1273,6 +1296,39 @@ fn draw_uuid(ui: &mut egui::Ui, t: &mut UuidTool, wide: f32) {
             },
         );
     }
+
+    // 解析(批次134):版本 / 变体 / v1、v7 内嵌时间(本地时区)
+    tool_section(ui, &ui_kit::t!("Parse", "解析"), |ui| {
+        let w = ui.available_width();
+        theme::field_hint(ui, "uuid-parse", &mut t.parse_in, w, false, "67e55044-10b1-426f-9247-bb680e5fe0c8");
+        let input = t.parse_in.trim().to_string();
+        if input.is_empty() {
+            return;
+        }
+        match ut::parse(&input) {
+            Err(e) => {
+                ui.add_space(8.0);
+                tool_error(ui, &e);
+            }
+            Ok(info) => {
+                ui.add_space(6.0);
+                let mut rows: Vec<(String, String)> = vec![
+                    (
+                        ui_kit::t!("Version", "版本").to_string(),
+                        info.version.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+                    ),
+                    (ui_kit::t!("Variant", "变体").to_string(), info.variant.to_string()),
+                ];
+                if let Some(ms) = info.embedded_ms_utc {
+                    rows.push((
+                        ui_kit::t!("Embedded time (local)", "内嵌时间(本地)").to_string(),
+                        ut::embedded_time_string(ms),
+                    ));
+                }
+                kv_card(ui, "uuid-parse", &rows, actions);
+            }
+        }
+    });
 }
 
 // ---------------------------------------------------------------- JSON
@@ -1296,28 +1352,42 @@ fn draw_json(ui: &mut egui::Ui, t: &mut JsonTool, wide: f32) {
         ui.add_space(8.0);
         button_row(ui, |ui| {
             if theme::button(ui, ui_kit::t!("Format", "格式化"), theme::BtnKind::Primary).clicked() {
-                match serde_json::from_str::<serde_json::Value>(&t.input) {
+                match shujing_core::json_tool::validate(&t.input) {
                     Ok(v) => {
                         t.output = serde_json::to_string_pretty(&v).unwrap_or_default();
                         t.error = None;
                     }
-                    Err(e) => t.error = Some(e.to_string()),
+                    Err(e) => t.error = Some(e.display()),
                 }
             }
             if theme::button(ui, ui_kit::t!("Minify", "压缩"), theme::BtnKind::Outline).clicked() {
-                match serde_json::from_str::<serde_json::Value>(&t.input) {
+                match shujing_core::json_tool::validate(&t.input) {
                     Ok(v) => {
                         t.output = serde_json::to_string(&v).unwrap_or_default();
                         t.error = None;
                     }
-                    Err(e) => t.error = Some(e.to_string()),
+                    Err(e) => t.error = Some(e.display()),
                 }
             }
             if theme::button(ui, ui_kit::t!("Validate", "校验"), theme::BtnKind::Outline).clicked() {
-                t.error = Some(match serde_json::from_str::<serde_json::Value>(&t.input) {
+                t.error = Some(match shujing_core::json_tool::validate(&t.input) {
                     Ok(_) => ui_kit::t!("Valid JSON ✓", "JSON 有效 ✓").to_string(),
-                    Err(e) => e.to_string(),
+                    Err(e) => e.display(),
                 });
+            }
+            // 转义/去转义(批次134):输入 ↔ JSON 字符串字面量
+            if theme::button(ui, ui_kit::t!("Escape", "转义"), theme::BtnKind::Outline).clicked() {
+                t.output = shujing_core::json_tool::escape(&t.input);
+                t.error = None;
+            }
+            if theme::button(ui, ui_kit::t!("Unescape", "去转义"), theme::BtnKind::Outline).clicked() {
+                match shujing_core::json_tool::unescape(&t.input) {
+                    Ok(raw) => {
+                        t.output = raw;
+                        t.error = None;
+                    }
+                    Err(e) => t.error = Some(e),
+                }
             }
             if let Some(e) = &t.error {
                 // 校验成功时 t.error 里放的是"JSON 有效 ✓"(成功不是错,不用红字)
@@ -1848,6 +1918,11 @@ pub struct JwtTool {
     decode_error: Option<String>,
     /// None = 没验(密钥为空,或令牌解不开)
     verify: Option<Result<shujing_core::jwt::VerifyResult, String>>,
+    /// 重签发(批次134):payload 编辑副本 / 开关 / HS 算法档 / 结果
+    pub payload_edit: String,
+    pub payload_editing: bool,
+    pub resign_alg: usize,
+    pub resigned: Option<Result<String, String>>,
 }
 
 impl JwtTool {
@@ -2128,6 +2203,99 @@ fn draw_jwt(ui: &mut egui::Ui, t: &mut JwtTool, wide: f32, actions: &mut Vec<Tab
             ),
         );
     });
+
+    // 重签发(批次134):编辑 payload → 选 HS 算法 → 用验签密钥重签出新令牌。
+    // RS/PS/ES/EdDSA 的私钥签名暂不支持,只开放 HS 系
+    {
+        let mut toggle_edit = false;
+        let mut do_resign = false;
+        tool_section_head(ui, &ui_kit::t!("Resign (HS)", "重签发(HS)"), |ui| {
+            if ghost_button(ui, &ui_kit::t!("Edit payload", "编辑 payload").to_string()) {
+                toggle_edit = true;
+            }
+        }, |ui| {
+            if !t.payload_editing {
+                tool_note(
+                    ui,
+                    &ui_kit::t!(
+                        "Edit the payload, then re-sign with the key above (HS only). The new token is signed with bytes we produce — key order may differ from the original",
+                        "点「编辑 payload」改内容,再用上面的密钥重签(仅 HS 系)。新令牌按我们产出的字节签名,键序可能与原令牌不同"
+                    ),
+                );
+                return;
+            }
+            let w = ui.available_width();
+            theme::code_box(ui, "jwt-payload-edit", &mut t.payload_edit, w, 6, "");
+            ui.add_space(8.0);
+            tool_row(ui, |ui| {
+                tool_select(ui, &ui_kit::t!("Algorithm", "算法"), "jwt-resign-alg", &["HS256", "HS384", "HS512"], &mut t.resign_alg, 150.0);
+                if theme::button(ui, ui_kit::t!("Resign", "重签发"), theme::BtnKind::Primary).clicked() {
+                    do_resign = true;
+                }
+                ui.label(
+                    RichText::new(ui_kit::t!("Signed with the key above", "使用上面验签区的密钥"))
+                        .size(theme::fs_px(11.5))
+                        .color(p.muted),
+                );
+            });
+        });
+        if toggle_edit {
+            t.payload_editing = !t.payload_editing;
+            if t.payload_editing && t.payload_edit.is_empty() {
+                t.payload_edit = if jwt.payload_is_json {
+                    serde_json::to_string_pretty(&jwt.payload).unwrap_or_default()
+                } else {
+                    jwt.payload.as_str().unwrap_or_default().to_string()
+                };
+            }
+            t.resigned = None;
+        }
+        if do_resign {
+            let alg = ["HS256", "HS384", "HS512"][t.resign_alg.min(2)];
+            let payload_val: Result<serde_json::Value, String> = if jwt.payload_is_json {
+                serde_json::from_str(&t.payload_edit).map_err(|e| {
+                    ui_kit::tf!("Payload is not valid JSON: {e}", "payload 不是合法 JSON:{e}")
+                })
+            } else {
+                Err(ui_kit::t!(
+                    "The original payload is not JSON; resigning applies to JSON payloads",
+                    "原 payload 不是 JSON,重签发只支持 JSON payload"
+                ).to_string())
+            };
+            t.resigned = Some(match payload_val {
+                Err(e) => Err(e),
+                Ok(pv) => shujing_core::jwt::resign_hs(alg, t.key.trim(), &jwt.header, &pv),
+            });
+        }
+        if let Some(Err(e)) = &t.resigned {
+            ui.add_space(8.0);
+            tool_error(ui, e);
+        }
+        if let Some(Ok(new_token)) = &t.resigned {
+            ui.add_space(8.0);
+            let rows = (new_token.len() / 64).clamp(3, 8);
+            let mut shown = new_token.clone();
+            tool_block(
+                ui,
+                &ui_kit::t!("New token", "新令牌"),
+                &ui_kit::t!("Verify it with the same key", "可用同一密钥在上面验签"),
+                p.muted,
+                "jwt-resigned",
+                &mut shown,
+                wide.min(ui.available_width()),
+                rows,
+                "",
+                |ui| {
+                    if ghost_button(ui, &ui_kit::t!("Copy token", "复制令牌").to_string()) {
+                        actions.push(TabAction::CopyToClipboard {
+                            text: new_token.clone(),
+                            toast: copied().into(),
+                        });
+                    }
+                },
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------- Cron
@@ -2357,6 +2525,83 @@ impl RegexTool {
 
 /// 正则测试:匹配列表 + 替换预览。环视/回引这类语法 regex 引擎不支持,
 /// 编译错误原样展示;替换语法是 $0/$1/${name}
+/// 正则原文高亮(regex101 的核心体验):把匹配段画上强调色底,
+/// 其余照常。文本过长只预览前段,避免每帧排版大文本
+fn regex_highlight(ui: &mut egui::Ui, text: &str, matches: &[shujing_core::regex_tool::RegexMatch]) {
+    let p = theme::c();
+    const PREVIEW_CAP: usize = 4000; // 字符
+    let text: &str = {
+        let mut end = text.len();
+        let mut count = 0;
+        for (bi, _) in text.char_indices() {
+            if count == PREVIEW_CAP {
+                end = bi;
+                break;
+            }
+            count += 1;
+        }
+        &text[..end]
+    };
+    // 匹配区间是字符偏移,换算成字节偏移;越界/交叉的按界内裁剪合并
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let char_to_byte = |ci: usize| -> usize {
+        text.char_indices().nth(ci).map(|(b, _)| b).unwrap_or(text.len())
+    };
+    for m in matches {
+        let s = char_to_byte(m.start.min(PREVIEW_CAP));
+        let e = char_to_byte(m.end.min(PREVIEW_CAP));
+        if e > s {
+            if let Some(last) = ranges.last_mut() {
+                if s <= last.1 {
+                    last.1 = last.1.max(e);
+                    continue;
+                }
+            }
+            ranges.push((s, e));
+        }
+    }
+    if ranges.is_empty() {
+        return;
+    }
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = ui.available_width();
+    let font = theme::mono(theme::fs_px(12.5));
+    let bg = crate::theme::mix(p.input_bg, p.accent, 0.28);
+    let mut pos = 0usize;
+    for (s, e) in ranges {
+        if s > pos {
+            job.append(
+                &text[pos..s],
+                0.0,
+                egui::text::TextFormat::simple(font.clone(), p.text),
+            );
+        }
+        job.append(
+            &text[s..e],
+            0.0,
+            egui::text::TextFormat {
+                background: bg,
+                ..egui::text::TextFormat::simple(font.clone(), p.text)
+            },
+        );
+        pos = e;
+    }
+    if pos < text.len() {
+        job.append(
+            &text[pos..],
+            0.0,
+            egui::text::TextFormat::simple(font, p.text),
+        );
+    }
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let size = galley.size();
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter().galley(rect.min, galley, p.text);
+    if text.len() < matches.iter().map(|m| m.end).max().unwrap_or(0) {
+        // 不会到这里:区间裁剪在 PREVIEW_CAP 之内
+    }
+}
+
 fn draw_regex(
     ui: &mut egui::Ui,
     t: &mut RegexTool,
@@ -2426,6 +2671,12 @@ fn draw_regex(
             tool_error(ui, e);
         }
         Some(Ok(r)) => {
+            // 高亮预览(regex101 核心体验):原文上把匹配段涂底,只读不可编辑
+            if !r.matches.is_empty() {
+                tool_section(ui, &ui_kit::t!("Highlight", "高亮"), |ui| {
+                    regex_highlight(ui, &t.text, &r.matches);
+                });
+            }
             // 匹配列表:位置用字符偏移,与编辑器/向量口径一致;段标题带计数
             tool_section(
                 ui,
@@ -3182,7 +3433,7 @@ pub fn toolbox_faker_field_for_test(
 
 // ---------------------------------------------------------------- HTTP 客户端
 
-const HTTP_METHODS: [&str; 7] = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
+pub(crate) const HTTP_METHODS: [&str; 7] = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
 /// 响应区高度:与响应体块(10 行)同高,空态/发送中的占位卡也用它,页面不跳
 const RESP_H: f32 = 10.0 * 17.0 + 12.0;
 /// 请求体模式(显示名;各处按下标分派)
@@ -3207,6 +3458,9 @@ pub struct HttpTool {
     pub body: String,
     pub follow: bool,
     pub timeout_s: String,
+    /// cURL 导入(批次134):粘贴的命令行 + 解析错误
+    pub curl_in: String,
+    pub curl_err: String,
     /// 响应区分段页签:0 响应体 / 1 响应头
     pub resp_tab: usize,
     /// 发送代次:每次发送 +1
@@ -3226,6 +3480,8 @@ impl Default for HttpTool {
             follow: true,
             timeout_s: "30".into(),
             resp_tab: 0,
+            curl_in: String::new(),
+            curl_err: String::new(),
             gen: 0,
             running: false,
             result: None,
@@ -3314,6 +3570,48 @@ fn draw_http(
         &ui_kit::t!("Method/URL/headers/body, cURL preview", "方法 / URL / 请求头 / 请求体,可预览 cURL").to_string(),
     );
     ui.add_space(16.0);
+
+    // 从 cURL 导入(批次134):粘贴命令行解析成请求要素,回填方法/URL/头/体
+    tool_section_head(ui, &ui_kit::t!("Import from cURL", "从 cURL 导入"), |ui| {}, |ui| {
+        let w = ui.available_width();
+        theme::code_box(ui, "http-curl-in", &mut t.curl_in, w, 3, r#"curl -X POST 'https://…' -H 'Content-Type: application/json' -d '{"k":"v"}'"#);
+        if !t.curl_err.is_empty() {
+            ui.add_space(6.0);
+            tool_error(ui, &t.curl_err.clone());
+        }
+        ui.add_space(6.0);
+        if theme::button(ui, ui_kit::t!("Parse and fill", "解析并填入"), theme::BtnKind::Primary).clicked() {
+            let cmd = t.curl_in.trim().to_string();
+            if cmd.is_empty() {
+                t.curl_err = ui_kit::t!("Paste a curl command first", "先粘贴 curl 命令").to_string();
+            } else {
+                match shujing_core::http_tool::parse_curl(&cmd) {
+                    Err(e) => t.curl_err = e,
+                    Ok(c) => {
+                        t.curl_err.clear();
+                        if let Some(i) = HTTP_METHODS.iter().position(|m| m.eq_ignore_ascii_case(&c.method)) {
+                            t.method = i;
+                        }
+                        t.url = c.url;
+                        if !c.headers.is_empty() {
+                            t.headers = c.headers.clone();
+                        }
+                        if let Some(body) = &c.body {
+                            t.body = body.clone();
+                            // 体是 JSON 就按 JSON 模式发;否则按表单
+                            t.body_mode = if serde_json::from_str::<serde_json::Value>(body).is_ok() {
+                                1
+                            } else {
+                                2
+                            };
+                        }
+                        t.follow = t.follow || c.follow;
+                        t.curl_in.clear();
+                    }
+                }
+            }
+        }
+    });
 
     // 请求行:方法 / URL / 发送——一个复合控件,不带标签。右到左排:
     // 发送按钮、吃掉剩余宽度的 URL、方法(在最左)
@@ -4672,6 +4970,11 @@ pub struct QrTool {
     /// 已编码缓存的输入与纠错等级
     shown_input: String,
     shown_ecc: usize,
+    /// 识别(批次134):图片文件路径 / 识别中 / 结果文本(可能多码)/ 错误
+    pub dec_path: String,
+    pub dec_loading: bool,
+    pub dec_rows: Vec<String>,
+    pub dec_err: String,
 }
 
 impl Default for QrTool {
@@ -4686,6 +4989,10 @@ impl Default for QrTool {
             error: String::new(),
             shown_input: String::new(),
             shown_ecc: usize::MAX,
+            dec_path: String::new(),
+            dec_loading: false,
+            dec_rows: Vec::new(),
+            dec_err: String::new(),
         }
     }
 }
@@ -4914,6 +5221,62 @@ fn draw_qr(ui: &mut egui::Ui, tab_id: &str, t: &mut QrTool, _wide: f32, actions:
             "PNG 是像素图、SVG 是矢量可无损缩放。纠错等级或内容一改,码点即重算",
         ),
     );
+    // 识别(批次134):拖入/选择含二维码的图片 → 文本。与生成互补;可能多码
+    ui.add_space(20.0);
+    tool_section(ui, &ui_kit::t!("Recognize", "识别"), |ui| {
+        let w = ui.available_width();
+        let big = t.dec_path.is_empty();
+        let (pick, dropped) = drop_zone(
+            ui,
+            w.min(ui.available_width()),
+            big,
+            &crate::icons::FILE_PLUS,
+            &if big {
+                ui_kit::t!("Drop an image containing a QR code", "把含二维码的图片拖到这里").to_string()
+            } else {
+                ui_kit::t!("Drop another image, or", "换一张图片,或").to_string()
+            },
+            &ui_kit::t!("Drop an image containing a QR code", "把含二维码的图片拖到这里").to_string(),
+            &ui_kit::t!("Choose image…", "选择图片…").to_string(),
+            theme::BtnKind::Outline,
+        );
+        if let Some(path) = dropped {
+            actions.push(TabAction::QrDecodeFile { tab_id: tab_id.to_string(), path });
+        }
+        if pick {
+            actions.push(TabAction::QrPickFile { tab_id: tab_id.to_string() });
+        }
+        if t.dec_loading {
+            ui.add_space(6.0);
+            tool_note(ui, &ui_kit::t!("Decoding…", "识别中…"));
+        } else if !t.dec_err.is_empty() {
+            ui.add_space(6.0);
+            tool_error(ui, &t.dec_err.clone());
+        } else if !t.dec_rows.is_empty() {
+            ui.add_space(8.0);
+            let rows: Vec<(String, String)> = t
+                .dec_rows
+                .iter()
+                .enumerate()
+                .map(|(i, text)| {
+                    (
+                        if t.dec_rows.len() == 1 {
+                            ui_kit::t!("Text", "文本").to_string()
+                        } else {
+                            format!("{}{}", ui_kit::t!("Code", "码"), i + 1)
+                        },
+                        text.clone(),
+                    )
+                })
+                .collect();
+            kv_card(ui, "qr-dec", &rows, actions);
+            if t.dec_rows.len() > 1 {
+                ui.add_space(6.0);
+                tool_note(ui, &ui_kit::t!("Multiple codes found; click a row to copy its text", "图里有多枚码,点行复制对应文本"));
+            }
+        }
+    });
+
 }
 // ---------------------------------------------------------------- 图片转换
 
@@ -5377,15 +5740,16 @@ pub(crate) fn shot_fill(tb: &mut ToolboxTab, scene: &str) {
             tb.http.body_mode = 1;
             tb.http.body = r#"{"name":"张三","role":"admin"}"#.into();
         }
+        // curl_in 不填:导入段保持空态,避免和上面的请求要素重复
         "toolbox-sm4" => {
             tb.sm4.key = "0123456789abcdeffedcba9876543210".into();
             tb.sm4.iv = "000102030405060708090a0b0c0d0e0f".into();
             tb.sm4.input = "数镜 SM4 加解密测试".into();
         }
         "toolbox-regex" => {
-            tb.regex.pattern = r"\b1[3-9]\d{9}\b".into();
-            tb.regex.text = "联系 13800138000 或 19912345678".into();
-            tb.regex.replacement = "[手机]".into();
+            tb.regex.pattern = r"(\d{3})-(\d{4})".into();
+            tb.regex.text = "联系 138-1234 或 199-5678".into();
+            tb.regex.replacement = "[$1 $2]".into();
         }
         "toolbox-cron" => tb.cron.expr = "0 9 * * 1-5".into(),
         // Quartz 6 段:秒级 + 末个工作日

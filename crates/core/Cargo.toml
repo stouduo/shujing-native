@@ -52,6 +52,8 @@ rust_xlsxwriter = { workspace = true }
 calamine = { workspace = true }
 wasmi = { workspace = true }
 qrcodegen = "1.8"
+# 二维码识别(图片→文本):与生成同仓互验
+quircs = "0.10"
 # 图片工具:读 png/jpeg/bmp/gif/webp/tga,写 png/jpeg/bmp/gif/webp(webp 仅无损)
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp", "tga"] }
 
@@ -61,4 +63,3 @@ default = ["heavy-mw"]
 heavy-mw = ["dep:rdkafka", "dep:rumqttc", "dep:mongodb"]
 
 [dev-dependencies]
-quircs = "0.10"

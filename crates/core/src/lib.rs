@@ -50,6 +50,8 @@ pub mod backup;
 pub mod ssh;
 pub mod sm4_tool;
 pub mod ts_tool;
+pub mod uuid_tool;
+pub mod json_tool;
 mod search;
 pub mod sql_advisor;
 pub mod sql_format;

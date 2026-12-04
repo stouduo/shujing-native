@@ -4,6 +4,8 @@
 //! 正确性三路对拍:segno(独立 python 实现,矩阵级,固定 version+mask)、
 //! quircs(独立 C 解码器移植,编码→PNG→解码往返)、PNG/SVG 渲染逐像素回读。
 
+use i18n::{t, tf};
+
 /// 边距(quiet zone)模块数的默认值:QR 规范建议 4
 pub const QUIET_DEFAULT: u32 = 4;
 /// 每模块像素数的默认值(导出用)
@@ -67,6 +69,30 @@ impl QrMatrix {
 
 /// 自动分段编码(数字用 numeric、字母数字用 alphanumeric、其余按 UTF-8 字节),
 /// 版本与掩码按规范自动选择。
+/// 从图片字节解码二维码(PNG/JPEG/BMP 等常见格式)。图里可能有多枚码,
+/// 全部返回;识别不出时如实报错。灰度化交给 image crate,解码交给 quircs
+pub fn decode_image(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let img = image::load_from_memory(bytes)
+        .map_err(|e| tf!("Cannot read image: {e}", "图片读取失败:{e}"))?
+        .to_luma8();
+    let mut quirc = quircs::Quirc::new();
+    let mut out = Vec::new();
+    for code in quirc.identify(img.width() as usize, img.height() as usize, img.as_raw()) {
+        let code = code.map_err(|e| tf!("Locate failed: {e}", "定位失败:{e}"))?;
+        let data = code
+            .decode()
+            .map_err(|e| tf!("Decode failed: {e}", "解码失败:{e}"))?;
+        match String::from_utf8(data.payload.clone()) {
+            Ok(text) => out.push(text),
+            Err(_) => out.push(format!("{:?}", data.payload)),
+        }
+    }
+    if out.is_empty() {
+        return Err(t!("No QR code found in the image", "图里没有识别到二维码").to_string());
+    }
+    Ok(out)
+}
+
 pub fn encode(text: &str, ecc: Ecc) -> Result<QrMatrix, String> {
     if text.trim().is_empty() {
         return Err(i18n::t!("Content is empty", "内容为空").into());
