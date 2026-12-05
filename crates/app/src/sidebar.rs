@@ -270,7 +270,7 @@ impl ShujingApp {
                     }
                     let color = if active { p.text } else { p.text2 };
                     ui.painter().text(
-                        egui::pos2(trect.left() + 30.0, trect.center().y),
+                        egui::pos2(trect.left() + 44.0, trect.center().y),
                         egui::Align2::LEFT_CENTER,
                         name,
                         egui::FontId::proportional(theme::fs_px(12.0)),
@@ -326,18 +326,49 @@ impl ShujingApp {
                             .memory(|m| m.data.get_temp::<bool>(key).unwrap_or(false));
                         let (rect, resp) =
                             ui.allocate_exact_size(egui::vec2(w, 22.0), egui::Sense::click());
-                        ui.painter().text(
-                            egui::pos2(rect.left() + 8.0, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            format!(
-                                "{} {} · {}",
-                                if collapsed { "\u{25B8}" } else { "\u{25BE}" },
-                                g,
-                                list.len()
-                            ),
+                        // 与工具箱行同一条左轨:三角 +14、文字 +30(此前组头文字
+                        // 顶格 +8、连接名 +17、工具箱文字 +44,三级行各对各的,
+                        // 侧栏顶部看起来散)
+                        crate::icons::paint_triangle(
+                            ui.painter(),
+                            egui::pos2(rect.left() + 14.0, rect.center().y),
+                            !collapsed,
+                            if resp.hovered() { p.text } else { p.muted },
+                        );
+                        let name_w = {
+                            let name_g = ui.painter().layout_no_wrap(
+                                g.clone(),
+                                egui::FontId::proportional(theme::fs_px(11.0)),
+                                p.text2,
+                            );
+                            let w = name_g.size().x;
+                            ui.painter().galley(
+                                egui::pos2(rect.left() + 30.0, rect.center().y - name_g.size().y / 2.0),
+                                name_g,
+                                p.text2,
+                            );
+                            w
+                        };
+                        let cnt_g = ui.painter().layout_no_wrap(
+                            format!("· {}", list.len()),
                             egui::FontId::proportional(theme::fs_px(10.5)),
                             p.muted,
                         );
+                        ui.painter().galley(
+                            egui::pos2(
+                                rect.left() + 30.0 + name_w + 6.0,
+                                rect.center().y - cnt_g.size().y / 2.0,
+                            ),
+                            cnt_g,
+                            p.muted,
+                        );
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Button,
+                                true,
+                                format!("{g} · {}", list.len()),
+                            )
+                        });
                         if resp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
@@ -356,7 +387,9 @@ impl ShujingApp {
                         let cid = c.id.clone();
                         ui.push_id(("connblk", &cid), |ui| {
                             if in_group {
-                                // 分组成员缩进一级(与组头拉开层级;未分组连接保持顶格)
+                                // 分组成员缩进一级:点落在组头文字轨(+30),名字轨与
+                                // 工具行(+44)一致;未分组连接保持顶格
+                                ui.spacing_mut().indent = 16.0;
                                 ui.indent(egui::Id::new("conn-grp-indent"), |ui| {
                                     self.draw_conn_block(ui, &cid, c, &mut conn_rects);
                                 });
@@ -435,7 +468,7 @@ impl ShujingApp {
             _ if online => p.green,
             _ => p.dot_off,
         };
-        painter.circle_filled(egui::pos2(rect.left() + 5.0, rect.center().y), 4.0, dot);
+        painter.circle_filled(egui::pos2(rect.left() + 14.0, rect.center().y), 4.0, dot);
         // 同一行里不同字号的文字统一按基线排,而不是各自垂直居中
         let baseline = rect.center().y + 5.0;
         let name_font = theme::bold(theme::fs_conn());
@@ -447,18 +480,18 @@ impl ShujingApp {
             c.name.clone(),
             name_font,
             Color32::PLACEHOLDER,
-            (rect.width() - 64.0).max(60.0),
+            (rect.width() - 78.0).max(60.0),
         );
         painter.galley(
             egui::pos2(
-                rect.left() + 17.0,
+                rect.left() + 26.0,
                 baseline - icons::baseline_top(&name_galley, theme::fs_conn()),
             ),
             name_galley.clone(),
             if online { p.text } else { p.text2 },
         );
         // 名字右侧的徽标链(权限 chip / SQLite 徽标):x 依次右移,避免互相压字
-        let mut badge_x = rect.left() + 17.0 + name_galley.size().x + 6.0;
+        let mut badge_x = rect.left() + 26.0 + name_galley.size().x + 6.0;
         let perm = c.perm();
         if perm != shujing_core::Perm::Full {
             let (label, width) = if perm == shujing_core::Perm::ReadOnly {

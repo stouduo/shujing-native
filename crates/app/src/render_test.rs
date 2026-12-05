@@ -14302,3 +14302,39 @@ fn toolbox_ts_zone_conversion() {
     h.run_steps(2);
     assert_text_contains(&h, "2026-01-15 17:00:00.000"); // 上海 = UTC+8
 }
+
+/// 侧栏与控制台表单的布局自检图(#[ignore],手工跑):
+///   cargo test -p shujing-app ui_dump_layout_scenes -- --ignored --nocapture
+/// 出 /tmp/shujing_ui/sidebar_layout.png + mqtt_form.png,人工过目
+#[test]
+#[ignore]
+fn ui_dump_layout_scenes() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = std::fs::create_dir_all("/tmp/shujing_ui");
+    // 场景一:侧栏(工具箱展开 + 分组/未分组连接并存)
+    render_locked("sidebar_layout", 1280.0, 800.0, true, |ctx| {
+        let mut app = full_app("role");
+        app.toolbox_open = true;
+        let mut grouped = app.conns[0].clone();
+        grouped.id = "c3".into();
+        grouped.name = "prod 主库".into();
+        grouped.group = Some("生产".into());
+        app.conns.push(grouped);
+        app.draw_sidebar_panel(ctx);
+    });
+    // 场景二:MQTT 控制台底部发布表单(空主题列表,离线态)
+    render_locked("mqtt_form", 1280.0, 800.0, true, |ctx| {
+        let mut m = crate::app::MqttTab {
+            conn_id: "c1".into(),
+            topics: vec![],
+            selected: None,
+            loading: false,
+            error: None,
+            pub_topic: "shop/status".into(),
+            pub_payload: String::new(),
+            pub_retain: false,
+            sending: false,
+        };
+        let _ = crate::mqtt_console::draw_mqtt_view(ctx, "t-mqtt", &mut m);
+    });
+}

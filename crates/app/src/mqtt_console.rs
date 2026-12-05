@@ -64,18 +64,20 @@ pub fn draw_mqtt_view(
             });
             ui.add_space(6.0);
             theme::form_row(ui, ui_kit::t!("Payload", "消息体"), |ui| {
-                theme::field_hint(
-                    ui,
-                    &format!("mqtt-payload-{tab_id}"),
-                    &mut m.pub_payload,
-                    ui.available_width(),
-                    false,
-                    ui_kit::t!("Message content", "消息内容"),
-                )
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // 输入框限宽:吃满 available_width 会把发布按钮挤到屏外(宽窗下
+                // 消息体框横贯 1400px,和 320px 的主题框也不成比例)。按钮紧跟
+                // 输入框,不再单独一行贴最右。
+                ui.horizontal(|ui| {
+                    let btn_w = 78.0f32;
+                    let w = (ui.available_width() - btn_w - 12.0).clamp(160.0, 460.0);
+                    theme::field_hint(
+                        ui,
+                        &format!("mqtt-payload-{tab_id}"),
+                        &mut m.pub_payload,
+                        w,
+                        false,
+                        ui_kit::t!("Message content", "消息内容"),
+                    );
                     let can = !m.sending
                         && !m.pub_topic.trim().is_empty()
                         && !m.pub_payload.is_empty();
