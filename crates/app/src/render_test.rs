@@ -13858,3 +13858,54 @@ fn toolbox_ts_batch_convert() {
     assert_text_contains(&h, "(无效)");
     assert_text_contains(&h, "1 行无效");
 }
+
+/// JSON↔YAML(批次136):转 YAML 出键值形式;YAML 转回 JSON 结构一致
+#[test]
+fn toolbox_json_yaml_roundtrip() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zh = ui_kit::i18n::english_scope(false);
+    let mut h = tool_fixture(crate::toolbox::Tool::Json, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.json.input = r#"{"name":"数镜","tags":["数据库","客户端"],"version":0.15}"#.into();
+        }
+    }
+    h.run_steps(2);
+    click_by_label(&mut h, "转 YAML");
+    h.run_steps(2);
+    assert_value_contains(&h, "name: 数镜");
+    assert_text_contains(&h, "tags:");
+    // YAML 粘回输入,转回 JSON,结构与原一致
+    let yaml_out = {
+        let b = h.state().borrow();
+        b.toolbox.json.output.clone()
+    };
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.json.input = yaml_out;
+        }
+    }
+    h.run_steps(2);
+    click_by_label(&mut h, "YAML 转 JSON");
+    h.run_steps(2);
+    {
+        let b = h.state().borrow();
+        let v = serde_json::from_str::<serde_json::Value>(&b.toolbox.json.output).unwrap();
+        assert_eq!(v["name"], "数镜");
+        assert_eq!(v["tags"][1], "客户端");
+        assert_eq!(v["version"], 0.15);
+    }
+    // 坏 YAML 如实报错
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.json.input = "a: [unclosed".into();
+        }
+    }
+    h.run_steps(2);
+    click_by_label(&mut h, "YAML 转 JSON");
+    h.run_steps(2);
+    assert_text_contains(&h, "无法解析 YAML");
+}

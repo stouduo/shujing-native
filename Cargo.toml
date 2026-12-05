@@ -29,6 +29,8 @@ ring = "0.17"
 regex = "1"
 sm4 = "0.6"
 crc32fast = "1"
+# JSON↔YAML 转换(serde_yaml 的维护版分支,同 API;serde_yaml 本体已弃维护)
+serde_yaml_ng = "0.10"
 cipher = "0.5"
 ctr = "0.10"
 rand = "0.8"

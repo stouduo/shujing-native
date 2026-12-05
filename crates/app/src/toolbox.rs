@@ -1423,6 +1423,25 @@ fn draw_json(ui: &mut egui::Ui, t: &mut JsonTool, wide: f32, actions: &mut Vec<T
                     Err(e) => t.error = Some(e),
                 }
             }
+            // JSON↔YAML(批次136):转 YAML 把输入当 JSON;转 JSON 把输入当 YAML
+            if theme::button(ui, ui_kit::t!("To YAML", "转 YAML"), theme::BtnKind::Outline).clicked() {
+                match shujing_core::json_tool::json_to_yaml(&t.input) {
+                    Ok(y) => {
+                        t.output = y;
+                        t.error = None;
+                    }
+                    Err(e) => t.error = Some(e),
+                }
+            }
+            if theme::button(ui, ui_kit::t!("From YAML", "YAML 转 JSON"), theme::BtnKind::Outline).clicked() {
+                match shujing_core::json_tool::yaml_to_json(&t.input) {
+                    Ok(j) => {
+                        t.output = j;
+                        t.error = None;
+                    }
+                    Err(e) => t.error = Some(e),
+                }
+            }
             if let Some(e) = &t.error {
                 // 校验成功时 t.error 里放的是"JSON 有效 ✓"(成功不是错,不用红字)
                 let ok = e.ends_with('✓');

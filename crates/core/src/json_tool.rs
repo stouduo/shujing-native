@@ -92,6 +92,26 @@ mod tests {
     }
 }
 
+// ---------------------------------------------------------------- JSON↔YAML
+
+/// JSON 文本 → YAML(先校验,再交给 serde_yaml_ng)
+pub fn json_to_yaml(s: &str) -> Result<String, String> {
+    let v = validate(s).map_err(|e| e.display())?;
+    serde_yaml_ng::to_string(&v).map_err(|e| {
+        tf!("Cannot serialize as YAML: {e}", "无法序列化成 YAML:{e}")
+    })
+}
+
+/// YAML 文本 → 美化 JSON(YAML 的隐式类型按 YAML 规则解析;JSON ⊂ YAML,
+/// 所以纯 JSON 输入也会原样美化)
+pub fn yaml_to_json(s: &str) -> Result<String, String> {
+    let v: Value = serde_yaml_ng::from_str(s)
+        .map_err(|e| tf!("Cannot parse YAML: {e}", "无法解析 YAML:{e}"))?;
+    serde_json::to_string_pretty(&v).map_err(|e| {
+        tf!("Cannot serialize as JSON: {e}", "无法序列化成 JSON:{e}")
+    })
+}
+
 // ---------------------------------------------------------------- JSONPath 子集
 
 /// JSONPath 的常用子集(批次135):`$` 根、`.key` / `['key']` 取成员、
@@ -283,6 +303,37 @@ fn collect_recursive(node: &Value, key: &str, out: &mut Vec<Value>) {
         for v in arr {
             collect_recursive(v, key, out);
         }
+    }
+}
+
+#[cfg(test)]
+mod yaml_tests {
+    use super::*;
+
+    #[test]
+    fn json_yaml_roundtrip() {
+        let json = r#"{"name":"数镜","price":128,"tags":["数据库","客户端"],"nested":{"ok":true,"pi":3.14,"empty":null}}"#;
+        let yaml = json_to_yaml(json).unwrap();
+        assert!(yaml.contains("name: 数镜"), "键值对应出现 YAML 形式:\n{yaml}");
+        assert!(yaml.contains("tags:"), "数组应出现 YAML 形式:\n{yaml}");
+        // 回来:结构一致
+        let back = yaml_to_json(&yaml).unwrap();
+        let a = validate(json).unwrap();
+        let b = validate(&back).unwrap();
+        assert_eq!(a, b);
+        // 需要引号的字符串(缩进/特殊符号)不丢内容
+        let tricky = r#"{"s":"line1\nline2  indent: yes"}"#;
+        let y = json_to_yaml(tricky).unwrap();
+        assert_eq!(validate(&yaml_to_json(&y).unwrap()).unwrap(), validate(tricky).unwrap());
+    }
+
+    #[test]
+    fn yaml_errors_are_bilingual() {
+        // 顶层缩进错误
+        assert!(yaml_to_json("a: [unclosed").is_err());
+        // JSON 输入非法时 json_to_yaml 先报校验错误
+        let err = json_to_yaml("{bad").unwrap_err();
+        assert!(!err.is_empty());
     }
 }
 
