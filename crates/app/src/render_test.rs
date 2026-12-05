@@ -13909,3 +13909,119 @@ fn toolbox_json_yaml_roundtrip() {
     h.run_steps(2);
     assert_text_contains(&h, "无法解析 YAML");
 }
+
+/// 弹窗关闭(批次137):插件管理与历史弹窗的 X/Esc/背板都走 should_close。
+/// 此前四个弹窗(备份/插件/历史/插件管理)把 should_close 丢弃,X 点击无效
+#[test]
+fn modals_close_on_escape() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zh = ui_kit::i18n::english_scope(false);
+
+    // 插件管理:Esc 关闭(用户报的 X 点击无效,同一条 should_close 路径)
+    let mut app = full_app("role");
+    app.plugin_manager_open = true;
+    let app = std::cell::RefCell::new(app);
+    let setup = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1200.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup.get() {
+                    setup.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                let mut b = app.borrow_mut();
+                b.drain_events(ctx);
+                crate::modals::draw_plugin_manager_modal(&mut b, ctx);
+            },
+            app,
+        );
+    h.run_steps(4);
+    assert!(h.state().borrow().plugin_manager_open, "弹窗应已打开");
+    key_once(&mut h, egui::Key::Escape, egui::Modifiers::NONE);
+    h.run_steps(3);
+    assert!(
+        !h.state().borrow().plugin_manager_open,
+        "Esc(X 注入的也是 Esc)应关闭插件管理"
+    );
+
+    // 历史弹窗:Esc 关闭并清 query_history
+    let mut app = full_app("role");
+    app.query_history = Some(crate::app::HistoryState {
+        tab_id: "q1".into(),
+        items: Vec::new(),
+        filter: String::new(),
+    });
+    let app = std::cell::RefCell::new(app);
+    let setup = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1200.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup.get() {
+                    setup.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                let mut b = app.borrow_mut();
+                crate::modals::draw_history_modal(&mut b, ctx);
+            },
+            app,
+        );
+    h.run_steps(4);
+    assert!(h.state().borrow().query_history.is_some(), "历史弹窗应已打开");
+    key_once(&mut h, egui::Key::Escape, egui::Modifiers::NONE);
+    h.run_steps(3);
+    assert!(h.state().borrow().query_history.is_none(), "Esc 应关闭历史弹窗");
+}
+
+/// 时区互转(批次137):纽约墙上时间按源时区解释,全时区对照正确;
+/// 夏令时自动生效;带 Z 后缀的输入优先按其自身
+#[test]
+fn toolbox_ts_zone_conversion() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zh = ui_kit::i18n::english_scope(false);
+    let mut h = tool_fixture(crate::toolbox::Tool::Timestamp, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.ts.tz_zone = 5; // 纽约(冬令时 UTC-5)
+            tb.ts.tz_in = "2026-01-15 09:00".into();
+        }
+    }
+    h.run_steps(3);
+    // 纽约 09:00 = UTC 14:00 = 上海 22:00
+    let want_utc = "2026-01-15 14:00:00.000";
+    let want_sh = "2026-01-15 22:00:00.000";
+    let rows = h
+        .query_all_by(|n: &egui_kittest::kittest::Node| n.label().is_some())
+        .filter_map(|n| n.label().map(|l| l.to_owned()))
+        .collect::<Vec<_>>();
+    assert!(rows.iter().any(|l| l.contains(want_utc)), "应有 UTC 14:00 行: {rows:?}");
+    assert!(rows.iter().any(|l| l.contains(want_sh)), "应有上海 22:00 行: {rows:?}");
+    // 夏令时:同墙上时间 7 月 → UTC 13:00
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.ts.tz_in = "2026-07-15 09:00".into();
+        }
+    }
+    h.run_steps(2);
+    assert_text_contains(&h, "2026-07-15 13:00:00.000");
+    // 带 Z 后缀:优先按其自身,源时区不参与
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.ts.tz_in = "2026-01-15T09:00:00Z".into();
+        }
+    }
+    h.run_steps(2);
+    assert_text_contains(&h, "2026-01-15 17:00:00.000"); // 上海 = UTC+8
+}

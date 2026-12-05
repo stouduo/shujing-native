@@ -142,6 +142,73 @@ pub fn human_span(ms: i64) -> String {
     tf!("{mins}m", "{mins} 分钟")
 }
 
+/// 时区互转的源/目标可选表:None = 本机时区(与 zones() 并排供下拉用)
+pub fn zone_options() -> [(&'static str, &'static str, Option<Tz>); 7] {
+    [
+        ("本机", "Local", None),
+        ("UTC", "UTC", Some(chrono_tz::UTC)),
+        ("上海", "Shanghai", Some(chrono_tz::Asia::Shanghai)),
+        ("东京", "Tokyo", Some(chrono_tz::Asia::Tokyo)),
+        ("伦敦", "London", Some(chrono_tz::Europe::London)),
+        ("纽约", "New York", Some(chrono_tz::America::New_York)),
+        ("洛杉矶", "Los Angeles", Some(chrono_tz::America::Los_Angeles)),
+    ]
+}
+
+/// 把"某时区的墙上时间"解析成时刻(时区互转的入口)。
+/// 输入带时区后缀(RFC 3339 的 Z / ±hh:mm)时优先按其自身;
+/// 朴素写法(2026-03-10 09:00 等)按 source 时区解释——None 即本机。
+/// 恰逢夏令时回拨产生两个同读时刻时取较早者;跳变导致不存在的时刻如实报错。
+pub fn parse_in_zone(s: &str, source: Option<Tz>) -> Result<Moment, String> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Err(t!("Enter a date and time", "请输入日期时间").to_string());
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
+        return Ok(Moment {
+            unit: Unit::Millis,
+            ms: dt.timestamp_millis(),
+        });
+    }
+    const NAIVE: [&str; 8] = [
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y/%m/%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y/%m/%d %H:%M",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d",
+        "%Y/%m/%d",
+    ];
+    for fmt in NAIVE {
+        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(s, fmt) {
+            let ms = match source {
+                Some(tz) => match tz.from_local_datetime(&naive) {
+                    chrono::LocalResult::Single(d) => d.timestamp_millis(),
+                    chrono::LocalResult::Ambiguous(a, _) => a.timestamp_millis(),
+                    chrono::LocalResult::None => {
+                        return Err(t!(
+                            "That wall-clock time does not exist in this zone (DST gap)",
+                            "该墙上时刻在此时区不存在(夏令时跳变)"
+                        )
+                        .to_string())
+                    }
+                },
+                None => local_or_utc(&naive),
+            };
+            return Ok(Moment {
+                unit: Unit::Millis,
+                ms,
+            });
+        }
+    }
+    Err(tf!(
+        "Cannot parse. Supported: {}",
+        "无法解析。支持:{} 等",
+        "2026-03-10 09:00 / 2026-03-10T09:00:00Z"
+    ))
+}
+
 /// 常用时区(chrono-tz,含 DST):展示顺序 = 本机之外最常用的几个
 pub fn zones() -> [(&'static str, &'static str, Tz); 6] {
     [
@@ -256,6 +323,36 @@ pub fn milestones() -> [(&'static str, &'static str, i64); 4] {
 }
 
 // ---------------------------------------------------------------- 单测
+
+#[cfg(test)]
+mod tz_tests {
+    use super::*;
+    use chrono::Timelike as _;
+
+    #[test]
+    fn parse_in_zone_interprets_wall_clock() {
+        let ny = zone_options()[5].2.unwrap();
+        // 纽约的 09:00 冬令时(UTC-5)= UTC 14:00
+        let m = parse_in_zone("2026-01-15 09:00", Some(ny)).unwrap();
+        let utc = Utc.timestamp_millis_opt(m.ms).single().unwrap();
+        assert_eq!(utc.hour(), 14);
+        // 同一墙上时间在夏令时(UTC-4)= UTC 13:00
+        let m = parse_in_zone("2026-07-15 09:00", Some(ny)).unwrap();
+        let utc = Utc.timestamp_millis_opt(m.ms).single().unwrap();
+        assert_eq!(utc.hour(), 13);
+        // 带时区后缀的输入优先按其自身,不受源时区影响
+        let m = parse_in_zone("2026-01-15T09:00:00Z", Some(ny)).unwrap();
+        let utc = Utc.timestamp_millis_opt(m.ms).single().unwrap();
+        assert_eq!(utc.hour(), 9);
+        // 本机(None)与 parse_input 的朴素路径一致
+        let a = parse_in_zone("2026-01-15 09:00", None).unwrap();
+        let b = parse_input("2026-01-15 09:00").unwrap();
+        assert_eq!(a.ms, b);
+        // 空与垃圾输入
+        assert!(parse_in_zone("", Some(ny)).is_err());
+        assert!(parse_in_zone("garbage", Some(ny)).is_err());
+    }
+}
 
 #[cfg(test)]
 mod tests {

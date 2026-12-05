@@ -905,6 +905,9 @@ pub struct TsTool {
     pub diff_b: String,
     /// 批量转换(批次135):每行一个时间戳
     pub batch_in: String,
+    /// 时区互转(批次137):源时区档(zone_options 下标,0=本机)+ 墙上时间输入
+    pub tz_zone: usize,
+    pub tz_in: String,
 }
 
 /// 键值行结果卡(名称 + mono 值 + 行尾复制图标):当前时间/换算结果/时区行/日期差
@@ -1059,6 +1062,43 @@ fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool, actions: &mut Vec<TabAction
                     .map(|(zh, en, tz)| (ui_kit::t!(en, zh).to_string(), ts::zone_string(m.ms, *tz)))
                     .collect();
                 kv_card(ui, "ts-zones", &zone_rows, actions);
+            }
+        }
+    });
+
+    // 时区互转(批次137):某时区的墙上时间 → 全时区对照。输入带 Z/±偏移的
+    // 优先按其自身;朴素写法按源时区解释(夏令时规则由 chrono-tz 处理)
+    tool_section(ui, &ui_kit::t!("Zone ↔ Zone", "时区互转"), |ui| {
+        let w = ui.available_width();
+        let zone_labels: Vec<&'static str> = ts::zone_options()
+            .iter()
+            .map(|(zh, en, _)| ui_kit::t!(en, zh))
+            .collect();
+        let source = ts::zone_options()[t.tz_zone.min(6)].2;
+        tool_row(ui, |ui| {
+            tool_select(ui, &ui_kit::t!("Source zone", "源时区"), "ts-tz-zone", &zone_labels, &mut t.tz_zone, 130.0);
+            let fw = ui.available_width();
+            theme::field_hint(ui, "ts-tz-in", &mut t.tz_in, fw, false, "2026-03-10 09:00");
+        });
+        let input = t.tz_in.trim().to_string();
+        if input.is_empty() {
+            return;
+        }
+        match ts::parse_in_zone(&input, source) {
+            Err(e) => {
+                ui.add_space(8.0);
+                tool_error(ui, &e);
+            }
+            Ok(m) => {
+                ui.add_space(8.0);
+                let mut rows: Vec<(String, String)> = vec![(
+                    ui_kit::t!("Local", "本机").to_string(),
+                    ts::local_string(m.ms),
+                )];
+                for (zh, en, tz) in ts::zones() {
+                    rows.push((ui_kit::t!(en, zh).to_string(), ts::zone_string(m.ms, tz)));
+                }
+                kv_card(ui, "ts-tz-out", &rows, actions);
             }
         }
     });
@@ -5895,6 +5935,8 @@ pub(crate) fn shot_fill(tb: &mut ToolboxTab, scene: &str) {
             tb.ts.diff_a = "2026-01-01 00:00:00".into();
             tb.ts.diff_b = "2026-12-31 23:59:59".into();
             tb.ts.batch_in = "1796309100\nabc\n1796309100000".into();
+            tb.ts.tz_zone = 5;
+            tb.ts.tz_in = "2026-03-10 09:00".into();
         }
         "toolbox-uuid" => {
             tb.uuid.count = "5".into();

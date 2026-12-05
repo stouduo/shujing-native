@@ -2190,12 +2190,11 @@ pub fn draw_backup_modal(app: &mut ShujingApp, ctx: &egui::Context) {
     if run && !st.running {
         app.run_backup();
     }
-    if close {
+    if close || modal.should_close() {
         if app.backup.as_ref().map(|b| b.running) != Some(true) {
             app.backup = None;
         }
     }
-    let _ = modal.should_close();
 }
 
 /// 插件处理弹窗:行集 JSON → WASM 插件(fuel 沙箱)→ 输出预览/保存
@@ -2329,12 +2328,11 @@ pub fn draw_plugin_modal(app: &mut ShujingApp, ctx: &egui::Context) {
     if save {
         app.save_plugin_output();
     }
-    if close {
+    if close || modal.should_close() {
         if app.plugin_run.as_ref().map(|x| x.running) != Some(true) {
             app.plugin_run = None;
         }
     }
-    let _ = modal.should_close();
 }
 
 /// 查询历史弹窗:过滤 + 列表(新在前),点击回填来源标签编辑器
@@ -2517,10 +2515,9 @@ pub fn draw_history_modal(app: &mut ShujingApp, ctx: &egui::Context) {
             .unwrap_or_default();
         app.open_query_history(&tid);
     }
-    if close {
+    if close || modal.should_close() {
         app.query_history = None;
     }
-    let _ = modal.should_close();
 }
 
 
@@ -2924,10 +2921,9 @@ pub fn draw_plugin_manager_modal(app: &mut ShujingApp, ctx: &egui::Context) {
             });
         }
     }
-    if close {
+    if close || modal.should_close() {
         app.plugin_manager_open = false;
     }
-    let _ = modal.should_close();
 }
 
 pub fn draw_transfer_modal(app: &mut ShujingApp, ctx: &egui::Context) {
