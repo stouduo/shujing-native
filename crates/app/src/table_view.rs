@@ -6429,6 +6429,16 @@ impl eframe::App for ShujingApp {
         if !modal_open
             && !transient_editing
             && ctx.input(|i| i.key_pressed(egui::Key::F) && i.modifiers.command)
+            // 焦点目标必须真实存在:筛选框只在表页工具栏渲染。活动标签不是表页
+            // (查询/结构/工具/空态)时 request_focus 指向本帧不存在的 widget,
+            // Memory::end_pass 的死人开关对"本帧刚获得"的焦点网开一面,悬空焦点
+            // 随 a11y 更新发出,accesskit_consumer 对"焦点不在节点表"直接 panic
+            // (真机 accesskit_macos 用同款 consumer——读屏/AX 查询在场时,
+            // 在查询页按 ⌘F 必闪退)。
+            && matches!(
+                self.tabs.get(self.active_tab).map(|t| &t.kind),
+                Some(TabKind::Table(_))
+            )
         {
             ctx.memory_mut(|m| m.request_focus(egui::Id::new("table-filter")));
         }

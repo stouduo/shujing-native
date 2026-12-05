@@ -5162,6 +5162,191 @@ fn tabbar_overflow_shows_no_scrollbar() {
     );
 }
 
+/// 快捷键巡检:全部全局快捷键 × 关键状态逐一真实按键(2026-12-05 用户报告
+/// "快捷键会导致进程崩溃"且无崩溃报告——panic 必留 .ips,更像卡死后强退或
+/// 某条未审计路径 panic;本测试把"任何状态按任何全局快捷键都必须活着"钉死,
+/// 任何 panic/索引越界直接测试红)。处理端(table_view 全局键表)增删键须同步。
+#[test]
+fn shortcut_sweep_never_kills_the_app() {
+    use crate::app::TabKind;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let sweep: &[(&str, egui::Key, bool, bool)] = &[
+        ("⌘T", egui::Key::T, true, false),
+        ("⌘N", egui::Key::N, true, false),
+        ("⌘W", egui::Key::W, true, false),
+        ("⌘R", egui::Key::R, true, false),
+        ("⌘S", egui::Key::S, true, false),
+        ("⌘A", egui::Key::A, true, false),
+        ("⌘C", egui::Key::C, true, false),
+        ("⌘F", egui::Key::F, true, false),
+        ("⌘P", egui::Key::P, true, false),
+        ("⇧⌘F", egui::Key::F, true, true),
+        ("⌘1", egui::Key::Num1, true, false),
+        ("⌘5", egui::Key::Num5, true, false),
+        ("⌘9", egui::Key::Num9, true, false),
+    ];
+    let mut fire = |h: &mut egui_kittest::Harness<ShujingApp>,
+                    key: egui::Key,
+                    cmd: bool,
+                    shift: bool| {
+        let m = egui::Modifiers {
+            command: cmd,
+            shift,
+            ..Default::default()
+        };
+        // i.modifiers 来自 RawInput 每帧的 modifiers 字段(0.31 无 ModifiersChanged
+        // 事件),必须先设它,处理端读的 i.modifiers.command/shift 才是真
+        h.input_mut().modifiers = m;
+        h.input_mut()
+            .events
+            .push(egui::Event::Key { key, pressed: true, repeat: false, modifiers: m, physical_key: None });
+        h.step();
+        h.input_mut()
+            .events
+            .push(egui::Event::Key { key, pressed: false, repeat: false, modifiers: m, physical_key: None });
+        // 松开还原修饰键,避免残留 command 污染后续普通按键
+        h.input_mut().modifiers = egui::Modifiers::default();
+        h.step();
+        h.step();
+    };
+    let esc = |h: &mut egui_kittest::Harness<ShujingApp>| fire(h, egui::Key::Escape, false, false);
+    let sweep_all = |h: &mut egui_kittest::Harness<ShujingApp>| {
+        for (_, k, cmd, shift) in sweep.iter().copied() {
+            fire(h, k, cmd, shift);
+            // 快捷键可能开了弹窗(⌘N/⌘P/⇧⌘F):关掉,让下一键回归基础态
+            esc(h);
+            h.run_steps(2);
+        }
+    };
+    let alive = |h: &mut egui_kittest::Harness<ShujingApp>| {
+        h.run_steps(3);
+        let _ = &h.state().tabs;
+    };
+
+    // —— 场景一:常规状态——两个表标签,活动标签带未保存修改 ——
+    let mut app = full_app("role");
+    app.tabs.push(stub_tab("巡检第二标签", "sweep_second_table"));
+    if let Some(TabKind::Table(tt)) = app.tabs.get_mut(0).map(|t| &mut t.kind) {
+        tt.changes.push((0usize, "col".to_string(), Some("v".to_string())));
+    }
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1000.0, 700.0))
+        .with_pixels_per_point(2.0)
+        .with_step_dt(1.0 / 60.0)
+        .build_eframe(|cc| {
+            let mut app = app;
+            app.auto_connect_done = true;
+            ShujingApp::apply_fonts(&cc.egui_ctx);
+            crate::theme::set_dark(true);
+            app
+        });
+    harness.run_steps(8);
+    // ⌘F 功能面:表页激活时聚焦筛选框(修复回归:门加严后别把功能阉了)。
+    // 类型进筛选框,断言节点值出现——焦点不在框里时字不会落到它身上
+    fire(&mut harness, egui::Key::F, true, false);
+    harness.run_steps(2);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("role".into()));
+    harness.run_steps(2);
+    let filter_focused = harness
+        .query_all_by(|n: &egui_kittest::kittest::Node| {
+            n.value().as_deref() == Some("role")
+        })
+        .next()
+        .is_some();
+    assert!(filter_focused, "表页 ⌘F 后输入应落到筛选框(节点值=role)");
+    // 清掉筛选词再进正式巡检
+    fire(&mut harness, egui::Key::A, true, false);
+    fire(&mut harness, egui::Key::Delete, false, false);
+    harness.run_steps(2);
+    sweep_all(&mut harness);
+    alive(&mut harness);
+    // ⌘P 快速打开弹窗开着时再扫一遍(弹窗应拦住全局键,且弹窗自身不能崩)
+    fire(&mut harness, egui::Key::P, true, false);
+    harness.run_steps(2);
+    sweep_all(&mut harness);
+    alive(&mut harness);
+    esc(&mut harness);
+    // ⌘W 关脏标签 → 确认弹窗(pending)→ 弹窗下再扫一遍 → 确认丢弃 → 标签关闭
+    fire(&mut harness, egui::Key::W, true, false);
+    harness.run_steps(2);
+    assert!(
+        harness.state().pending.is_some(),
+        "前置:⌘W 关脏标签应弹未保存确认"
+    );
+    sweep_all(&mut harness);
+    alive(&mut harness);
+    // 重新触发并确认丢弃(上面巡检的 Esc 已把弹窗按取消处理)
+    let before_close = harness.state().tabs.len();
+    fire(&mut harness, egui::Key::W, true, false);
+    harness.run_steps(2);
+    harness.get_by_label("丢弃并继续").simulate_click();
+    harness.run_steps(3);
+    assert_eq!(
+        harness.state().tabs.len(),
+        before_close - 1,
+        "确认丢弃后应恰好关掉一个标签"
+    );
+    // 逐个 ⌘W 关到空(剩余都是干净标签,直接关;上限防死循环)
+    for _ in 0..10 {
+        if harness.state().tabs.is_empty() {
+            break;
+        }
+        fire(&mut harness, egui::Key::W, true, false);
+        harness.run_steps(2);
+    }
+    assert!(harness.state().tabs.is_empty(), "⌘W 应能关掉所有标签");
+    let has_empty_state = |h: &egui_kittest::Harness<ShujingApp>, label: &str| h
+        .query_all_by(|n: &egui_kittest::kittest::Node| {
+            n.label().as_deref() == Some(label) || n.value().as_deref() == Some(label)
+        })
+        .next()
+        .is_some();
+    assert!(
+        has_empty_state(&harness, "没有打开的标签"),
+        "关光标签后应显示空态"
+    );
+    // —— 空态下全快捷键 ×2 轮(⌘W/⌘R/⌘S/⌘1-9 都有 is_empty/len 门,这里钉死)——
+    sweep_all(&mut harness);
+    sweep_all(&mut harness);
+    alive(&mut harness);
+    // 空态 ⌘T 应开出查询标签
+    fire(&mut harness, egui::Key::T, true, false);
+    harness.run_steps(3);
+    assert_eq!(
+        harness.state().tabs.len(),
+        1,
+        "空态 ⌘T 应新建查询标签"
+    );
+
+    // —— 场景二:工具页激活态(活动标签不是表/查询/结构,⌘R/⌘S 走动作通道的
+    // 查找失败路径)——
+    let mut app2 = full_app("role");
+    app2.tabs = vec![Tab {
+        id: "tool-sweep".into(),
+        title: "时间".into(),
+        kind: TabKind::Tool(crate::toolbox::Tool::Timestamp),
+    }];
+    app2.active_tab = 0;
+    let mut harness2 = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1000.0, 700.0))
+        .with_pixels_per_point(2.0)
+        .with_step_dt(1.0 / 60.0)
+        .build_eframe(|cc| {
+            let mut app = app2;
+            app.auto_connect_done = true;
+            ShujingApp::apply_fonts(&cc.egui_ctx);
+            crate::theme::set_dark(true);
+            app
+        });
+    harness2.run_steps(8);
+    sweep_all(&mut harness2);
+    sweep_all(&mut harness2);
+    alive(&mut harness2);
+}
+
 #[test]
 fn tab_close_button_works() {
     // 用真实 eframe::App::update 路径(draw_app 不含 update 的弹窗/快捷键块)
