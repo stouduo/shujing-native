@@ -5070,6 +5070,98 @@ fn tabbar_autoscroll_is_instant() {
     );
 }
 
+/// 标签溢出时不再画横向滚动条(用户要求:太丑,隐藏);滚轮横滚照常可用。
+/// 像素级检测:标签条底带(贴底的激活下划线/分隔线之上那 4 个逻辑行,标签文字
+/// 降部够不到)只允许是标签条底色——滚动条的把手/轨道无论静止态(指针在窗外,
+/// 半透明细条)还是激活态(指针悬在标签条上,变宽变亮)都会在这里留下成片的
+/// 非底色像素;占位的实心滚动条则整条落在这一带。窗口取标签视口内的一段,
+/// 两侧避开侧栏与固定的「全部标签」。检测手段先在带滚动条的旧实现上跑红过
+/// (两态各 ~1900px;改回"按需可见/始终可见"的变体 ~2600px),再用它的绿。
+#[test]
+fn tabbar_overflow_shows_no_scrollbar() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = full_app("role");
+    for i in 0..10 {
+        app.tabs.push(stub_tab(
+            &format!("溢出标签 {i}"),
+            &format!("overflow_table_{i}"),
+        ));
+    }
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1000.0, 700.0))
+        .with_pixels_per_point(2.0)
+        .with_step_dt(1.0 / 60.0)
+        .build_eframe(|cc| {
+            let mut app = app;
+            app.auto_connect_done = true;
+            ShujingApp::apply_fonts(&cc.egui_ctx);
+            crate::theme::set_dark(true);
+            app
+        });
+    // 底带里的非底色像素数。带滚动条的实现在这里画出近两千像素(把手落在窗口内的
+    // ~320px × 6 行)
+    let stray = |img: &image::RgbaImage| -> usize {
+        let ppp = 2.0f32;
+        let bar_bottom = CHROME_TOP + ui_kit::theme::tabbar_h() - 1.0;
+        let bg = crate::theme::c().chrome;
+        let mut n = 0;
+        for y in ((bar_bottom - 6.0) * ppp) as u32..((bar_bottom - 2.0) * ppp) as u32 {
+            for x in (300.0 * ppp) as u32..(850.0 * ppp) as u32 {
+                let px = img.get_pixel(x, y);
+                if (0..3).any(|c| px[c].abs_diff(bg[c]) > 2) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    // 静止态:指针不在窗口内;滚动条显隐带淡入动画,多跑几十帧等它完全显示
+    harness.run_steps(40);
+    let dormant = stray(&harness.render().expect("render 失败"));
+    // 激活态:指针悬在标签条上沿(标签矩形之外、滚动区之内,不触发标签悬停底色)
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(egui::pos2(600.0, CHROME_TOP + 2.0)));
+    harness.run_steps(20);
+    let hovered = stray(&harness.render().expect("render 失败"));
+    let _ = std::fs::create_dir_all("/tmp/shujing_ui");
+    harness
+        .render()
+        .expect("render 失败")
+        .save("/tmp/shujing_ui/tabbar_overflow.png")
+        .expect("保存 PNG 失败");
+
+    let off = || {
+        f32::from_bits(table_view::TABBAR_OFFSET_X.load(std::sync::atomic::Ordering::Relaxed))
+    };
+    // 前置:标签栏确实溢出(滚轮能改变偏移)——隐藏的是滚动条,横滚本身不能丢
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(egui::pos2(500.0, 19.0 + CHROME_TOP)));
+    harness.step();
+    let before = off();
+    harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -120.0),
+        modifiers: Default::default(),
+    });
+    harness.step();
+    harness.step();
+    assert!(
+        off() > before + 50.0,
+        "前置:标签栏应溢出且滚轮可横滚(before={before}, after={})",
+        off()
+    );
+
+    // 余量留给将来字体降部下探(现为 0:文字墨迹止于底带上方 0.5px)
+    assert!(
+        dormant < 150 && hovered < 150,
+        "溢出标签栏的底带出现滚动条像素(静止态 {dormant}px / 悬停态 {hovered}px)——滚动条应隐藏"
+    );
+}
+
 #[test]
 fn tab_close_button_works() {
     // 用真实 eframe::App::update 路径(draw_app 不含 update 的弹窗/快捷键块)

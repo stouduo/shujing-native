@@ -18,8 +18,6 @@ use shujing_core::Service;
 /// 诊断:数据网格外层横向滚动偏移(kittest 行为测试读取)
 /// 标签栏横向滚动偏移的每帧镜像(测试断言"滚轮后是否快速停稳"用;AtomicF32 不可用走 bits)
 pub static TABBAR_OFFSET_X: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-/// 标签栏是否横向溢出(=悬浮滚动条可见)。手势登记的底部排除带只在此时生效,
-/// 否则无溢出时标签底缘 7px 成了永久手势死区
 /// 标签点击诊断日志(常开):追加写 ~/shujing_tab_debug.log,超 512KB 自动重开。
 /// 用于真机"点了没反应"问题的数据采集(kittest 无法复现真实输入状态时)。
 fn tab_dbg(msg: String) {
@@ -48,8 +46,6 @@ fn tab_dbg(msg: String) {
     }
 }
 
-pub static TABBAR_OVERFLOW: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
 pub static LAST_HSCROLL_X: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 /// 取 Redis 标签的 (连接, service, 事件通道);非 Redis 标签返回 None
@@ -534,9 +530,8 @@ pub(crate) fn draw_tabs(app: &mut ShujingApp, ctx: &egui::Context) {
             bottom: 0,
         }))
         .show(ctx, |ui| {
-            // 标签溢出时给一条可见的细横向滚动条:只有滚轮的话,鼠标用户很难发现
-            // 末尾的“全部标签/＋”。悬浮细条不占标签高度。
-            ui_kit::scroll::floating_thin_scroll(ui);
+            // 滚动条隐藏(悬浮细条观感差,用户要求去掉):溢出时被右缘裁切的半个标签
+            // 就是提示,滚轮/触控板横滑照常可滚;「全部标签」固定在右侧,不依赖滚动条
             // 单向滚动区合并滚轮的 y 分量到 x(默认 false 时横向区无视纯 y 滚轮);
             // native 直改 offset 的路径零动画,配合上面的 smooth=raw 覆写=一步到位
             ui.style_mut().always_scroll_the_only_direction = true;
@@ -574,7 +569,7 @@ pub(crate) fn draw_tabs(app: &mut ShujingApp, ctx: &egui::Context) {
                 // 关键:标签栏本身必须由 tab 自己处理拖拽排序,
                 // 不能让 ScrollArea 把“按下+轻微移动”吞成拖拽滚动,否则点击/关闭/右键会间歇失效。
                 .drag_to_scroll(false)
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(&mut tabs_ui, |ui| {
                     // 鼠标滚轮在标签栏上 = 横向滚动;必须判断指针是否真的在标签栏内,
                     // 否则滚表格时标签栏也会跟着横滚。
@@ -677,23 +672,15 @@ pub(crate) fn draw_tabs(app: &mut ShujingApp, ctx: &egui::Context) {
                             // 重命名中的标签豁免(点击输入框定位光标,不该激活引发滚入瞬跳)。
                             if !renaming_now && (primary_pressed_now || middle_pressed_now) {
                                 if let Some(pp) = press_origin {
-                                    // 底部 7px 只在滚动条可见(溢出)时让给它;浮层打开时不登记
-                                    let band_ok = !TABBAR_OVERFLOW.load(
-                                        std::sync::atomic::Ordering::Relaxed,
-                                    ) || pp.y <= tab_rect.bottom() - 7.0;
+                                    // 浮层打开时不登记
                                     let in_rect = tab_rect.contains(pp);
-                                    if in_rect && !band_ok {
-                                        tab_dbg(format!("press {pp:?} tab{i} BLOCK:scrollbar-band"));
-                                    } else if in_rect && !bg_layer(ui.ctx(), pp) {
+                                    if in_rect && !bg_layer(ui.ctx(), pp) {
                                         tab_dbg(format!(
                                             "press {pp:?} tab{i} BLOCK:layer={:?}",
                                             ui.ctx().memory(|m| m.layer_id_at(pp))
                                         ));
                                     }
-                                    if in_rect
-                                        && band_ok
-                                        && bg_layer(ui.ctx(), pp)
-                                    {
+                                    if in_rect && bg_layer(ui.ctx(), pp) {
                                         let close_rect = egui::Rect::from_center_size(
                                             egui::pos2(
                                                 tab_rect.right() - 16.0,
@@ -834,10 +821,6 @@ pub(crate) fn draw_tabs(app: &mut ShujingApp, ctx: &egui::Context) {
                 });
             TABBAR_OFFSET_X.store(
                 scroll_out.state.offset.x.to_bits(),
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            TABBAR_OVERFLOW.store(
-                scroll_out.content_size.x > scroll_out.inner_rect.width() + 0.5,
                 std::sync::atomic::Ordering::Relaxed,
             );
             // 固定右侧控件:“全部标签”。新建查询只有顶部工具栏那一个入口(⌘T),
@@ -2246,7 +2229,7 @@ pub(crate) fn draw_table_view(
                     .drag_to_scroll(false)
                     .auto_shrink([false, false])
                     // 常驻横向滚动条:即便没有溢出也显示,用户能明确知道表格可横向滚动
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width().max(desired_w));
                         // 注:数据网格的“按住拖动平移”手势已移除——按住数据格拖动现在是
@@ -3252,7 +3235,7 @@ fn draw_data_table(
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
         .vscroll(true)
         .drag_to_scroll(false)
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded);
     // 行是虚拟化的(滚出视口的不渲染),键盘移到的行靠表格自己的"滚到第 N 行"进视野:
     // 逐格移动刚好露出即可,翻页/首尾跳转居中
     let builder = match reveal {
