@@ -270,7 +270,7 @@ impl ShujingApp {
                     }
                     let color = if active { p.text } else { p.text2 };
                     ui.painter().text(
-                        egui::pos2(trect.left() + 44.0, trect.center().y),
+                        egui::pos2(trect.left() + 60.0, trect.center().y),
                         egui::Align2::LEFT_CENTER,
                         name,
                         egui::FontId::proportional(theme::fs_px(12.0)),
@@ -343,7 +343,7 @@ impl ShujingApp {
                             );
                             let w = name_g.size().x;
                             ui.painter().galley(
-                                egui::pos2(rect.left() + 30.0, rect.center().y - name_g.size().y / 2.0),
+                                egui::pos2(rect.left() + 44.0, rect.center().y - name_g.size().y / 2.0),
                                 name_g,
                                 p.text2,
                             );
@@ -356,7 +356,7 @@ impl ShujingApp {
                         );
                         ui.painter().galley(
                             egui::pos2(
-                                rect.left() + 30.0 + name_w + 6.0,
+                                rect.left() + 44.0 + name_w + 6.0,
                                 rect.center().y - cnt_g.size().y / 2.0,
                             ),
                             cnt_g,
@@ -468,7 +468,7 @@ impl ShujingApp {
             _ if online => p.green,
             _ => p.dot_off,
         };
-        painter.circle_filled(egui::pos2(rect.left() + 14.0, rect.center().y), 4.0, dot);
+        painter.circle_filled(egui::pos2(rect.left() + 30.0, rect.center().y), 4.0, dot);
         // 同一行里不同字号的文字统一按基线排,而不是各自垂直居中
         let baseline = rect.center().y + 5.0;
         let name_font = theme::bold(theme::fs_conn());
@@ -480,18 +480,18 @@ impl ShujingApp {
             c.name.clone(),
             name_font,
             Color32::PLACEHOLDER,
-            (rect.width() - 78.0).max(60.0),
+            (rect.width() - 92.0).max(60.0),
         );
         painter.galley(
             egui::pos2(
-                rect.left() + 26.0,
+                rect.left() + 44.0,
                 baseline - icons::baseline_top(&name_galley, theme::fs_conn()),
             ),
             name_galley.clone(),
             if online { p.text } else { p.text2 },
         );
         // 名字右侧的徽标链(权限 chip / SQLite 徽标):x 依次右移,避免互相压字
-        let mut badge_x = rect.left() + 26.0 + name_galley.size().x + 6.0;
+        let mut badge_x = rect.left() + 44.0 + name_galley.size().x + 6.0;
         let perm = c.perm();
         if perm != shujing_core::Perm::Full {
             let (label, width) = if perm == shujing_core::Perm::ReadOnly {

@@ -48,11 +48,12 @@ pub fn draw_mqtt_view(
             theme::form_row(ui, ui_kit::t!("Topic", "主题"), |ui| {
                 // form_row 的控件区是竖排布局:多控件要自己包一层横向
                 ui.horizontal(|ui| {
+                    // 与消息体同宽(380):同一表单里两行输入框宽窄不一看着散
                     theme::field_hint(
                         ui,
                         &format!("mqtt-topic-{tab_id}"),
                         &mut m.pub_topic,
-                        320.0,
+                        380.0,
                         false,
                         ui_kit::t!("e.g. sensor/temperature", "如 sensor/temperature"),
                     );
@@ -64,12 +65,11 @@ pub fn draw_mqtt_view(
             });
             ui.add_space(6.0);
             theme::form_row(ui, ui_kit::t!("Payload", "消息体"), |ui| {
-                // 输入框限宽:吃满 available_width 会把发布按钮挤到屏外(宽窗下
-                // 消息体框横贯 1400px,和 320px 的主题框也不成比例)。按钮紧跟
-                // 输入框,不再单独一行贴最右。
+                // 输入框与主题框同宽(380):吃满 available_width 会把发布按钮挤到
+                // 屏外,宽窄不一也散。按钮用 field_h 同高,底缘不探出输入框。
                 ui.horizontal(|ui| {
                     let btn_w = 78.0f32;
-                    let w = (ui.available_width() - btn_w - 12.0).clamp(160.0, 460.0);
+                    let w = (ui.available_width() - btn_w - 12.0).clamp(160.0, 380.0);
                     theme::field_hint(
                         ui,
                         &format!("mqtt-payload-{tab_id}"),
@@ -81,15 +81,19 @@ pub fn draw_mqtt_view(
                     let can = !m.sending
                         && !m.pub_topic.trim().is_empty()
                         && !m.pub_payload.is_empty();
+                    let label = if m.sending {
+                        ui_kit::t!("Sending…", "发送中…")
+                    } else {
+                        ui_kit::t!("Publish", "发布")
+                    };
                     let send = ui.add_enabled_ui(can, |ui| {
-                        theme::button(
+                        theme::button_ex(
                             ui,
-                            if m.sending {
-                                ui_kit::t!("Sending…", "发送中…")
-                            } else {
-                                ui_kit::t!("Publish", "发布")
-                            },
+                            &label,
+                            None,
                             theme::BtnKind::Primary,
+                            theme::field_h(),
+                            None,
                         )
                     });
                     if send.inner.clicked() {
