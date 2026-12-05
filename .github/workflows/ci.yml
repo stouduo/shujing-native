@@ -6,14 +6,27 @@ on:
   pull_request:
   workflow_dispatch:
 
+# 同分支连推时取消还没跑完的旧 run:迭代期连发多 commit 不用排队等过时结果
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # rust-cache 不缓存 incremental 产物;关掉让 target 更小、缓存上传/下载更快
+  CARGO_INCREMENTAL: 0
+
 jobs:
   test-macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install cmake (rdkafka vendored build)
-        run: brew install cmake
+      # 依赖/产物缓存:首次 miss(耗时与旧持平,回填缓存),此后命中大幅提速
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Install cmake (rdkafka vendored build; 镜像自带时跳过)
+        run: command -v cmake || brew install cmake
       - name: Test (workspace, full features)
         run: cargo test --workspace
       - name: Test lean core (mcp/cli feature set)
@@ -24,6 +37,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Install build deps
         # librdkafka vendored 构建需要 curl/zlib 头文件
         run: sudo apt-get update && sudo apt-get install -y cmake build-essential pkg-config libcurl4-openssl-dev zlib1g-dev
@@ -40,5 +56,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Check
         run: cargo check --workspace
