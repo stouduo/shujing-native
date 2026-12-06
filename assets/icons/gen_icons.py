@@ -194,9 +194,15 @@ def parse_path(d):
                 cur, start, closed = [], start, True
                 continue
         else:
+            # 隐式重复:同命令的后续参数组(peek_cmd 没吃到字母)
             c.skip()
-            if c.i >= len(c.s) or cmd is None or cmd in "Zz":
+            if c.i >= len(c.s) or cmd is None:
                 break
+            if cmd in "Zz":
+                # SVG 规范:Z/z 后跟裸数字 = 隐式 moveto 开新子路径,大小写随 Z/z
+                # (此前直接 break,后面的子路径被静默丢弃)
+                cmd = "M" if cmd == "Z" else "m"
+            # 其余情况:隐式重复,保持 cmd 原样落到下方处理(多点折线全靠这条)
         closed = False
         rel = cmd.islower()
         C = cmd.upper()

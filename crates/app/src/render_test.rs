@@ -3025,11 +3025,19 @@ fn sidebar_context_menus_are_layered() {
         );
     h.run_steps(6);
 
-    // 行位置(shell_app 夹具、标准密度):工具箱行(28+6)在搜索框上方,行位 +34
+    // 行 Y 由 debug 登记的 sidebar_rows 提供(x=150 是列内位置,由网格钉住)
+    let (conn_rect, db_cy, table_cy) = {
+        let a = h.state().borrow();
+        (
+            sidebar_row_rect(&a.sidebar_rows, "conn", 0),
+            sidebar_row_rect(&a.sidebar_rows, "db", 0).center().y,
+            sidebar_row_rect(&a.sidebar_rows, "table", 0).center().y,
+        )
+    };
     let (conn_row, db_row, table_row) = (
-        egui::pos2(150.0, 136.0),
-        egui::pos2(150.0, 164.0),
-        egui::pos2(150.0, 264.0),
+        egui::pos2(150.0, conn_rect.center().y),
+        egui::pos2(150.0, db_cy),
+        egui::pos2(150.0, table_cy),
     );
     // 表节点
     right_click_at(&mut h, table_row);
@@ -3068,7 +3076,7 @@ fn sidebar_context_menus_are_layered() {
     key_once(&mut h, egui::Key::Escape, plain);
     assert!(!menu_has(&h, "编辑连接…"), "Esc 应关掉菜单");
     // 正好点在名字上也一样出菜单(名字是行内上层控件,菜单只挂整行时这里会点不出来)
-    right_click_at(&mut h, egui::pos2(60.0, 136.0));
+    right_click_at(&mut h, egui::pos2(60.0, conn_rect.center().y));
     for keep in ["新建查询", "导入 SQL 文件…", "编辑连接…"] {
         assert!(menu_has(&h, keep), "右键点在连接名上应出同一个菜单,缺:{keep}");
     }
@@ -3161,8 +3169,13 @@ fn middleware_conn_menu_offers_no_sql_entries() {
                 cell,
             );
         h.run_steps(6);
-        // 点在行内空白处(名字右侧)
-        right_click_at(&mut h, egui::pos2(150.0, 136.0));
+        // 点在行内空白处(名字右侧);行 Y 运行时取
+        let cy = {
+            let a = h.state().borrow();
+            sidebar_row_rect(&a.sidebar_rows, "conn", 0).center().y
+        };
+        let pos = egui::pos2(150.0, cy);
+        right_click_at(&mut h, pos);
         for keep in ["断开连接", "刷新", "编辑连接…", "删除连接…"] {
             assert!(menu_has(&h, keep), "{name}:连接右键菜单应有:{keep}");
         }
@@ -3490,8 +3503,13 @@ fn mongo_collection_menu_offers_no_sql_entries() {
             cell,
         );
     h.run_steps(6);
-    // 行位置(标准密度):连接行 136,库头 164,集合行 192 起(+34 工具箱行)
-    right_click_at(&mut h, egui::pos2(150.0, 206.0));
+    // 集合行 Y 运行时取(首个 table 行)
+    let cy = {
+        let a = h.state().borrow();
+        sidebar_row_rect(&a.sidebar_rows, "table", 0).center().y
+    };
+    let pos = egui::pos2(150.0, cy);
+    right_click_at(&mut h, pos);
     for keep in ["表结构", "复制表名"] {
         assert!(menu_has(&h, keep), "MongoDB 集合行右键菜单应有:{keep}");
     }
@@ -5864,8 +5882,13 @@ fn sidebar_async_insert_no_wrong_target() {
         );
     harness.run_steps(6);
     let tabs_before = harness.state().borrow().tabs.len();
-    // 在 archive 行上按下(坐标由 [calib] 插桩校准)
-    let pos = egui::pos2(110.0, 209.0); // [calib] 插桩实测 archive 行中心(批次128 +34 工具箱行)
+    // 在 archive 行上按下(Y 运行时取;archive 是收起库,登记为 dbcol;
+    // 按压期间表列表异步到达会把 archive 推下去,这正是被测行为)
+    let cy = {
+        let a = harness.state().borrow();
+        sidebar_row_rect(&a.sidebar_rows, "dbcol", 0).center().y
+    };
+    let pos = egui::pos2(110.0, cy);
     harness.input_mut().events.push(egui::Event::PointerMoved(pos));
     harness.step();
     harness.input_mut().events.push(egui::Event::PointerButton {
@@ -7413,6 +7436,16 @@ fn double_click_at<S>(h: &mut egui_kittest::Harness<'_, S>, pos: egui::Pos2) {
 }
 
 /// 右键(按下/释放 → 弹出右键菜单)
+/// 从 debug 登记的侧栏行矩形取第 idx 个 kind 行(手写像素坐标会随间距漂移)。
+/// 只取行 Y 会漂的部分;x 是列内位置(网格钉住),调用方按需保留原值
+fn sidebar_row_rect(rows: &[crate::sidebar::SidebarRow], kind: &str, idx: usize) -> egui::Rect {
+    rows.iter()
+        .filter(|r| r.kind == kind)
+        .nth(idx)
+        .unwrap_or_else(|| panic!("找不到第 {idx} 个 {kind} 行矩形(需 debug 构建登记)"))
+        .rect
+}
+
 fn right_click_at<S>(h: &mut egui_kittest::Harness<'_, S>, pos: egui::Pos2) {
     h.input_mut().events.push(egui::Event::PointerMoved(pos));
     h.step();
@@ -11642,7 +11675,12 @@ fn render_sidebar_menus() {
             app,
         );
     h.run_steps(6);
-    right_click_at(&mut h, egui::pos2(150.0, 206.0));
+    let cy = {
+        let a = h.state().borrow();
+        sidebar_row_rect(&a.sidebar_rows, "table", 0).center().y
+    };
+    let pos = egui::pos2(150.0, cy);
+    right_click_at(&mut h, pos);
     h.run_steps(40);
     std::fs::create_dir_all("/tmp/shujing_ui");
     h.render()
@@ -14808,6 +14846,79 @@ fn command_palette_selection_resets_on_query() {
     assert!(
         !has(&harness, "断开 dramato-dev"),
         "「断开 …」不含「连接」,应被过滤"
+    );
+}
+
+/// IME 组字中按 Esc = 取消组字,不得关弹窗;组字结束(Commit)后 Esc 才关闭。
+/// 护栏在 update 入口整帧剥掉组字中的 Escape 事件(⌘K/⌘P/各弹窗共用)。
+#[test]
+fn ime_composition_esc_keeps_palette_open() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1000.0, 700.0))
+        .with_pixels_per_point(2.0)
+        .with_step_dt(1.0 / 60.0)
+        .build_eframe(|cc| {
+            let mut app = full_app("role");
+            app.auto_connect_done = true;
+            ShujingApp::apply_fonts(&cc.egui_ctx);
+            crate::theme::set_dark(true);
+            app
+        });
+    harness.run_steps(8);
+    let fire = |h: &mut egui_kittest::Harness<ShujingApp>, key: egui::Key, cmd: bool| {
+        let m = egui::Modifiers { command: cmd, ..Default::default() };
+        h.input_mut().modifiers = m;
+        h.input_mut()
+            .events
+            .push(egui::Event::Key { key, pressed: true, repeat: false, modifiers: m, physical_key: None });
+        h.step();
+        h.input_mut()
+            .events
+            .push(egui::Event::Key { key, pressed: false, repeat: false, modifiers: m, physical_key: None });
+        h.input_mut().modifiers = egui::Modifiers::default();
+        h.step();
+        h.step();
+    };
+    let esc = |h: &mut egui_kittest::Harness<ShujingApp>| {
+        for pressed in [true, false] {
+            h.input_mut()
+                .events
+                .push(egui::Event::Key { key: egui::Key::Escape, pressed, repeat: false, modifiers: Default::default(), physical_key: None });
+            h.step();
+        }
+    };
+    fire(&mut harness, egui::Key::K, true);
+    harness.run_steps(2);
+    assert!(harness.state().palette.is_some(), "⌘K 应打开命令面板");
+    // 组字中:preedit 活着,Esc 只取消组字,面板保持打开
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Ime(egui::ImeEvent::Preedit("ni".into())));
+    for pressed in [true, false] {
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Key { key: egui::Key::Escape, pressed, repeat: false, modifiers: Default::default(), physical_key: None });
+        harness.step();
+    }
+    harness.run_steps(2);
+    assert!(
+        harness.state().palette.is_some(),
+        "IME 组字中按 Esc 不应关闭命令面板"
+    );
+    // 组字结束(上屏):Esc 恢复关闭语义
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Ime(egui::ImeEvent::Commit("你好".into())));
+    harness.step();
+    esc(&mut harness);
+    harness.run_steps(2);
+    assert!(
+        harness.state().palette.is_none(),
+        "组字结束后 Esc 应照常关闭命令面板"
     );
 }
 

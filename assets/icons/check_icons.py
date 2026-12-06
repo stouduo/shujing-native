@@ -125,11 +125,62 @@ def compare(ref, me, overlay_png):
     return miss, extra
 
 
+def run_selftest(parser, tri):
+    """解析器/三角化行为断言(曾把 clickhouse 发成坏标,这里钉死关键语义)。"""
+    P = parser.parse_path
+    near = lambda a, b: abs(a - b) < 1e-6
+
+    # Z 后当前点复位:m-5 0 从子路径起点 (10,0) 起算 → (5,0)
+    subs = P("M10 0 L20 0 L20 10 Z m-5 0 L0 0")
+    assert len(subs) == 2 and near(subs[1][0][0], 5.0) and near(subs[1][0][1], 0.0), subs
+
+    # Z/z 后裸数字 = 隐式 moveto,大小写随 Z(绝对)/z(相对)
+    subs = P("M0 0 L10 0 Z 5 5")
+    assert near(subs[1][0][0], 5.0) and near(subs[1][0][1], 5.0), subs
+    # z(小写)后裸数字 = 相对 moveto,相对点是 Z 复位后的子路径起点 (0,0) → (15,5)
+    subs = P("M0 0 L10 0 z 15 5")
+    assert near(subs[1][0][0], 15.0) and near(subs[1][0][1], 5.0), subs
+
+    # S:反射上一条 C 的第二控制点;S 跟在 L 后不反射(控制点=当前点)
+    subs = P("M0 0 C5 5 10 10 15 15 S20 20 25 25")
+    # 反射后 C1=(20,20):二次采样中点 B(.5)=0.125·P0+0.375·C1+0.375·C2+0.125·P3=(20,20)
+    assert any(near(x, 20.0) and near(y, 20.0) for x, y in subs[0]), "S 反射"
+    subs = P("M0 0 L5 5 S10 10 15 15")
+    assert any(near(x, 8.125) and near(y, 8.125) for x, y in subs[0]), "S 不反射"
+
+    # T:反射上一条 Q 的控制点
+    subs = P("M0 0 Q5 5 10 0 T20 0")
+    # 反射 c = 2·(10,0)−(5,5) = (15,−5):中点 B(.5)=(15,−2.5)(与上一段的 (5,5) 对侧)
+    assert any(near(x, 15.0) and near(y, -2.5) for x, y in subs[0]), "T 反射"
+
+    # 紧凑弧参数:"011-1" 按单字符拆 = large 0 / sweep 1 / x 1 / y -1(相对)→ 终点 (21,19)
+    subs = P("M20 20 a1 1 0 011-1")
+    assert any(near(x, 21.0) and near(y, 19.0) for x, y in subs[0]), "紧凑弧参数"
+
+    # 非零绕三角化:带孔环面积 = 外 - 内;重叠子路径取并集(非偶奇抵消)
+    sq = lambda x, y, w, h: [(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)]
+    # 孔要反向绕(非零绕规则靠方向差挖孔;真实品牌标的孔也是反向子路径)
+    verts, idx = tri.triangulate_nonzero([sq(0, 0, 6, 6), sq(2, 2, 2, 2)[::-1]])
+    area = sum(
+        abs((verts[b][0] - verts[a][0]) * (verts[c][1] - verts[a][1])
+            - (verts[c][0] - verts[a][0]) * (verts[b][1] - verts[a][1])) / 2
+        for a, b, c in idx
+    )
+    assert near(area, 36.0 - 4.0), f"带孔环面积 {area}"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--parser", help="换一个 gen_icons.py(阳性对照用)")
     ap.add_argument("--only", help="只查这些 slug(逗号分隔)")
+    ap.add_argument("--selftest", action="store_true", help="只跑解析器行为断言(不渲染)")
     args = ap.parse_args()
+    parser = load(pathlib.Path(args.parser) if args.parser else HERE / "gen_icons.py", "gen_icons_x")
+    tri = load(HERE / "gen_dbicons.py", "gen_dbicons_x")
+    if args.selftest:
+        run_selftest(parser, tri)
+        print("selftest OK")
+        return
     parser = load(pathlib.Path(args.parser) if args.parser else HERE / "gen_icons.py", "gen_icons_x")
     tri = load(HERE / "gen_dbicons.py", "gen_dbicons_x")
     OUT.mkdir(exist_ok=True)

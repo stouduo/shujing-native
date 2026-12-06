@@ -6256,6 +6256,45 @@ impl eframe::App for ShujingApp {
         // raw(当帧真实滚轮量):鼠标滚轮一步到位;触控板小步进 raw≈smooth 手感不变。
         // 主键按住期间一律清零(按压中内容绝不能动);⌘/Ctrl+滚轮是缩放,不喂滚动。
         ui_kit::scroll::feed_raw_wheel(ctx);
+        // IME 组字中的 Esc = 「取消组字」,应用层整帧吞掉:macOS winit 组字时仍会把
+        // Esc 递给应用,egui::Modal 的 should_close 把它当关闭意图——⌘K/⌘P/各弹窗
+        // 会在组字取消的同时被连着关掉。组字状态自己记(egui 0.31 的 InputState 不
+        // 持有 preedit);Commit/Disabled 到达即结束。key_pressed 每次实时扫 events,
+        // 帧内剥掉即对全部消费方生效。
+        let ime_preedit = ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Ime(egui::ImeEvent::Preedit(_))))
+        });
+        let ime_ended = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Ime(egui::ImeEvent::Commit(_))
+                        | egui::Event::Ime(egui::ImeEvent::Disabled)
+                )
+            })
+        });
+        let ime_key = egui::Id::new("ime-composing");
+        if ime_preedit || ime_ended {
+            ctx.memory_mut(|m| {
+                let mut composing = m.data.get_temp::<bool>(ime_key).unwrap_or(false);
+                if ime_preedit {
+                    composing = true;
+                }
+                if ime_ended {
+                    composing = false;
+                }
+                m.data.insert_temp(ime_key, composing);
+            });
+        }
+        let ime_composing = ctx.memory(|m| m.data.get_temp::<bool>(ime_key).unwrap_or(false));
+        if ime_composing {
+            ctx.input_mut(|i| {
+                i.events
+                    .retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Escape, .. }))
+            });
+        }
         // 窗口标题与原型一致
         let title = "数镜".to_string();
         let cur = ctx.input(|i| i.viewport().title.clone());
