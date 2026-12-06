@@ -38,6 +38,8 @@ pub struct SidebarRow {
     pub kind: &'static str,
     pub depth: u8,
     pub rect: egui::Rect,
+    /// 连接行 = conn_id,其余为空(拖拽回归测试按它定位行矩形)
+    pub id: String,
 }
 
 
@@ -217,8 +219,25 @@ impl ShujingApp {
     /// release 是空函数
     #[cfg(debug_assertions)]
     fn note_row(&mut self, kind: &'static str, depth: u8, rect: egui::Rect) {
-        self.sidebar_rows.push(SidebarRow { kind, depth, rect });
+        self.sidebar_rows.push(SidebarRow {
+            kind,
+            depth,
+            rect,
+            id: String::new(),
+        });
     }
+    /// 连接行专用:多带 conn_id,拖拽回归测试按它读行矩形
+    #[cfg(debug_assertions)]
+    fn note_conn_row(&mut self, depth: u8, rect: egui::Rect, id: &str) {
+        self.sidebar_rows.push(SidebarRow {
+            kind: "conn",
+            depth,
+            rect,
+            id: id.to_string(),
+        });
+    }
+    #[cfg(not(debug_assertions))]
+    fn note_conn_row(&mut self, _depth: u8, _rect: egui::Rect, _id: &str) {}
     #[cfg(not(debug_assertions))]
     fn note_row(&mut self, _kind: &'static str, _depth: u8, _rect: egui::Rect) {}
 
@@ -324,13 +343,14 @@ impl ShujingApp {
                         self.open_tool_tab(tool);
                     }
                 }
-                ui.add_space(6.0);
             } else {
-                // 收起:不加间隔,紧跟其下的 add_space(10) 与旧布局逐像素一致
+                // 收起:不加间隔
             }
         }
 
-        ui.add_space(10.0);
+        // 顶层块(工具箱/分组/连接)之间统一 6pt。ScrollArea 外 item_spacing.y=6
+        // 会叠加在 add_space 上:这里 0 即 6;Area 内部(下方)已归零,值即实值
+        ui.add_space(0.0);
 
         // 底部栏(版本+主题)固定高度,滚动区让出空间
         let bottom_bar_h = 30.0;
@@ -378,7 +398,7 @@ impl ShujingApp {
                         let name_w = {
                             let name_g = ui.painter().layout_no_wrap(
                                 g.clone(),
-                                egui::FontId::proportional(theme::fs_px(11.0)),
+                                egui::FontId::proportional(theme::fs_px(12.0)),
                                 p.text2,
                             );
                             let w = name_g.size().x;
@@ -422,6 +442,7 @@ impl ShujingApp {
                             });
                         }
                         if collapsed {
+                            ui.add_space(6.0);
                             continue;
                         }
                         ui.add_space(4.0);
@@ -434,7 +455,7 @@ impl ShujingApp {
                         ui.push_id(("connblk", &cid), |ui| {
                             self.draw_conn_block(ui, &cid, c, depth, &mut conn_rects);
                         });
-                        ui.add_space(10.0);
+                        ui.add_space(6.0);
                     }
                 }
                 // 本帧行矩形表:拖拽落位按松手坐标在此表内找目标行
@@ -494,7 +515,7 @@ impl ShujingApp {
         let w = ui.available_width();
         // 整行可点可拖(右键菜单需要可点;拖拽 = 在同分组内排序,见下方拖拽块)
         let (rect, row_resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), Sense::click_and_drag());
-        self.note_row("conn", depth, rect);
+        self.note_conn_row(depth, rect, conn_id);
         conn_rects.push((conn_id.to_string(), c.group.clone(), rect));
         let painter = ui.painter().clone();
         // 标识色:在线时状态点与名称用连接色;未设置用默认语义色
@@ -516,7 +537,7 @@ impl ShujingApp {
         );
         // 同一行里不同字号的文字统一按基线排,而不是各自垂直居中
         let baseline = rect.center().y + 5.0;
-        let name_font = theme::bold(theme::fs_conn());
+        let name_font = egui::FontId::proportional(theme::fs_px(12.0));
         let text_x = rect.left() + tree_text(depth);
         // 行内只留 状态点+名字+权限徽标(Navicat/TablePlus 式克制):
         // 版本号不再行内展示(PG 完整串 170pt 曾与名字叠印),进 hover tooltip;
@@ -531,7 +552,7 @@ impl ShujingApp {
         painter.galley(
             egui::pos2(
                 text_x,
-                baseline - icons::baseline_top(&name_galley, theme::fs_conn()),
+                baseline - icons::baseline_top(&name_galley, theme::fs_px(12.0)),
             ),
             name_galley.clone(),
             if online { p.text } else { p.text2 },
@@ -863,7 +884,7 @@ impl ShujingApp {
                     egui::pos2(rect.left() + tree_text(depth + 1), rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     db,
-                    theme::bold(11.0),
+                    egui::FontId::proportional(theme::fs_px(12.0)),
                     theme::c().muted,
                 );
                 for t in matched {
@@ -998,7 +1019,7 @@ impl ShujingApp {
         );
         let g = ui.painter().layout_no_wrap(
             format!("{label} {count}"),
-            egui::FontId::proportional(theme::fs_px(11.0)),
+            egui::FontId::proportional(theme::fs_px(12.0)),
             Color32::PLACEHOLDER,
         );
         ui.painter().galley(
@@ -1126,7 +1147,7 @@ impl ShujingApp {
         let g = icons::text_galley(
             ui.painter(),
             name.to_string(),
-            egui::FontId::proportional(theme::fs_tree()),
+            egui::FontId::proportional(theme::fs_px(12.0)),
             Color32::PLACEHOLDER,
             // 右侧留给类型标签(最宽 PROC ≈22)+ 8px 边距 + 4px 间隔
             rect.width() - tree_text(depth) - 34.0,
@@ -1257,7 +1278,7 @@ impl ShujingApp {
             if resp.hovered() { p.text } else { p.text2 },
         );
         let baseline = rect.center().y + 4.5;
-        let f = theme::bold(theme::fs_tree() + 0.5);
+        let f = egui::FontId::proportional(theme::fs_px(12.0));
         let g = icons::text_galley(
             ui.painter(),
             db.to_string(),
@@ -1268,7 +1289,7 @@ impl ShujingApp {
         ui.painter().galley(
             egui::pos2(
                 rect.left() + tree_text(depth),
-                baseline - icons::baseline_top(&g, theme::fs_tree() + 0.5),
+                baseline - icons::baseline_top(&g, theme::fs_px(12.0)),
             ),
             g,
             p.text,
@@ -1386,14 +1407,14 @@ impl ShujingApp {
         let g = icons::text_galley(
             ui.painter(),
             db.to_string(),
-            theme::bold(theme::fs_tree() + 0.5),
+            egui::FontId::proportional(theme::fs_px(12.0)),
             Color32::PLACEHOLDER,
             rect.width() - tree_text(depth) - 48.0,
         );
         ui.painter().galley(
             egui::pos2(
                 rect.left() + tree_text(depth),
-                baseline - icons::baseline_top(&g, theme::fs_tree() + 0.5),
+                baseline - icons::baseline_top(&g, theme::fs_px(12.0)),
             ),
             g,
             if resp.hovered() { p.text } else { p.text2 },
@@ -1731,7 +1752,7 @@ impl ShujingApp {
         let g = icons::text_galley(
             ui.painter(),
             name.to_string(),
-            egui::FontId::proportional(theme::fs_tree()),
+            egui::FontId::proportional(theme::fs_px(12.0)),
             Color32::PLACEHOLDER,
             rect.width() - tree_text(depth) - 8.0,
         );
@@ -2042,7 +2063,7 @@ impl ShujingApp {
         let g = icons::text_galley(
             ui.painter(),
             name.clone(),
-            egui::FontId::proportional(theme::fs_tree()),
+            egui::FontId::proportional(theme::fs_px(12.0)),
             Color32::PLACEHOLDER,
             rect.width() - tree_text(depth) - 48.0,
         );

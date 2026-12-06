@@ -8549,11 +8549,21 @@ fn sidebar_conn_rows_drag_reorder() {
     };
     assert_eq!(order_before.first().map(String::as_str), Some("dramato-dev"));
 
-    // 连接行(行高 28):按住 dramato-dev 行拖到下一条连接行上松手(+34 工具箱行)。
-    // 行距 = 28 + 间距,拖 120px 一定落在第二条连接行内
-    // 行几何(标准密度实测):c1 = y 82..110,c2 = y 683..711;按行中心拖
-    let x = 110.0;
-    let (y_src, y_dst) = (96.0, 697.0);
+    // 行坐标不再手写像素(几何一调就漂):直接读应用登记的 sidebar_rows,
+    // 按连接 id 取首尾行的中心点当 按下/松手 位置,中途沿连线采样移动
+    let (src, dst) = {
+        let a = h.state().borrow();
+        let rect_of = |id: &str| {
+            a.sidebar_rows
+                .iter()
+                .find(|r| r.kind == "conn" && r.id == id)
+                .map(|r| r.rect)
+                .unwrap_or_else(|| panic!("找不到连接 {id} 的行矩形(需 debug 构建登记)"))
+        };
+        (rect_of("c1").center(), rect_of("c2").center())
+    };
+    let x = src.x;
+    let (y_src, y_dst) = (src.y, dst.y);
     h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(x, y_src)));
     h.step();
     h.input_mut().events.push(egui::Event::PointerButton {
@@ -8563,10 +8573,10 @@ fn sidebar_conn_rows_drag_reorder() {
         modifiers: Default::default(),
     });
     h.step();
-    for (i, y) in [180.0, 300.0, 420.0, 540.0, 663.0].into_iter().enumerate() {
+    for f in [0.2, 0.4, 0.6, 0.8, 1.0] {
+        let y = y_src + (y_dst - y_src) * f;
         h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
         h.step();
-        let _ = i;
     }
     h.input_mut().events.push(egui::Event::PointerButton {
         pos: egui::pos2(x, y_dst),
@@ -14352,6 +14362,18 @@ fn ui_dump_layout_scenes() {
         let mut app = sidebar_grid_app();
         app.draw_sidebar_panel(ctx);
     });
+    // 场景一·二:侧栏收起态(工具箱收起 + 连接分组收起)——顶层块间隔节奏
+    render_locked("sidebar_collapsed", 1280.0, 900.0, true, |ctx| {
+        let mut app = sidebar_grid_app();
+        app.toolbox_open = false;
+        ctx.memory_mut(|m| {
+            m.data.insert_temp(
+                egui::Id::new(("conn-grp", "本地测试".to_string())),
+                true,
+            )
+        });
+        app.draw_sidebar_panel(ctx);
+    });
     // 场景二:MQTT 控制台底部发布表单(空主题列表,离线态)
     render_locked("mqtt_form", 1280.0, 800.0, true, |ctx| {
         let mut m = crate::app::MqttTab {
@@ -14487,6 +14509,32 @@ fn sidebar_rows_follow_tree_grid() {
     ]);
     assert_eq!(shape, expected, "各行的深度必须逐级 +1(子节点在父节点右边一格)");
     check(&img, &rows, "浏览态");
+
+    // —— 间隔节奏:组头→子连接 4pt;末工具行→分组头 6pt;工具箱→工具行 8pt
+    //    (工具箱区在 ScrollArea 外,item_spacing.y=6 叠加:2+6=8,惯例节奏) ——
+    let rect_of = |kind: &str, idx: usize| {
+        rows.iter().filter(|r| r.kind == kind).nth(idx).map(|r| r.rect)
+    };
+    let tb = rect_of("toolbox", 0).expect("toolbox 行");
+    let t0 = rect_of("tool", 0).expect("首个工具行");
+    let t14 = rect_of("tool", 14).expect("末个工具行");
+    let g0 = rect_of("group", 0).expect("分组头行");
+    let c0 = rect_of("conn", 0).expect("首个连接行");
+    assert!(
+        (t0.top() - tb.bottom() - 8.0).abs() < 0.01,
+        "工具箱→工具行应差 8pt(add_space 2 + item_spacing 6),实为 {}",
+        t0.top() - tb.bottom()
+    );
+    assert!(
+        (g0.top() - t14.bottom() - 6.0).abs() < 0.01,
+        "末工具行→分组头应差 6pt(add_space 0 + item_spacing 6),实为 {}",
+        g0.top() - t14.bottom()
+    );
+    assert!(
+        (c0.top() - g0.bottom() - 4.0).abs() < 0.01,
+        "组头→子连接应差 4pt,实为 {}",
+        c0.top() - g0.bottom()
+    );
 
     // —— 搜索态:库名小标题 = 连接深度+1,命中表行 = +2 ——
     harness.state_mut().table_filter = "ab".into();
