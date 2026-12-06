@@ -166,12 +166,17 @@ def arc_points(x1, y1, rx, ry, rot, large, sweep, x2, y2):
 
 
 def parse_path(d):
-    """SVG path d → 若干条折线(每条是一串点;闭合的首尾重合)。"""
+    """SVG path d → 若干条折线(每条是一串点;闭合的首尾重合)。
+
+    支持 M L H V C S Q T A Z(及小写相对形式);曲线按 14 段采样成折线。
+    """
     c = Cursor(d)
     lines, cur, start = [], [], None
     x = y = 0.0
     cmd = None
     closed = False
+    prev_c2 = None  # 上一条 C/S 的第二控制点(S 的反射基准)
+    last_ctrl = None  # 上一条 Q/T 的控制点(T 的反射基准)
     while True:
         nxt = c.peek_cmd()
         if nxt:
@@ -217,9 +222,51 @@ def parse_path(d):
                 px = u**3 * x + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t**3 * x3
                 py = u**3 * y + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t**3 * y3
                 cur.append((px, py))
+            prev_c2 = (x2, y2)
             x, y = x3, y3
-        elif C in "TSQ":
-            raise ValueError(f"unsupported path command {cmd!r} in {d!r}")
+        elif C == "S":
+            # 平滑三次曲线:第一控制点 = 上一条 C/S 第二控制点对本点的镜像
+            x2, y2 = ox + c.number(), oy + c.number()
+            x3, y3 = ox + c.number(), oy + c.number()
+            if prev_c2 is not None:
+                x1, y1 = 2 * x - prev_c2[0], 2 * y - prev_c2[1]
+            else:
+                x1, y1 = x, y
+            n = 14
+            for i in range(1, n + 1):
+                t = i / n
+                u = 1.0 - t
+                px = u**3 * x + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t**3 * x3
+                py = u**3 * y + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t**3 * y3
+                cur.append((px, py))
+            prev_c2 = (x2, y2)
+            x, y = x3, y3
+        elif C == "Q":
+            x1, y1 = ox + c.number(), oy + c.number()
+            x3, y3 = ox + c.number(), oy + c.number()
+            n = 14
+            for i in range(1, n + 1):
+                t = i / n
+                u = 1.0 - t
+                cur.append((u * u * x + 2 * u * t * x1 + t * t * x3,
+                            u * u * y + 2 * u * t * y1 + t * t * y3))
+            last_ctrl = (x1, y1)
+            x, y = x3, y3
+        elif C == "T":
+            # 平滑二次曲线:控制点 = 上一条 Q/T 控制点对本点的镜像
+            x3, y3 = ox + c.number(), oy + c.number()
+            if last_ctrl is not None:
+                x1, y1 = 2 * x - last_ctrl[0], 2 * y - last_ctrl[1]
+            else:
+                x1, y1 = x, y
+            n = 14
+            for i in range(1, n + 1):
+                t = i / n
+                u = 1.0 - t
+                cur.append((u * u * x + 2 * u * t * x1 + t * t * x3,
+                            u * u * y + 2 * u * t * y1 + t * t * y3))
+            last_ctrl = (x1, y1)
+            x, y = x3, y3
         elif C == "A":
             rx, ry = c.number(), c.number()
             rot = c.number()
@@ -321,7 +368,7 @@ def main():
             parts.append(f"        &[{pts}],")
         out.append(f"pub const {name}: Icon = Icon {{\n    lines: &[\n" + "\n".join(parts) + "\n    ],\n};\n")
     header = "// ---------------------------------------------------------------- " + f"{len(ICONS)} 个图标\n\n"
-    out.append("/// 全部图标:(名字, 图标)。图标总览图与测试用\n")
+    out.append("/// 全部图标:(名字, 图标)。图标总览图与测试用")
     out.append("pub const ALL: &[(&str, &Icon)] = &[\n")
     for _, name in ICONS:
         out.append(f'    ("{name.lower()}", &{name}),\n')

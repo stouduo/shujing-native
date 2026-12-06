@@ -39,6 +39,67 @@ pub fn paint_icon(p: &egui::Painter, icon: &Icon, c: Pos2, size: f32, color: Col
     }
 }
 
+// ---------------------------------------------------------------- 数据库品牌图标
+
+/// 画一个数据库品牌图标(Simple Icons 单色路径,预三角化网格):以 `c` 为中心、
+/// 外接尺寸 `size`,整体着 `color`(品牌色/离线灰/连接自设色由调用方决定)。
+/// 网格是生成期按扫描线偶奇规则三角化的(凹形与挖孔都正确)——epaint 的
+/// PathShape 填充只支持凸多边形,不能走那条路
+pub fn paint_db_brand(
+    p: &egui::Painter,
+    brand: &crate::dbicons::DbBrand,
+    c: Pos2,
+    size: f32,
+    color: Color32,
+) {
+    let t = &brand.tris;
+    if t.verts.is_empty() || t.idx.is_empty() {
+        return;
+    }
+    let k = size / 24.0;
+    let mesh = egui::Mesh {
+        vertices: t
+            .verts
+            .iter()
+            .map(|&[x, y]| egui::epaint::Vertex {
+                pos: Pos2::new(c.x + (x - 12.0) * k, c.y + (y - 12.0) * k),
+                uv: egui::epaint::WHITE_UV,
+                color,
+            })
+            .collect(),
+        indices: t.idx.iter().flat_map(|&[a, b, d]| [a, b, d]).collect(),
+        texture_id: Default::default(),
+    };
+    p.add(Shape::Mesh(std::sync::Arc::new(mesh)));
+}
+
+/// 品牌图标的主题取色:暗色用提亮变体,浅色用加深变体
+pub fn brand_color(brand: &crate::dbicons::DbBrand, dark: bool) -> Color32 {
+    let hex = if dark { brand.hex_dark } else { brand.hex_light };
+    Color32::from_hex(hex).unwrap_or(Color32::PLACEHOLDER)
+}
+
+/// 无品牌标类型的兜底徽标(Mssql/Nacos):圆角方块 + 字母,配色跟状态走
+pub fn paint_db_monogram(
+    p: &egui::Painter,
+    c: Pos2,
+    size: f32,
+    bg: Color32,
+    fg: Color32,
+    label: &str,
+) {
+    let r = egui::Rect::from_center_size(c, Vec2::splat(size));
+    let radius = (size * 0.24).round() as u8;
+    p.add(Shape::rect_filled(r, egui::CornerRadius::same(radius), bg));
+    p.text(
+        c,
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(size * 0.42),
+        fg,
+    );
+}
+
 /// 修饰键符号(键位胶囊用):⌘ ⌃ ⌥ 自绘,↵ 用 Lucide CORNER_DOWN_LEFT。
 /// 不用字体字形——SF 无 ↵(回退到 Apple Symbols,度量不齐,渲染出来又小又
 /// 下沉,看着像乱码);⌘⇧ 在 SF 里有但 11pt 下笔画过细

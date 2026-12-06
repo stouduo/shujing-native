@@ -14398,6 +14398,75 @@ fn ui_dump_layout_scenes() {
         });
         crate::modals::draw_command_palette(&mut app, ctx);
     });
+    // 场景四:数据库品牌图标 contact sheet(生成管线视觉校验:轮廓/挖孔/明暗)
+    render_locked("db_brands", 1000.0, 760.0, true, |ctx| {
+        let p = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Background,
+            egui::Id::new("db-brands-sheet"),
+        ));
+        // harness 默认黑底,浅色主题的判断必须铺主题底色
+        p.rect_filled(ctx.screen_rect(), 0.0, crate::theme::c().bg);
+        let cols = 5;
+        let size = 40.0_f32;
+        for (i, (slug, b)) in crate::icons::ALL_BRANDS.iter().enumerate() {
+            let c = egui::pos2(
+                100.0 + (i % cols) as f32 * 180.0,
+                100.0 + (i / cols) as f32 * 210.0,
+            );
+            let col = crate::icons::brand_color(b, true);
+            crate::icons::paint_db_brand(&p, b, c, size, col);
+            p.text(
+                egui::pos2(c.x, c.y + 38.0),
+                egui::Align2::CENTER_CENTER,
+                format!("{slug}\n{}", b.hex),
+                egui::FontId::proportional(11.0),
+                egui::Color32::from_gray(200),
+            );
+        }
+        // 兜底形态:字母徽标(Mssql/Nacos)+ 插头(Plugin)
+        let fx = 100.0 + (14 % cols) as f32 * 180.0;
+        let fy = 100.0 + (14 / cols) as f32 * 210.0;
+        crate::icons::paint_db_monogram(
+            &p,
+            egui::pos2(fx, fy - 8.0),
+            size,
+            egui::Color32::from_rgb(155, 79, 208),
+            egui::Color32::WHITE,
+            "MS",
+        );
+        crate::icons::paint_icon(
+            &p,
+            &crate::icons::PLUG,
+            egui::pos2(fx, fy + 24.0),
+            size,
+            egui::Color32::from_gray(180),
+        );
+    });
+    // 场景五:同一张表,浅色主题(hex_light 变体;clickhouse/duckdb 这类亮色不再隐身)
+    render_locked("db_brands_light", 1000.0, 760.0, false, |ctx| {
+        let p = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Background,
+            egui::Id::new("db-brands-sheet"),
+        ));
+        p.rect_filled(ctx.screen_rect(), 0.0, crate::theme::c().bg);
+        let cols = 5;
+        let size = 40.0_f32;
+        for (i, (slug, b)) in crate::icons::ALL_BRANDS.iter().enumerate() {
+            let c = egui::pos2(
+                100.0 + (i % cols) as f32 * 180.0,
+                100.0 + (i / cols) as f32 * 210.0,
+            );
+            let col = crate::icons::brand_color(b, false);
+            crate::icons::paint_db_brand(&p, b, c, size, col);
+            p.text(
+                egui::pos2(c.x, c.y + 38.0),
+                egui::Align2::CENTER_CENTER,
+                format!("{slug}\n{}", b.hex_light),
+                egui::FontId::proportional(11.0),
+                egui::Color32::from_gray(60),
+            );
+        }
+    });
 }
 
 /// 侧栏网格回归:完整树场景里,每一行**画出来的**图标左缘/文字左缘都必须落在
@@ -14453,11 +14522,12 @@ fn sidebar_rows_follow_tree_grid() {
             let g = left + crate::sidebar::tree_glyph(r.depth);
             let t = left + crate::sidebar::tree_text(r.depth);
             let text_ok = |x: f32| x >= t - 0.5 && x <= t + 3.0;
-            // 图标半宽:展开三角 / 折叠三角 / 状态点 / 14px 图标盒;None = 无图标
+            // 图标半宽:展开三角 / 折叠三角 / 14px 品牌图标(连接行;归一化后各标
+            // 左缘在 7.0±0.5 间浮动,取 6.5 容差 1.0)/ 14px 图标盒;None = 无图标
             let half = match r.kind {
                 "toolbox" | "group" | "db" | "objgroup" => Some(3.0),
                 "dbcol" => Some(1.5),
-                "conn" => Some(4.0),
+                "conn" => Some(6.5),
                 "table" => Some(7.0),
                 "tool" | "prog" | "searchdb" => None,
                 other => panic!("{what}: 未知行类型 {other}"),

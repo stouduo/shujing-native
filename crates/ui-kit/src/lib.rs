@@ -15,6 +15,8 @@ pub mod i18n;
 pub use ::i18n::{t, tf};
 
 pub mod icons;
+/// 数据库品牌图标(Simple Icons 填充路径,由 assets/icons/gen_dbicons.py 生成)
+pub mod dbicons;
 /// Lucide 线性图标的折线数据(由 assets/icons/gen_icons.py 生成)
 pub mod lucide;
 pub mod scroll;

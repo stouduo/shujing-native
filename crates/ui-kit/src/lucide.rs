@@ -516,7 +516,6 @@ pub const CORNER_DOWN_LEFT: Icon = Icon {
 };
 
 /// 全部图标:(名字, 图标)。图标总览图与测试用
-
 pub const ALL: &[(&str, &Icon)] = &[
 
     ("settings", &SETTINGS),
