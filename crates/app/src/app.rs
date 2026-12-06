@@ -508,6 +508,7 @@ pub struct ShujingApp {
     /// 启动更新检查只发一次
     pub update_check_done: bool,
     pub quick_open: Option<QuickOpen>,
+    pub palette: Option<PaletteState>,
     pub stats: Option<(
         String,
         Option<(u64, Option<u64>, Option<u64>)>,
@@ -713,6 +714,7 @@ impl ShujingApp {
             dirty_override: false,
             skip_edit_preview: false,
             quick_open: None,
+            palette: None,
             stats: None,
             import: None,
             new_table: None,

@@ -11,6 +11,12 @@ pub struct QuickOpen {
     pub sel: usize,
 }
 
+/// ⌘K 命令面板状态(条目每帧从连接/工具/动作现算,这里只存输入与选中行)
+pub struct PaletteState {
+    pub query: String,
+    pub sel: usize,
+}
+
 /// 表统计弹窗键(带库:同连接不同库的同名表不串台)
 pub fn stats_key(conn: &str, database: &str, table: &str) -> String {
     format!("{conn}/{database}/{table}")

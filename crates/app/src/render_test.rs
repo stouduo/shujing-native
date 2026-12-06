@@ -215,6 +215,7 @@ fn test_app(tabs: Vec<Tab>, active_tab: usize) -> ShujingApp {
         frame_count: 0,
         auto_connect_done: true,
         quick_open: None,
+        palette: None,
         stats: None,
         import: None,
         new_table: None,
@@ -5180,6 +5181,7 @@ fn shortcut_sweep_never_kills_the_app() {
         ("⌘C", egui::Key::C, true, false),
         ("⌘F", egui::Key::F, true, false),
         ("⌘P", egui::Key::P, true, false),
+        ("⌘K", egui::Key::K, true, false),
         ("⇧⌘F", egui::Key::F, true, true),
         ("⌘1", egui::Key::Num1, true, false),
         ("⌘5", egui::Key::Num5, true, false),
@@ -14337,4 +14339,129 @@ fn ui_dump_layout_scenes() {
         };
         let _ = crate::mqtt_console::draw_mqtt_view(ctx, "t-mqtt", &mut m);
     });
+    // 场景三:⌘K 命令面板(空查询,全量条目)
+    render_locked("palette", 1280.0, 800.0, true, |ctx| {
+        let mut app = full_app("role");
+        app.palette = Some(crate::app::PaletteState {
+            query: String::new(),
+            sel: 0,
+        });
+        crate::modals::draw_command_palette(&mut app, ctx);
+    });
+}
+
+/// ⌘K 命令面板:开启 → 过滤("时间" 只剩时间工具)→ Enter 执行打开对应工具标签。
+/// 另测互斥:其他弹窗(conn_modal)开着时 ⌘K 被忽略。
+#[test]
+fn command_palette_open_filter_execute() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1000.0, 700.0))
+        .with_pixels_per_point(2.0)
+        .with_step_dt(1.0 / 60.0)
+        .build_eframe(|cc| {
+            let mut app = full_app("role");
+            app.auto_connect_done = true;
+            ShujingApp::apply_fonts(&cc.egui_ctx);
+            crate::theme::set_dark(true);
+            app
+        });
+    harness.run_steps(8);
+    let has = |h: &egui_kittest::Harness<ShujingApp>, label: &str| h
+        .query_all_by(|n: &egui_kittest::kittest::Node| {
+            n.label().as_deref() == Some(label) || n.value().as_deref() == Some(label)
+        })
+        .next()
+        .is_some();
+    let fire = |h: &mut egui_kittest::Harness<ShujingApp>, key: egui::Key, cmd: bool| {
+        let m = egui::Modifiers { command: cmd, ..Default::default() };
+        h.input_mut().modifiers = m;
+        h.input_mut()
+            .events
+            .push(egui::Event::Key { key, pressed: true, repeat: false, modifiers: m, physical_key: None });
+        h.step();
+        h.input_mut()
+            .events
+            .push(egui::Event::Key { key, pressed: false, repeat: false, modifiers: m, physical_key: None });
+        h.input_mut().modifiers = egui::Modifiers::default();
+        h.step();
+        h.step();
+    };
+    // ⌘K 打开:空查询应列出动作与工具
+    fire(&mut harness, egui::Key::K, true);
+    harness.run_steps(2);
+    assert!(harness.state().palette.is_some(), "⌘K 应打开命令面板");
+    assert!(has(&harness, "新建查询"), "空查询应列出全局动作");
+    assert!(has(&harness, "UUID"), "空查询应列出工具(按显示名)");
+    // 过滤:输入"时间戳" 只剩时间戳工具(标签是显示名"时间戳 ⇄ 日期")
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("时间戳".into()));
+    harness.run_steps(2);
+    assert!(has(&harness, "时间戳 ⇄ 日期"), "过滤后应保留时间戳工具");
+    assert!(
+        !has(&harness, "新建查询"),
+        "过滤后全局动作不应再出现"
+    );
+    // Enter 执行唯一命中 → 打开时间工具标签,面板关闭
+    fire(&mut harness, egui::Key::Enter, false);
+    harness.run_steps(3);
+    let st = harness.state();
+    assert!(
+        matches!(
+            st.tabs.get(st.active_tab).map(|t| &t.kind),
+            Some(TabKind::Tool(crate::toolbox::Tool::Timestamp))
+        ),
+        "Enter 应执行唯一命中(打开时间工具标签)"
+    );
+    assert!(st.palette.is_none(), "执行后面板应关闭");
+}
+
+#[test]
+fn command_palette_blocked_while_modal_open() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1000.0, 700.0))
+        .with_pixels_per_point(2.0)
+        .with_step_dt(1.0 / 60.0)
+        .build_eframe(|cc| {
+            let mut app = full_app("role");
+            app.auto_connect_done = true;
+            ShujingApp::apply_fonts(&cc.egui_ctx);
+            crate::theme::set_dark(true);
+            app
+        });
+    harness.run_steps(8);
+    let fire = |h: &mut egui_kittest::Harness<ShujingApp>, key: egui::Key, cmd: bool| {
+        let m = egui::Modifiers { command: cmd, ..Default::default() };
+        h.input_mut().modifiers = m;
+        h.input_mut()
+            .events
+            .push(egui::Event::Key { key, pressed: true, repeat: false, modifiers: m, physical_key: None });
+        h.step();
+        h.input_mut()
+            .events
+            .push(egui::Event::Key { key, pressed: false, repeat: false, modifiers: m, physical_key: None });
+        h.input_mut().modifiers = egui::Modifiers::default();
+        h.step();
+        h.step();
+    };
+    // ⌘N 打开连接弹窗 → ⌘K 必须被忽略
+    fire(&mut harness, egui::Key::N, true);
+    harness.run_steps(2);
+    assert!(harness.state().conn_modal.is_some(), "前置:⌘N 应打开连接弹窗");
+    fire(&mut harness, egui::Key::K, true);
+    harness.run_steps(2);
+    assert!(
+        harness.state().palette.is_none(),
+        "其他弹窗开着时 ⌘K 不应打开命令面板"
+    );
+    // Esc 关掉连接弹窗后 ⌘K 正常
+    fire(&mut harness, egui::Key::Escape, false);
+    harness.run_steps(2);
+    assert!(harness.state().conn_modal.is_none(), "Esc 应关闭连接弹窗");
+    fire(&mut harness, egui::Key::K, true);
+    harness.run_steps(2);
+    assert!(harness.state().palette.is_some(), "弹窗关掉后 ⌘K 应正常打开面板");
 }

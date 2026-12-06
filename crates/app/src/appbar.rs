@@ -179,7 +179,7 @@ impl ShujingApp {
 
     /// 全局动作的上下文:(连接, 库, 表)。当前标签优先(表页/结构页带表名),否则第一个
     /// 在线连接(带它展开的库,表名为空)
-    fn toolbar_ctx(&self) -> Option<(String, Option<String>, String)> {
+    pub(crate) fn toolbar_ctx(&self) -> Option<(String, Option<String>, String)> {
         let tab_ctx = self.tabs.get(self.active_tab).and_then(|t| match &t.kind {
             TabKind::Table(x) => Some((x.conn_id.clone(), x.database.clone(), x.table.clone())),
             TabKind::Query(q) => Some((q.conn_id.clone(), q.database.clone(), String::new())),

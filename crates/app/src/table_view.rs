@@ -6345,6 +6345,7 @@ impl eframe::App for ShujingApp {
         let modal_open = self.confirm.is_some()
             || self.pending.is_some()
             || self.quick_open.is_some()
+            || self.palette.is_some()
             || self.import.is_some()
             || self.new_table.is_some()
             || self.conn_modal.is_some()
@@ -6462,6 +6463,20 @@ impl eframe::App for ShujingApp {
                 query: String::new(),
                 sel: 0,
             });
+        }
+        // ⌘K 命令面板:开着时再按 = 关闭;其他弹窗开着时忽略(modal_open 已含
+        // palette 自身,靠 || 放行自己)
+        if (!modal_open || self.palette.is_some())
+            && ctx.input(|i| i.key_pressed(egui::Key::K) && i.modifiers.command)
+        {
+            if self.palette.is_some() {
+                self.palette = None;
+            } else {
+                self.palette = Some(crate::app::PaletteState {
+                    query: String::new(),
+                    sel: 0,
+                });
+            }
         }
         if !modal_open
             && ctx
@@ -6660,6 +6675,7 @@ impl eframe::App for ShujingApp {
 
         // 功能弹窗(浮层)
         crate::modals::draw_quick_open(self, ctx);
+        crate::modals::draw_command_palette(self, ctx);
         crate::modals::draw_import_modal(self, ctx);
         crate::modals::draw_stats_modal(self, ctx);
         crate::modals::draw_new_table_modal(self, ctx);

@@ -284,6 +284,325 @@ pub fn draw_quick_open(app: &mut ShujingApp, ctx: &egui::Context) {
         app.quick_open = Some(q);
     }
 }
+
+/// ⌘K 命令面板:连接 / 工具 / 全局动作,按名称过滤,↑↓ 选择 · Enter 执行 · Esc 关闭。
+/// 条目每帧从当前状态现算(连接/断开文案随 online 翻转),不持久化条目列表。
+pub fn draw_command_palette(app: &mut ShujingApp, ctx: &egui::Context) {
+    let Some(mut pal) = app.palette.take() else {
+        return;
+    };
+    let p = theme::c();
+
+    #[derive(Clone)]
+    enum Act {
+        ConnToggle(shujing_core::ConnInfo),
+        Tool(crate::toolbox::Tool),
+        NewQuery,
+        NewConn,
+        Transfer,
+        DataDiff,
+        SchemaDiff,
+        Plugins,
+        Settings,
+        Shortcuts,
+        ImportFile,
+        ImportEnc,
+        ExportEnc,
+        Theme,
+    }
+    #[derive(Clone)]
+    struct Entry {
+        label: String,
+        sub: String,
+        badge: &'static str,
+        act: Act,
+    }
+
+    let mut entries: Vec<Entry> = Vec::new();
+    // 连接:在线给「断开」,离线给「连接」;副文本带类型与地址供过滤
+    for c in &app.conns {
+        let online = app.trees.get(&c.id).map(|t| t.online).unwrap_or(false);
+        let label = if online {
+            ui_kit::tf!("Disconnect {}", "断开 {}", c.name)
+        } else {
+            ui_kit::tf!("Connect {}", "连接 {}", c.name)
+        };
+        let addr = match (&c.host, &c.file_path) {
+            (Some(h), _) => format!("{h}:{}", c.port.unwrap_or(0)),
+            (None, Some(f)) => f.clone(),
+            _ => String::new(),
+        };
+        entries.push(Entry {
+            label,
+            sub: format!("{:?} {addr}", c.db_type),
+            badge: ui_kit::t!("Connection", "连接"),
+            act: Act::ConnToggle(c.clone()),
+        });
+    }
+    // 工具箱 15 件(tools() = (分类, 显示名, Tool);标签用显示名,分类进副文本)
+    for (cat, name, tool) in crate::toolbox::tools() {
+        entries.push(Entry {
+            label: name.to_owned(),
+            sub: cat.to_owned(),
+            badge: ui_kit::t!("Tool", "工具"),
+            act: Act::Tool(tool),
+        });
+    }
+    // 全局动作
+    let mut push_act = |label: String, sub: String, act: Act| {
+        entries.push(Entry {
+            label,
+            sub,
+            badge: ui_kit::t!("Action", "动作"),
+            act,
+        })
+    };
+    push_act(
+        ui_kit::t!("New Query", "新建查询").to_owned(),
+        "⌘T".into(),
+        Act::NewQuery,
+    );
+    push_act(
+        ui_kit::t!("New Connection", "新建连接").to_owned(),
+        "⌘N".into(),
+        Act::NewConn,
+    );
+    push_act(
+        ui_kit::t!("Data Transfer…", "数据传输…").to_owned(),
+        String::new(),
+        Act::Transfer,
+    );
+    push_act(
+        ui_kit::t!("Compare Data…", "数据对比…").to_owned(),
+        String::new(),
+        Act::DataDiff,
+    );
+    push_act(
+        ui_kit::t!("Compare Structure…", "结构对比…").to_owned(),
+        String::new(),
+        Act::SchemaDiff,
+    );
+    push_act(
+        ui_kit::t!("Plugins", "插件管理").to_owned(),
+        String::new(),
+        Act::Plugins,
+    );
+    push_act(ui_kit::t!("Settings", "设置").to_owned(), String::new(), Act::Settings);
+    push_act(
+        ui_kit::t!("Keyboard Shortcuts", "键盘快捷键").to_owned(),
+        "⌘⇧/".into(),
+        Act::Shortcuts,
+    );
+    push_act(
+        ui_kit::t!(
+            "Import Connections (DBeaver/Navicat)…",
+            "导入连接(DBeaver/Navicat)…"
+        )
+        .to_owned(),
+        String::new(),
+        Act::ImportFile,
+    );
+    push_act(
+        ui_kit::t!(
+            "Import Connections (Encrypted Backup)…",
+            "导入连接(加密备份)…"
+        )
+        .to_owned(),
+        String::new(),
+        Act::ImportEnc,
+    );
+    push_act(
+        ui_kit::t!(
+            "Export Connections (Encrypted Backup)…",
+            "导出连接(加密备份)…"
+        )
+        .to_owned(),
+        String::new(),
+        Act::ExportEnc,
+    );
+    push_act(
+        ui_kit::t!("Toggle light/dark appearance", "切换深浅外观").to_owned(),
+        "⌘⇧L".into(),
+        Act::Theme,
+    );
+
+    // 过滤:空格分词,词词都得命中(标签或副文本)
+    let terms: Vec<String> = pal
+        .query
+        .split_whitespace()
+        .map(|s| s.to_lowercase())
+        .collect();
+    if !terms.is_empty() {
+        entries.retain(|e| {
+            let hay = format!("{} {}", e.label, e.sub).to_lowercase();
+            terms.iter().all(|t| hay.contains(t))
+        });
+    }
+    if entries.is_empty() {
+        pal.sel = 0;
+    } else {
+        pal.sel = pal.sel.min(entries.len() - 1);
+    }
+
+    let mut executed: Option<Entry> = None;
+    let modal = egui::Modal::new(egui::Id::new("command-palette"))
+        .frame(theme::modal_frame())
+        .backdrop_color(p.overlay)
+        .show(ctx, |ui| {
+            ui.set_width(540.0);
+            theme::modal_title(ui, ui_kit::t!("Command Palette", "命令面板"));
+            let resp = theme::search_box(
+                ui,
+                "palette-search",
+                &mut pal.query,
+                ui_kit::t!("Search connections, tools, actions…", "搜索连接、工具、动作…"),
+                540.0,
+            );
+            resp.request_focus();
+            ui.add_space(8.0);
+            let down = ui.input(|i| i.key_pressed(egui::Key::ArrowDown));
+            let up = ui.input(|i| i.key_pressed(egui::Key::ArrowUp));
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if !entries.is_empty() {
+                if down {
+                    pal.sel = (pal.sel + 1).min(entries.len() - 1);
+                }
+                if up {
+                    pal.sel = pal.sel.saturating_sub(1);
+                }
+            }
+            if entries.is_empty() {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(ui_kit::t!("No matching commands", "无匹配命令"))
+                        .size(theme::fs_px(12.0))
+                        .color(p.muted),
+                );
+            } else {
+                egui::ScrollArea::vertical()
+                    .max_height(360.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for (i, e) in entries.iter().enumerate() {
+                            let is_sel = i == pal.sel;
+                            let (rect, row_resp) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), 32.0),
+                                Sense::click(),
+                            );
+                            if is_sel {
+                                ui.painter().rect_filled(
+                                    rect,
+                                    egui::CornerRadius::same(theme::radius_ctrl() as u8),
+                                    theme::tint(p.accent, 48),
+                                );
+                            } else if row_resp.hovered() {
+                                ui.painter().rect_filled(
+                                    rect,
+                                    egui::CornerRadius::same(theme::radius_ctrl() as u8),
+                                    p.row_hover,
+                                );
+                            }
+                            ui.painter().text(
+                                egui::pos2(rect.left() + 14.0, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                &e.label,
+                                egui::FontId::proportional(theme::fs_px(13.0)),
+                                if is_sel { p.text } else { p.cell_text },
+                            );
+                            // 右侧:副文本 + 类别徽标
+                            let mut right = rect.right() - 10.0;
+                            let bg = ui.painter().layout_no_wrap(
+                                e.badge.to_owned(),
+                                egui::FontId::proportional(theme::fs_px(10.5)),
+                                p.muted,
+                            );
+                            right -= bg.size().x;
+                            ui.painter().galley(
+                                egui::pos2(right, rect.center().y - bg.size().y / 2.0),
+                                bg,
+                                p.muted,
+                            );
+                            if !e.sub.is_empty() {
+                                let sg = ui.painter().layout_no_wrap(
+                                    icons::clip(&e.sub, 36),
+                                    egui::FontId::proportional(theme::fs_px(11.0)),
+                                    p.muted,
+                                );
+                                right -= sg.size().x + 10.0;
+                                ui.painter().galley(
+                                    egui::pos2(right, rect.center().y - sg.size().y / 2.0),
+                                    sg,
+                                    p.muted,
+                                );
+                            }
+                            row_resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::WidgetType::Button,
+                                    true,
+                                    e.label.clone(),
+                                )
+                            });
+                            if row_resp.clicked() {
+                                executed = Some(e.clone());
+                            }
+                        }
+                    });
+            }
+            if executed.is_none() && enter && !entries.is_empty() {
+                if let Some(e) = entries.get(pal.sel) {
+                    executed = Some(e.clone());
+                }
+            }
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(ui_kit::t!(
+                    "↑↓ to select · Enter to run · Esc to close",
+                    "↑↓ 选择 · Enter 执行 · Esc 关闭"
+                ))
+                .size(theme::fs_px(10.5))
+                .color(p.muted),
+            );
+        });
+    if let Some(e) = executed {
+        app.palette = None;
+        match e.act {
+            Act::ConnToggle(c) => app.toggle_connect(&c),
+            Act::Tool(t) => app.open_tool_tab(t),
+            Act::NewQuery => app.open_query_tab(None),
+            Act::NewConn => app.conn_modal = Some(crate::app::ConnModal::new()),
+            Act::Transfer | Act::DataDiff | Act::SchemaDiff => {
+                // 沿用顶栏的上下文:活动标签优先,否则第一个在线连接
+                let Some((cid, db, table)) = app.toolbar_ctx() else {
+                    app.toast_error(ui_kit::t!("Connect a database first", "先连接一个数据库"));
+                    return;
+                };
+                let db = db.unwrap_or_default();
+                match e.act {
+                    Act::Transfer => app.open_transfer(&cid, Some(&db), &table),
+                    Act::DataDiff => app.open_data_diff(&cid, Some(&db), &table),
+                    _ => app.open_schema_diff(&cid, Some(&db), &table),
+                }
+            }
+            Act::Plugins => app.plugin_manager_open = true,
+            Act::Settings => app.settings_open = true,
+            Act::Shortcuts => app.shortcuts_open = true,
+            Act::ImportFile => app.import_connections_file(),
+            Act::ImportEnc => app.import_connections_encrypted(),
+            Act::ExportEnc => app.export_connections_encrypted(),
+            Act::Theme => {
+                let dark = !theme::is_dark();
+                app.set_theme_dark(ctx, dark);
+            }
+        }
+        return;
+    }
+    if modal.should_close() {
+        app.palette = None;
+    } else {
+        app.palette = Some(pal);
+    }
+}
+
 /// CSV 导入向导:选文件列映射到目标表列 → 导入
 pub fn draw_import_modal(app: &mut ShujingApp, ctx: &egui::Context) {
     if app.import.is_none() {
@@ -2531,6 +2850,7 @@ pub fn shortcut_groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>
                 ("⌘N", ui_kit::t!("New connection", "新建连接")),
                 ("⌘W", ui_kit::t!("Close tab", "关闭标签")),
                 ("⌘P", ui_kit::t!("Quick open table", "快速打开表")),
+                ("⌘K", ui_kit::t!("Command palette", "命令面板")),
                 ("⌘⇧F", ui_kit::t!("Global search", "全局搜索")),
                 ("⌘⇧L", ui_kit::t!("Toggle appearance", "切换深浅外观")),
                 ("⌘1…9", ui_kit::t!("Switch to tab N", "切换到第 N 个标签")),
