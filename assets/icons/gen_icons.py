@@ -302,6 +302,8 @@ def main():
         "//!",
         "//! 坐标在 24×24 网格上(原版描边宽 2);绘制见 `icons::paint_icon`。",
         "//! 图标来自 Lucide(https://lucide.dev),ISC License,许可见 assets/icons/lucide/LICENSE。",
+        "// 折线坐标可能恰好是 π 的近似值(如 [3.14, 5.52]),并非数学常量",
+        "#![allow(clippy::approx_constant)]",
         "",
         "/// 一个图标:若干条折线(闭合的首尾重合)",
         "pub struct Icon {",
@@ -324,7 +326,7 @@ def main():
     for _, name in ICONS:
         out.append(f'    ("{name.lower()}", &{name}),\n')
     out.append("];\n")
-    body = out[:9] + [header] + out[9:]
+    body = out[:11] + [header] + out[11:]
     OUT.write_text("\n".join(body))
     print(f"{len(ICONS)} 个图标,{total_pts} 个点 → {OUT} ({OUT.stat().st_size // 1024} KB)")
 

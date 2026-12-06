@@ -10787,7 +10787,7 @@ fn toolbox_faker_field_parsing() {
     assert_eq!(f(5, "42").int_range, (42, 42), "Int 单值");
     assert_eq!(f(6, "0..100@3").decimals, 3, "Decimal 小数位");
     assert_eq!(f(6, "0..100").decimals, 2, "Decimal 缺省 2 位");
-    assert_eq!(f(6, "3.14").dec_range.0, 3.14, "Decimal 单值");
+    assert_eq!(f(6, "3.75").dec_range.0, 3.75, "Decimal 单值");
     assert_eq!(f(7, "2024-01-01..2024-06-30").date_from, "2024-01-01");
     assert_eq!(f(8, "2024-01-01..2024-06-30").date_to, "2024-06-30");
     let e = f(9, "甲,乙 ,, 丙");

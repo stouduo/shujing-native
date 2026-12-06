@@ -2,6 +2,8 @@
 //!
 //! 坐标在 24×24 网格上(原版描边宽 2);绘制见 `icons::paint_icon`。
 //! 图标来自 Lucide(https://lucide.dev),ISC License,许可见 assets/icons/lucide/LICENSE。
+// 折线坐标可能恰好是 π 的近似值(如 [3.14, 5.52]),并非数学常量
+#![allow(clippy::approx_constant)]
 
 /// 一个图标:若干条折线(闭合的首尾重合)
 pub struct Icon {
