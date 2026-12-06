@@ -186,6 +186,11 @@ def parse_path(d):
                     if cur[0] != cur[-1]:
                         cur.append(cur[0])
                     lines.append(cur)
+                # 规范:Z 之后当前点回到本子路径的起点——其后的相对坐标(m/l/c…)以它为原点。
+                # 不复位的话 "Z m-5.333 0" 会从闭合前的最后一点起算,整个子路径错位/出界
+                if start is not None:
+                    x, y = start
+                prev_c2 = last_ctrl = None
                 cur, start, closed = [], start, True
                 continue
         else:
@@ -195,6 +200,11 @@ def parse_path(d):
         closed = False
         rel = cmd.islower()
         C = cmd.upper()
+        # 反射控制点只在「上一条命令是同类曲线」时才成立(S 跟 C/S、T 跟 Q/T)
+        if C not in "CS":
+            prev_c2 = None
+        if C not in "QT":
+            last_ctrl = None
         ox, oy = (x, y) if rel else (0.0, 0.0)
         if C == "M":
             x, y = ox + c.number(), oy + c.number()
