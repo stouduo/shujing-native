@@ -317,101 +317,6 @@ impl ShujingApp {
         );
         ui.add_space(6.0);
 
-        // 工具箱组(批次131:常驻侧栏的树节点,与连接同级;批次131·二按用户要求挪到搜索框下)
-        // 每个工具是右侧独立标签,同一工具再点 = 激活。展开状态仅本会话。
-        // 收起时与旧入口等高(add_space 5 + 行 28 + add_space 6 = 39),保证侧栏
-        // 坐标类测试与既有节奏不变)
-        {
-            let p = theme::c();
-            let sel_active = matches!(
-                self.tabs.get(self.active_tab).map(|t| &t.kind),
-                Some(TabKind::Tool(_))
-            );
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), Sense::click());
-            self.note_row("toolbox", 0, rect);
-            if resp.hovered() || sel_active {
-                ui.painter().rect_filled(
-                    rect,
-                    egui::CornerRadius::same(theme::radius_ctrl() as u8),
-                    // CPUI SidebarItem:选中 muted 全填,悬停半档
-                    if sel_active {
-                        p.hover
-                    } else {
-                        theme::mix(p.hover, p.bg, 0.5)
-                    },
-                );
-            }
-            icons::paint_triangle(
-                ui.painter(),
-                egui::pos2(rect.left() + tree_glyph(0), rect.center().y),
-                self.toolbox_open,
-                if resp.hovered() { p.text } else { p.text2 },
-            );
-            // 与分组头同一款行:三角 + 文字(此前多一个魔杖图标,文字比别的顶层行
-            // 靠右 16,是顶部三行对不上的源头之一)
-            ui.painter().text(
-                egui::pos2(rect.left() + tree_text(0), rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                ui_kit::t!("Toolbox", "工具箱"),
-                egui::FontId::proportional(theme::fs_px(12.0)),
-                if sel_active { p.text } else { p.text2 },
-            );
-            if resp.clicked() {
-                self.toolbox_open = !self.toolbox_open;
-            }
-            resp.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::WidgetType::Button,
-                    true,
-                    ui_kit::t!("Toolbox", "工具箱").to_owned(),
-                )
-            });
-            if self.toolbox_open {
-                ui.add_space(2.0);
-                for (_, name, tool) in crate::toolbox::tools() {
-                    let active = matches!(
-                        self.tabs.get(self.active_tab).map(|t| &t.kind),
-                        Some(TabKind::Tool(x)) if *x == tool
-                    );
-                    let (trect, tresp) =
-                        ui.allocate_exact_size(egui::vec2(w, theme::tree_row_h()), Sense::click());
-                    self.note_row("tool", 1, trect);
-                    if active || tresp.hovered() {
-                        let hl = egui::Rect::from_min_max(
-                            egui::pos2(trect.left() - 4.0, trect.top() + 2.0),
-                            egui::pos2(trect.right() + 2.0, trect.bottom() - 2.0),
-                        );
-                        ui.painter().rect_filled(
-                            hl,
-                            egui::CornerRadius::same(theme::radius_card() as u8),
-                            if active { p.active_row } else { p.row_hover },
-                        );
-                    }
-                    let color = if active { p.text } else { p.text2 };
-                    // 工具行是叶子、没有图标:文字直接落在深度 1 的文字列
-                    ui.painter().text(
-                        egui::pos2(trect.left() + tree_text(1), trect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        name,
-                        egui::FontId::proportional(theme::fs_px(12.0)),
-                        color,
-                    );
-                    tresp.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.to_owned())
-                    });
-                    if tresp.clicked() {
-                        self.open_tool_tab(tool);
-                    }
-                }
-            } else {
-                // 收起:不加间隔
-            }
-        }
-
-        // 顶层块(工具箱/分组/连接)之间统一 6pt。ScrollArea 外 item_spacing.y=6
-        // 会叠加在 add_space 上:这里 0 即 6;Area 内部(下方)已归零,值即实值
-        ui.add_space(0.0);
-
         // 底部栏(版本+主题)固定高度,滚动区让出空间
         let bottom_bar_h = 30.0;
         egui::ScrollArea::vertical()
@@ -421,6 +326,110 @@ impl ShujingApp {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let _ = ctx;
+
+                // 工具箱组:与连接列表同一滚动容器——工具箱展开时整棵树一起滚,
+                // 不再把连接挤进残余高度里各自滚动。Area 内 item_spacing.y=0,
+                // 间隔全部显式(add_space 即实值);行宽用滚动区内的实际宽度
+                {
+                    let p = theme::c();
+                    let sel_active = matches!(
+                        self.tabs.get(self.active_tab).map(|t| &t.kind),
+                        Some(TabKind::Tool(_))
+                    );
+                    let (rect, resp) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 28.0),
+                        Sense::click(),
+                    );
+                    self.note_row("toolbox", 0, rect);
+                    if resp.hovered() || sel_active {
+                        ui.painter().rect_filled(
+                            rect,
+                            egui::CornerRadius::same(theme::radius_ctrl() as u8),
+                            // CPUI SidebarItem:选中 muted 全填,悬停半档
+                            if sel_active {
+                                p.hover
+                            } else {
+                                theme::mix(p.hover, p.bg, 0.5)
+                            },
+                        );
+                    }
+                    icons::paint_triangle(
+                        ui.painter(),
+                        egui::pos2(rect.left() + tree_glyph(0), rect.center().y),
+                        self.toolbox_open,
+                        if resp.hovered() { p.text } else { p.text2 },
+                    );
+                    // 与分组头同一款行:三角 + 文字(此前多一个魔杖图标,文字比
+                    // 别的顶层行靠右 16,是顶部三行对不上的源头之一)
+                    ui.painter().text(
+                        egui::pos2(rect.left() + tree_text(0), rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        ui_kit::t!("Toolbox", "工具箱"),
+                        egui::FontId::proportional(theme::fs_px(12.0)),
+                        if sel_active { p.text } else { p.text2 },
+                    );
+                    if resp.clicked() {
+                        self.toolbox_open = !self.toolbox_open;
+                    }
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            true,
+                            ui_kit::t!("Toolbox", "工具箱").to_owned(),
+                        )
+                    });
+                    if self.toolbox_open {
+                        // 头行 → 工具行 8(原滚动区外 item_spacing 6 + add_space 2)
+                        ui.add_space(8.0);
+                        for (_, name, tool) in crate::toolbox::tools() {
+                            let active = matches!(
+                                self.tabs.get(self.active_tab).map(|t| &t.kind),
+                                Some(TabKind::Tool(x)) if *x == tool
+                            );
+                            let tw = ui.available_width();
+                            let (trect, tresp) = ui.allocate_exact_size(
+                                egui::vec2(tw, theme::tree_row_h()),
+                                Sense::click(),
+                            );
+                            self.note_row("tool", 1, trect);
+                            if active || tresp.hovered() {
+                                let hl = egui::Rect::from_min_max(
+                                    egui::pos2(trect.left() - 4.0, trect.top() + 2.0),
+                                    egui::pos2(trect.right() + 2.0, trect.bottom() - 2.0),
+                                );
+                                ui.painter().rect_filled(
+                                    hl,
+                                    egui::CornerRadius::same(theme::radius_card() as u8),
+                                    if active { p.active_row } else { p.row_hover },
+                                );
+                            }
+                            let color = if active { p.text } else { p.text2 };
+                            // 工具行是叶子、没有图标:文字直接落在深度 1 的文字列
+                            ui.painter().text(
+                                egui::pos2(trect.left() + tree_text(1), trect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                name,
+                                egui::FontId::proportional(theme::fs_px(12.0)),
+                                color,
+                            );
+                            tresp.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::WidgetType::Button,
+                                    true,
+                                    name.to_owned(),
+                                )
+                            });
+                            if tresp.clicked() {
+                                self.open_tool_tab(tool);
+                            }
+                            // 工具行距 6(原滚动区外 item_spacing);
+                            // 末行尾随的 6 即工具箱 → 连接的顶层间隔
+                            ui.add_space(6.0);
+                        }
+                    } else {
+                        ui.add_space(6.0);
+                    }
+                }
                 let conns = self.conns.clone();
                 // 分组渲染:按 group 分节(可折叠,状态存 egui memory),组内保持保存顺序;
                 // 未分组的连接排在全部组之后,行为与旧版一致

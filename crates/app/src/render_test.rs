@@ -14922,6 +14922,78 @@ fn ime_composition_esc_keeps_palette_open() {
     );
 }
 
+/// 工具箱与连接列表同一滚动容器(用户:工具箱展开后滚动条应都能影响,而不是
+/// 连接区自己一个小滚动条、连接被挤进残余高度)。滚轮在工具箱上滚动:
+/// 工具箱行与连接行必须同位移(同一容器);旧布局工具箱在滚动区外纹丝不动。
+#[test]
+fn sidebar_toolbox_scrolls_with_connections() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1000.0, 500.0)) // 矮窗:内容超出可视高度才有滚动
+        .with_pixels_per_point(2.0)
+        .with_step_dt(1.0 / 60.0)
+        .build_eframe(|cc| {
+            let mut app = full_app("role");
+            app.auto_connect_done = true;
+            app.toolbox_open = true;
+            ShujingApp::apply_fonts(&cc.egui_ctx);
+            crate::theme::set_dark(true);
+            app
+        });
+    harness.run_steps(8);
+    let tb_y = |h: &egui_kittest::Harness<ShujingApp>| {
+        let a = h.state();
+        a.sidebar_rows
+            .iter()
+            .find(|r| r.kind == "toolbox")
+            .map(|r| r.rect.center().y)
+            .expect("工具箱行矩形")
+    };
+    let conn_y = |h: &egui_kittest::Harness<ShujingApp>| {
+        let a = h.state();
+        a.sidebar_rows
+            .iter()
+            .find(|r| r.kind == "conn")
+            .map(|r| r.rect.center().y)
+            .expect("连接行矩形")
+    };
+    let (tb0, conn0) = (tb_y(&harness), conn_y(&harness));
+    assert!(
+        conn0 > tb0 + 300.0,
+        "工具箱展开后连接行应在工具行之下:tb={tb0} conn={conn0}"
+    );
+    // 滚轮跟随指针:先悬停在工具行上(工具箱在滚动容器内)
+    let hover = {
+        let a = harness.state();
+        a.sidebar_rows
+            .iter()
+            .find(|r| r.kind == "tool")
+            .map(|r| r.rect.center())
+            .expect("工具行矩形")
+    };
+    harness.input_mut().events.push(egui::Event::PointerMoved(hover));
+    harness.step();
+    // 向下滚 5 行 ×3 帧
+    for _ in 0..3 {
+        harness.input_mut().events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -5.0),
+            modifiers: Default::default(),
+        });
+        harness.step();
+    }
+    harness.run_steps(2);
+    let (tb1, conn1) = (tb_y(&harness), conn_y(&harness));
+    assert!(
+        (tb1 - tb0).abs() > 10.0,
+        "滚轮在工具箱上应滚动整个容器:工具箱行位移 {tb0}→{tb1}"
+    );
+    assert!(
+        (tb1 - tb0 - (conn1 - conn0)).abs() < 0.5,
+        "工具箱行与连接行必须同位移(同一滚动容器):{tb0}→{tb1} vs {conn0}→{conn1}"
+    );
+}
+
 #[test]
 fn command_palette_blocked_while_modal_open() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
