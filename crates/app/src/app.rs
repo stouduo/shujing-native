@@ -509,6 +509,9 @@ pub struct ShujingApp {
     pub update_check_done: bool,
     pub quick_open: Option<QuickOpen>,
     pub palette: Option<PaletteState>,
+    /// 本帧画过的侧栏行(种类/深度/矩形),仅 debug 构建:侧栏网格的像素回归测试读它
+    #[cfg(debug_assertions)]
+    pub sidebar_rows: Vec<crate::sidebar::SidebarRow>,
     pub stats: Option<(
         String,
         Option<(u64, Option<u64>, Option<u64>)>,
@@ -715,6 +718,8 @@ impl ShujingApp {
             skip_edit_preview: false,
             quick_open: None,
             palette: None,
+            #[cfg(debug_assertions)]
+            sidebar_rows: Vec::new(),
             stats: None,
             import: None,
             new_table: None,

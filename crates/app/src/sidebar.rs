@@ -8,6 +8,38 @@ use crate::net;
 use crate::{icons, theme};
 use egui::{Align, Color32, Layout, RichText, Sense, Vec2};
 
+// ---------------------------------------------------------------- 树网格
+
+/// 侧栏树的统一网格。侧栏里每一行(工具箱/工具行/分组头/连接/库头/表行/对象组/
+/// 程序对象行/搜索态/控制台行)都按深度取两列:图标列(三角/状态点/图标)居中于
+/// [`tree_glyph`],文字起于 [`tree_text`];每深一层整体右移 [`TREE_STEP`]。
+/// 深度 2 的两列(34/48)就是原来表行的位置——最深的常见层级不动,其余行向它看齐。
+/// 此前七类行各对各的硬编码(工具箱 14/30/44、分组头 8、连接 5/17、库头 14/28、
+/// 表行 34/48、对象组 26/40、工具行 60),改一处别的乱一处:新行一律走这两个函数。
+const TREE_STEP: f32 = 12.0;
+const TREE_GLYPH0: f32 = 10.0;
+const TREE_TEXT_GAP: f32 = 14.0;
+
+/// 深度 depth 的行:图标列中心(相对行矩形左缘)
+pub(crate) fn tree_glyph(depth: u8) -> f32 {
+    TREE_GLYPH0 + TREE_STEP * depth as f32
+}
+
+/// 深度 depth 的行:文字起点(相对行矩形左缘)
+pub(crate) fn tree_text(depth: u8) -> f32 {
+    tree_glyph(depth) + TREE_TEXT_GAP
+}
+
+/// 侧栏行登记(仅 debug 构建):像素回归测试按它定位每一行的矩形与深度
+#[cfg(debug_assertions)]
+#[cfg_attr(not(test), allow(dead_code))] // 只有测试读它
+#[derive(Clone, Debug)]
+pub struct SidebarRow {
+    pub kind: &'static str,
+    pub depth: u8,
+    pub rect: egui::Rect,
+}
+
 
 /// 连接节点的右键菜单:只回动作名(动作在菜单外执行——这样同一份菜单能同时挂在
 /// 整行和名字两个控件上)。"新建查询""导入 SQL 文件"是连接级的:库里/表里那些同名项
@@ -181,7 +213,18 @@ impl ShujingApp {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
 
+    /// 仅 debug 构建:登记一行(种类/深度/行矩形),侧栏网格的像素回归测试用;
+    /// release 是空函数
+    #[cfg(debug_assertions)]
+    fn note_row(&mut self, kind: &'static str, depth: u8, rect: egui::Rect) {
+        self.sidebar_rows.push(SidebarRow { kind, depth, rect });
+    }
+    #[cfg(not(debug_assertions))]
+    fn note_row(&mut self, _kind: &'static str, _depth: u8, _rect: egui::Rect) {}
+
     pub fn draw_sidebar(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        #[cfg(debug_assertions)]
+        self.sidebar_rows.clear();
         let p = theme::c();
         let w = ui.available_width();
 
@@ -206,6 +249,7 @@ impl ShujingApp {
                 Some(TabKind::Tool(_))
             );
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), Sense::click());
+            self.note_row("toolbox", 0, rect);
             if resp.hovered() || sel_active {
                 ui.painter().rect_filled(
                     rect,
@@ -220,19 +264,14 @@ impl ShujingApp {
             }
             icons::paint_triangle(
                 ui.painter(),
-                egui::pos2(rect.left() + 14.0, rect.center().y),
+                egui::pos2(rect.left() + tree_glyph(0), rect.center().y),
                 self.toolbox_open,
                 if resp.hovered() { p.text } else { p.text2 },
             );
-            crate::icons::paint_icon(
-                ui.painter(),
-                &crate::icons::WAND,
-                egui::pos2(rect.left() + 30.0, rect.center().y),
-                14.0,
-                if sel_active { p.text } else { p.text2 },
-            );
+            // 与分组头同一款行:三角 + 文字(此前多一个魔杖图标,文字比别的顶层行
+            // 靠右 16,是顶部三行对不上的源头之一)
             ui.painter().text(
-                egui::pos2(rect.left() + 44.0, rect.center().y),
+                egui::pos2(rect.left() + tree_text(0), rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 ui_kit::t!("Toolbox", "工具箱"),
                 egui::FontId::proportional(theme::fs_px(12.0)),
@@ -257,6 +296,7 @@ impl ShujingApp {
                     );
                     let (trect, tresp) =
                         ui.allocate_exact_size(egui::vec2(w, theme::tree_row_h()), Sense::click());
+                    self.note_row("tool", 1, trect);
                     if active || tresp.hovered() {
                         let hl = egui::Rect::from_min_max(
                             egui::pos2(trect.left() - 4.0, trect.top() + 2.0),
@@ -269,8 +309,9 @@ impl ShujingApp {
                         );
                     }
                     let color = if active { p.text } else { p.text2 };
+                    // 工具行是叶子、没有图标:文字直接落在深度 1 的文字列
                     ui.painter().text(
-                        egui::pos2(trect.left() + 60.0, trect.center().y),
+                        egui::pos2(trect.left() + tree_text(1), trect.center().y),
                         egui::Align2::LEFT_CENTER,
                         name,
                         egui::FontId::proportional(theme::fs_px(12.0)),
@@ -326,12 +367,11 @@ impl ShujingApp {
                             .memory(|m| m.data.get_temp::<bool>(key).unwrap_or(false));
                         let (rect, resp) =
                             ui.allocate_exact_size(egui::vec2(w, 22.0), egui::Sense::click());
-                        // 与工具箱行同一条左轨:三角 +14、文字 +30(此前组头文字
-                        // 顶格 +8、连接名 +17、工具箱文字 +44,三级行各对各的,
-                        // 侧栏顶部看起来散)
+                        self.note_row("group", 0, rect);
+                        // 与工具箱行同款:深度 0 的三角列 + 文字列
                         crate::icons::paint_triangle(
                             ui.painter(),
-                            egui::pos2(rect.left() + 14.0, rect.center().y),
+                            egui::pos2(rect.left() + tree_glyph(0), rect.center().y),
                             !collapsed,
                             if resp.hovered() { p.text } else { p.muted },
                         );
@@ -343,7 +383,10 @@ impl ShujingApp {
                             );
                             let w = name_g.size().x;
                             ui.painter().galley(
-                                egui::pos2(rect.left() + 44.0, rect.center().y - name_g.size().y / 2.0),
+                                egui::pos2(
+                                    rect.left() + tree_text(0),
+                                    rect.center().y - name_g.size().y / 2.0,
+                                ),
                                 name_g,
                                 p.text2,
                             );
@@ -356,7 +399,7 @@ impl ShujingApp {
                         );
                         ui.painter().galley(
                             egui::pos2(
-                                rect.left() + 44.0 + name_w + 6.0,
+                                rect.left() + tree_text(0) + name_w + 6.0,
                                 rect.center().y - cnt_g.size().y / 2.0,
                             ),
                             cnt_g,
@@ -383,19 +426,13 @@ impl ShujingApp {
                         }
                         ui.add_space(4.0);
                     }
+                    // 组内连接比未分组连接深一级;不再用 ui.indent(它画的参考线
+                    // 与网格无关,且子树不吃这个缩进——库头会跑到父连接左边)
+                    let depth = if in_group { 1 } else { 0 };
                     for c in list {
                         let cid = c.id.clone();
                         ui.push_id(("connblk", &cid), |ui| {
-                            if in_group {
-                                // 分组成员缩进一级:点落在组头文字轨(+30),名字轨与
-                                // 工具行(+44)一致;未分组连接保持顶格
-                                ui.spacing_mut().indent = 16.0;
-                                ui.indent(egui::Id::new("conn-grp-indent"), |ui| {
-                                    self.draw_conn_block(ui, &cid, c, &mut conn_rects);
-                                });
-                            } else {
-                                self.draw_conn_block(ui, &cid, c, &mut conn_rects);
-                            }
+                            self.draw_conn_block(ui, &cid, c, depth, &mut conn_rects);
                         });
                         ui.add_space(10.0);
                     }
@@ -443,11 +480,13 @@ impl ShujingApp {
         });
     }
 
+    /// 连接行。`depth`:未分组 0、分组内 1;它下面的库/表子树从这个深度往下排
     fn draw_conn_block(
         &mut self,
         ui: &mut egui::Ui,
         conn_id: &str,
         c: &shujing_core::ConnInfo,
+        depth: u8,
         conn_rects: &mut Vec<(String, Option<String>, egui::Rect)>,
     ) {
         let p = theme::c();
@@ -455,6 +494,7 @@ impl ShujingApp {
         let w = ui.available_width();
         // 整行可点可拖(右键菜单需要可点;拖拽 = 在同分组内排序,见下方拖拽块)
         let (rect, row_resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), Sense::click_and_drag());
+        self.note_row("conn", depth, rect);
         conn_rects.push((conn_id.to_string(), c.group.clone(), rect));
         let painter = ui.painter().clone();
         // 标识色:在线时状态点与名称用连接色;未设置用默认语义色
@@ -468,10 +508,16 @@ impl ShujingApp {
             _ if online => p.green,
             _ => p.dot_off,
         };
-        painter.circle_filled(egui::pos2(rect.left() + 30.0, rect.center().y), 4.0, dot);
+        // 状态点占图标列
+        painter.circle_filled(
+            egui::pos2(rect.left() + tree_glyph(depth), rect.center().y),
+            4.0,
+            dot,
+        );
         // 同一行里不同字号的文字统一按基线排,而不是各自垂直居中
         let baseline = rect.center().y + 5.0;
         let name_font = theme::bold(theme::fs_conn());
+        let text_x = rect.left() + tree_text(depth);
         // 行内只留 状态点+名字+权限徽标(Navicat/TablePlus 式克制):
         // 版本号不再行内展示(PG 完整串 170pt 曾与名字叠印),进 hover tooltip;
         // 名字预留只给徽标链+悬停漏斗位
@@ -480,18 +526,18 @@ impl ShujingApp {
             c.name.clone(),
             name_font,
             Color32::PLACEHOLDER,
-            (rect.width() - 92.0).max(60.0),
+            (rect.width() - tree_text(depth) - 64.0).max(60.0),
         );
         painter.galley(
             egui::pos2(
-                rect.left() + 44.0,
+                text_x,
                 baseline - icons::baseline_top(&name_galley, theme::fs_conn()),
             ),
             name_galley.clone(),
             if online { p.text } else { p.text2 },
         );
         // 名字右侧的徽标链(权限 chip / SQLite 徽标):x 依次右移,避免互相压字
-        let mut badge_x = rect.left() + 44.0 + name_galley.size().x + 6.0;
+        let mut badge_x = text_x + name_galley.size().x + 6.0;
         let perm = c.perm();
         if perm != shujing_core::Perm::Full {
             let (label, width) = if perm == shujing_core::Perm::ReadOnly {
@@ -535,8 +581,9 @@ impl ShujingApp {
                 p.muted,
             );
         }
+        // 名字热区:文字前 5px 到文字后 7px(离线时点它连接;悬停提示与右键菜单也挂这里)
         let name_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.left() + 12.0, rect.top()),
+            egui::pos2(text_x - 5.0, rect.top()),
             egui::vec2(name_galley.size().x + 12.0, rect.height()),
         );
         let name_resp = ui.allocate_rect(name_rect, Sense::click_and_drag());
@@ -672,7 +719,7 @@ impl ShujingApp {
             }
         }
         let cid = c.id.clone();
-        self.draw_tree(ui, &cid, online);
+        self.draw_tree(ui, &cid, online, depth);
 
         // ---- 拖拽排序(同分组内):按下源行拖到目标行,松手落位。
         // 会话态存 egui 临时(拖起 → 移动中每帧更新落点 → 松手重排并落盘)。
@@ -768,7 +815,9 @@ impl ShujingApp {
         }
     }
 
-    fn draw_tree(&mut self, ui: &mut egui::Ui, conn_id: &str, online: bool) {
+    /// 连接下的库/表子树。`depth` 是连接行的深度(未分组 0 / 分组内 1):
+    /// 库头 = depth+1,表行与对象组 = depth+2,组里的视图/程序对象 = depth+3
+    fn draw_tree(&mut self, ui: &mut egui::Ui, conn_id: &str, online: bool, depth: u8) {
         if !online {
             return;
         }
@@ -809,8 +858,9 @@ impl ShujingApp {
                 ui.add_space(2.0);
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::hover());
+                self.note_row("searchdb", depth + 1, rect);
                 ui.painter().text(
-                    egui::pos2(rect.left() + 27.0, rect.center().y),
+                    egui::pos2(rect.left() + tree_text(depth + 1), rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     db,
                     theme::bold(11.0),
@@ -818,7 +868,7 @@ impl ShujingApp {
                 );
                 for t in matched {
                     ui.push_id(("tblrow", conn_id, db, &t.name), |ui| {
-                    self.draw_table_row(ui, conn_id, db, &t.name);
+                    self.draw_table_row(ui, conn_id, db, &t.name, depth + 2);
                 });
                 }
             }
@@ -853,7 +903,7 @@ impl ShujingApp {
                         || m.kind.starts_with("kv-console:"))
                     .count();
                 ui.push_id(("dbhdr", conn_id, &db), |ui| {
-                self.draw_db_header(ui, conn_id, &db, loading, table_count);
+                self.draw_db_header(ui, conn_id, &db, loading, table_count, depth + 1);
             });
                 for m in tables
                     .iter()
@@ -863,7 +913,7 @@ impl ShujingApp {
                         || m.kind.starts_with("kv-console:"))
                 {
                     ui.push_id(("tblrow", conn_id, &db, &m.name), |ui| {
-                                self.draw_table_row(ui, conn_id, &db, &m.name);
+                                self.draw_table_row(ui, conn_id, &db, &m.name, depth + 2);
                             });
                 }
                 let groups: [(&str, &str, Box<dyn Fn(&shujing_core::TableMeta) -> bool>); 2] = [
@@ -893,18 +943,18 @@ impl ShujingApp {
                         .and_then(|t| t.groups_open.get(&open_key).copied())
                         .unwrap_or(false);
                     ui.push_id(("grp", conn_id, &open_key), |ui| {
-                    self.draw_group_header(ui, conn_id, &open_key, glabel, items.len(), open);
+                    self.draw_group_header(ui, conn_id, &open_key, glabel, items.len(), open, depth + 2);
                 });
                     if open {
                         for m in items {
                             if gkey == "prog" {
                                 ui.push_id(("progrow", conn_id, &db, &m.name, &m.kind), |ui| {
-                                self.draw_prog_row(ui, conn_id, &db, &m.name, &m.kind, m.owner.as_deref());
+                                self.draw_prog_row(ui, conn_id, &db, &m.name, &m.kind, m.owner.as_deref(), depth + 3);
                             });
                             } else {
                                 // 视图:与表同款行,点击打开数据页
                                 ui.push_id(("tblrow", conn_id, &db, &m.name), |ui| {
-                                self.draw_table_row(ui, conn_id, &db, &m.name);
+                                self.draw_table_row(ui, conn_id, &db, &m.name, depth + 3);
                             });
                             }
                         }
@@ -913,13 +963,14 @@ impl ShujingApp {
                 ui.add_space(6.0);
             } else {
                 ui.push_id(("dbcol", conn_id, &db), |ui| {
-                self.draw_db_collapsed(ui, conn_id, &db);
+                self.draw_db_collapsed(ui, conn_id, &db, depth + 1);
             });
             }
         }
     }
 
     /// 对象分组头(chevron + 标签 + 数量;程序对象组带"＋新建")
+    #[allow(clippy::too_many_arguments)]
     fn draw_group_header(
         &mut self,
         ui: &mut egui::Ui,
@@ -928,17 +979,20 @@ impl ShujingApp {
         label: &str,
         count: usize,
         open: bool,
+        depth: u8,
     ) {
         let p = theme::c();
         let (rect, resp) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
+        self.note_row("objgroup", depth, rect);
         if resp.hovered() {
             ui.painter()
                 .rect_filled(rect, egui::CornerRadius::same(theme::radius_ctrl() as u8), p.row_hover);
         }
+        // 与同级的表行共用图标列/文字列(表行放图标,这里放三角)
         icons::paint_triangle(
             ui.painter(),
-            egui::pos2(rect.left() + 26.0, rect.center().y),
+            egui::pos2(rect.left() + tree_glyph(depth), rect.center().y),
             open,
             if resp.hovered() { p.text2 } else { p.muted },
         );
@@ -948,7 +1002,7 @@ impl ShujingApp {
             Color32::PLACEHOLDER,
         );
         ui.painter().galley(
-            egui::pos2(rect.left() + 40.0, rect.center().y - g.size().y / 2.0),
+            egui::pos2(rect.left() + tree_text(depth), rect.center().y - g.size().y / 2.0),
             g,
             p.muted,
         );
@@ -1036,6 +1090,7 @@ impl ShujingApp {
     }
 
     /// 程序对象行(触发器/函数/过程):点击看 DDL,右键 删除
+    #[allow(clippy::too_many_arguments)]
     fn draw_prog_row(
         &mut self,
         ui: &mut egui::Ui,
@@ -1044,6 +1099,7 @@ impl ShujingApp {
         name: &str,
         kind: &str,
         owner: Option<&str>,
+        depth: u8,
     ) {
         let p = theme::c();
         let active = self
@@ -1055,6 +1111,7 @@ impl ShujingApp {
             egui::vec2(ui.available_width(), theme::tree_row_h()),
             Sense::click(),
         );
+        self.note_row("prog", depth, rect);
         let hl = egui::Rect::from_min_max(
             egui::pos2(rect.left() - 4.0, rect.top() + 2.0),
             egui::pos2(rect.right() + 2.0, rect.bottom() - 2.0),
@@ -1071,10 +1128,12 @@ impl ShujingApp {
             name.to_string(),
             egui::FontId::proportional(theme::fs_tree()),
             Color32::PLACEHOLDER,
-            rect.width() - 120.0,
+            // 右侧留给类型标签(最宽 PROC ≈22)+ 8px 边距 + 4px 间隔
+            rect.width() - tree_text(depth) - 34.0,
         );
+        // 程序对象行没有图标:文字直接落在自己深度的文字列
         ui.painter().galley(
-            egui::pos2(rect.left() + 48.0, rect.center().y - g.size().y / 2.0),
+            egui::pos2(rect.left() + tree_text(depth), rect.center().y - g.size().y / 2.0),
             g,
             if active || resp.hovered() {
                 p.text
@@ -1175,10 +1234,12 @@ impl ShujingApp {
         db: &str,
         loading: bool,
         count: usize,
+        depth: u8,
     ) {
         let p = theme::c();
         let (rect, resp) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::click());
+        self.note_row("db", depth, rect);
         // 常态底色锚点(比背景亮半级):库头是层级锚,表行靠缩进+轨道线归属其下
         ui.painter().rect_filled(rect, egui::CornerRadius::same(7), p.panel);
         if resp.hovered() {
@@ -1186,7 +1247,7 @@ impl ShujingApp {
                 .rect_filled(rect, egui::CornerRadius::same(7), p.row_hover);
         }
         let chev = egui::Rect::from_center_size(
-            egui::pos2(rect.left() + 14.0, rect.center().y),
+            egui::pos2(rect.left() + tree_glyph(depth), rect.center().y),
             Vec2::splat(12.0),
         );
         icons::paint_triangle(
@@ -1202,11 +1263,11 @@ impl ShujingApp {
             db.to_string(),
             f,
             Color32::PLACEHOLDER,
-            rect.width() - 76.0,
+            rect.width() - tree_text(depth) - 48.0,
         );
         ui.painter().galley(
             egui::pos2(
-                rect.left() + 28.0,
+                rect.left() + tree_text(depth),
                 baseline - icons::baseline_top(&g, theme::fs_tree() + 0.5),
             ),
             g,
@@ -1300,12 +1361,13 @@ impl ShujingApp {
     }
 
     /// 收起的库:缩进对齐表行,chevron + 粗体库名
-    fn draw_db_collapsed(&mut self, ui: &mut egui::Ui, conn_id: &str, db: &str) {
+    fn draw_db_collapsed(&mut self, ui: &mut egui::Ui, conn_id: &str, db: &str, depth: u8) {
         let p = theme::c();
         let (rect, resp) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), theme::tree_row_h()),
             Sense::click(),
         );
+        self.note_row("dbcol", depth, rect);
         if resp.hovered() {
             let hl = egui::Rect::from_min_max(
                 egui::pos2(rect.left() - 4.0, rect.top() + 2.0),
@@ -1316,7 +1378,7 @@ impl ShujingApp {
         }
         icons::paint_triangle(
             ui.painter(),
-            egui::pos2(rect.left() + 14.0, rect.center().y),
+            egui::pos2(rect.left() + tree_glyph(depth), rect.center().y),
             false,
             if resp.hovered() { p.text } else { p.text2 },
         );
@@ -1326,11 +1388,11 @@ impl ShujingApp {
             db.to_string(),
             theme::bold(theme::fs_tree() + 0.5),
             Color32::PLACEHOLDER,
-            rect.width() - 76.0,
+            rect.width() - tree_text(depth) - 48.0,
         );
         ui.painter().galley(
             egui::pos2(
-                rect.left() + 28.0,
+                rect.left() + tree_text(depth),
                 baseline - icons::baseline_top(&g, theme::fs_tree() + 0.5),
             ),
             g,
@@ -1419,7 +1481,14 @@ impl ShujingApp {
         }
     }
 
-    fn draw_table_row(&mut self, ui: &mut egui::Ui, conn_id: &str, db: &str, name: &str) {
+    fn draw_table_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        conn_id: &str,
+        db: &str,
+        name: &str,
+        depth: u8,
+    ) {
         let p = theme::c();
         // Redis 伪条目(kind=redis-db:idx:keys)→ 渲染为 db 行,点击开 Redis 浏览标签
         let redis_kind = self
@@ -1437,6 +1506,7 @@ impl ShujingApp {
                     egui::vec2(ui.available_width(), theme::tree_row_h()),
                     Sense::click(),
                 );
+                self.note_row("table", depth, rect);
                 let hl = egui::Rect::from_min_max(
                     egui::pos2(rect.left() - 4.0, rect.top() + 2.0),
                     egui::pos2(rect.right() + 2.0, rect.bottom() - 2.0),
@@ -1453,13 +1523,13 @@ impl ShujingApp {
                 icons::paint_table(
                     ui.painter(),
                     egui::Rect::from_center_size(
-                        egui::pos2(rect.left() + 34.0, rect.center().y),
+                        egui::pos2(rect.left() + tree_glyph(depth), rect.center().y),
                         Vec2::splat(14.0),
                     ),
                     if active { p.accent } else { p.muted },
                 );
                 ui.painter().text(
-                    egui::pos2(rect.left() + 48.0, rect.center().y),
+                    egui::pos2(rect.left() + tree_text(depth), rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     ui_kit::t!("Queues Console", "队列控制台"),
                     theme::mono(12.0),
@@ -1478,6 +1548,7 @@ impl ShujingApp {
                     egui::vec2(ui.available_width(), theme::tree_row_h()),
                     Sense::click(),
                 );
+                self.note_row("table", depth, rect);
                 let hl = egui::Rect::from_min_max(
                     egui::pos2(rect.left() - 4.0, rect.top() + 2.0),
                     egui::pos2(rect.right() + 2.0, rect.bottom() - 2.0),
@@ -1494,13 +1565,13 @@ impl ShujingApp {
                 icons::paint_table(
                     ui.painter(),
                     egui::Rect::from_center_size(
-                        egui::pos2(rect.left() + 34.0, rect.center().y),
+                        egui::pos2(rect.left() + tree_glyph(depth), rect.center().y),
                         Vec2::splat(14.0),
                     ),
                     if active { p.accent } else { p.muted },
                 );
                 ui.painter().text(
-                    egui::pos2(rect.left() + 48.0, rect.center().y),
+                    egui::pos2(rect.left() + tree_text(depth), rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     ui_kit::t!("Topics Console", "主题控制台"),
                     theme::mono(12.0),
@@ -1519,6 +1590,7 @@ impl ShujingApp {
                     egui::vec2(ui.available_width(), theme::tree_row_h()),
                     Sense::click(),
                 );
+                self.note_row("table", depth, rect);
                 let hl = egui::Rect::from_min_max(
                     egui::pos2(rect.left() - 4.0, rect.top() + 2.0),
                     egui::pos2(rect.right() + 2.0, rect.bottom() - 2.0),
@@ -1535,13 +1607,13 @@ impl ShujingApp {
                 icons::paint_table(
                     ui.painter(),
                     egui::Rect::from_center_size(
-                        egui::pos2(rect.left() + 34.0, rect.center().y),
+                        egui::pos2(rect.left() + tree_glyph(depth), rect.center().y),
                         Vec2::splat(14.0),
                     ),
                     if active { p.accent } else { p.muted },
                 );
                 ui.painter().text(
-                    egui::pos2(rect.left() + 48.0, rect.center().y),
+                    egui::pos2(rect.left() + tree_text(depth), rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     ui_kit::t!("Keys Console", "键值控制台"),
                     theme::mono(12.0),
@@ -1561,6 +1633,7 @@ impl ShujingApp {
                     egui::vec2(ui.available_width(), theme::tree_row_h()),
                     Sense::click(),
                 );
+                self.note_row("table", depth, rect);
                 let hl = egui::Rect::from_min_max(
                     egui::pos2(rect.left() - 4.0, rect.top() + 2.0),
                     egui::pos2(rect.right() + 2.0, rect.bottom() - 2.0),
@@ -1577,13 +1650,13 @@ impl ShujingApp {
                 icons::paint_table(
                     ui.painter(),
                     egui::Rect::from_center_size(
-                        egui::pos2(rect.left() + 34.0, rect.center().y),
+                        egui::pos2(rect.left() + tree_glyph(depth), rect.center().y),
                         Vec2::splat(14.0),
                     ),
                     if active { p.accent } else { p.muted },
                 );
                 ui.painter().text(
-                    egui::pos2(rect.left() + 48.0, rect.center().y),
+                    egui::pos2(rect.left() + tree_text(depth), rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     ui_kit::t!("Topics Console", "Topics 控制台"),
                     theme::mono(12.0),
@@ -1601,7 +1674,7 @@ impl ShujingApp {
             let keys: u64 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
             let _ = p;
             ui.push_id(("redisrow", conn_id, idx), |ui| {
-                self.draw_redis_db_row(ui, conn_id, idx, keys);
+                self.draw_redis_db_row(ui, conn_id, idx, keys, depth);
             });
             return;
         }
@@ -1614,6 +1687,7 @@ impl ShujingApp {
             egui::vec2(ui.available_width(), theme::tree_row_h()),
             Sense::click(),
         );
+        self.note_row("table", depth, rect);
         let hl = egui::Rect::from_min_max(
             egui::pos2(rect.left() - 4.0, rect.top() + 2.0),
             egui::pos2(rect.right() + 2.0, rect.bottom() - 2.0),
@@ -1628,15 +1702,15 @@ impl ShujingApp {
         // 轨道线:表行左侧 1px 竖线,归属感由"缩进+轨道"双信号承担
         ui.painter().line_segment(
             [
-                egui::pos2(rect.left() + 22.0, rect.top() + 2.0),
-                egui::pos2(rect.left() + 22.0, rect.bottom() - 2.0),
+                egui::pos2(rect.left() + tree_glyph(depth) - 6.0, rect.top() + 2.0),
+                egui::pos2(rect.left() + tree_glyph(depth) - 6.0, rect.bottom() - 2.0),
             ],
             egui::Stroke::new(1.0, p.row_line),
         );
         icons::paint_table(
             ui.painter(),
             egui::Rect::from_center_size(
-                egui::pos2(rect.left() + 34.0, rect.center().y),
+                egui::pos2(rect.left() + tree_glyph(depth), rect.center().y),
                 Vec2::splat(14.0),
             ),
             if active {
@@ -1659,10 +1733,10 @@ impl ShujingApp {
             name.to_string(),
             egui::FontId::proportional(theme::fs_tree()),
             Color32::PLACEHOLDER,
-            rect.width() - 56.0,
+            rect.width() - tree_text(depth) - 8.0,
         );
         ui.painter().galley(
-            egui::pos2(rect.left() + 48.0, rect.center().y - g.size().y / 2.0),
+            egui::pos2(rect.left() + tree_text(depth), rect.center().y - g.size().y / 2.0),
             g,
             color,
         );
@@ -1918,7 +1992,14 @@ impl ShujingApp {
     }
 
     /// Redis db 行:菱形 + dbN + 键数徽标,点击打开浏览标签
-    fn draw_redis_db_row(&mut self, ui: &mut egui::Ui, conn_id: &str, idx: u8, keys: u64) {
+    fn draw_redis_db_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        conn_id: &str,
+        idx: u8,
+        keys: u64,
+        depth: u8,
+    ) {
         let p = theme::c();
         let name = format!("db{idx}");
         let active = self
@@ -1930,6 +2011,7 @@ impl ShujingApp {
             egui::vec2(ui.available_width(), theme::tree_row_h()),
             Sense::click(),
         );
+        self.note_row("redisdb", depth, rect);
         let hl = egui::Rect::from_min_max(
             egui::pos2(rect.left() - 4.0, rect.top() + 2.0),
             egui::pos2(rect.right() + 2.0, rect.bottom() - 2.0),
@@ -1941,7 +2023,7 @@ impl ShujingApp {
             ui.painter()
                 .rect_filled(hl, egui::CornerRadius::same(theme::radius_card() as u8), p.row_hover);
         }
-        let c = egui::pos2(rect.left() + 34.0, rect.center().y);
+        let c = egui::pos2(rect.left() + tree_glyph(depth), rect.center().y);
         let s4 = 4.5;
         ui.painter().add(egui::Shape::convex_polygon(
             vec![
@@ -1962,10 +2044,10 @@ impl ShujingApp {
             name.clone(),
             egui::FontId::proportional(theme::fs_tree()),
             Color32::PLACEHOLDER,
-            rect.width() - 96.0,
+            rect.width() - tree_text(depth) - 48.0,
         );
         ui.painter().galley(
-            egui::pos2(rect.left() + 48.0, rect.center().y - g.size().y / 2.0),
+            egui::pos2(rect.left() + tree_text(depth), rect.center().y - g.size().y / 2.0),
             g,
             if active || resp.hovered() {
                 p.text

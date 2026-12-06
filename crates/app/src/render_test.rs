@@ -216,6 +216,8 @@ fn test_app(tabs: Vec<Tab>, active_tab: usize) -> ShujingApp {
         auto_connect_done: true,
         quick_open: None,
         palette: None,
+        #[cfg(debug_assertions)]
+        sidebar_rows: Vec::new(),
         stats: None,
         import: None,
         new_table: None,
@@ -14305,6 +14307,38 @@ fn toolbox_ts_zone_conversion() {
     assert_text_contains(&h, "2026-01-15 17:00:00.000"); // 上海 = UTC+8
 }
 
+/// 侧栏完整树场景(自检图与网格回归共用):工具箱展开 + 分组「本地测试」里两个
+/// 在线连接(c1 的 dramato 库展开:表 + 视图组 + 程序对象组全开,archive 折叠;
+/// c3 库全折叠)+ 未分组离线连接。活动标签不在树里——不给任何行画选中底色,
+/// 像素检测只看得到文字与图标本身
+fn sidebar_grid_app() -> ShujingApp {
+    let mut app = test_app(vec![stub_tab("not_in_tree", "not_in_tree")], 0);
+    app.toolbox_open = true;
+    app.conns[0].group = Some("本地测试".into());
+    if let Some(t) = app.trees.get_mut("c1") {
+        t.groups_open.insert("dramato|view".into(), true);
+        t.groups_open.insert("dramato|prog".into(), true);
+    }
+    let mut c3 = app.conns[0].clone();
+    c3.id = "c3".into();
+    c3.name = "MySQL·shop".into();
+    app.conns.push(c3);
+    app.trees.insert(
+        "c3".into(),
+        ConnTree {
+            online: true,
+            version: "8.0.36".into(),
+            databases: vec!["shop".into()],
+            expanded_db: None,
+            groups_open: Default::default(),
+            tables_by_db: HashMap::from([("shop".to_string(), vec![])]),
+            loading: false,
+            visible_dbs: None,
+        },
+    );
+    app
+}
+
 /// 侧栏与控制台表单的布局自检图(#[ignore],手工跑):
 ///   cargo test -p shujing-app ui_dump_layout_scenes -- --ignored --nocapture
 /// 出 /tmp/shujing_ui/sidebar_layout.png + mqtt_form.png,人工过目
@@ -14313,15 +14347,9 @@ fn toolbox_ts_zone_conversion() {
 fn ui_dump_layout_scenes() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _ = std::fs::create_dir_all("/tmp/shujing_ui");
-    // 场景一:侧栏(工具箱展开 + 分组/未分组连接并存)
-    render_locked("sidebar_layout", 1280.0, 800.0, true, |ctx| {
-        let mut app = full_app("role");
-        app.toolbox_open = true;
-        let mut grouped = app.conns[0].clone();
-        grouped.id = "c3".into();
-        grouped.name = "prod 主库".into();
-        grouped.group = Some("生产".into());
-        app.conns.push(grouped);
+    // 场景一:侧栏完整树(分组/未分组/展开库表/视图组/程序对象/工具箱全展开)
+    render_locked("sidebar_layout", 1280.0, 1700.0, true, |ctx| {
+        let mut app = sidebar_grid_app();
         app.draw_sidebar_panel(ctx);
     });
     // 场景二:MQTT 控制台底部发布表单(空主题列表,离线态)
@@ -14349,6 +14377,133 @@ fn ui_dump_layout_scenes() {
         crate::modals::draw_command_palette(&mut app, ctx);
     });
 }
+
+/// 侧栏网格回归:完整树场景里,每一行**画出来的**图标左缘/文字左缘都必须落在
+/// 统一网格(tree_glyph/tree_text)上。七类行此前各对各的硬编码,改一处别的乱一处,
+/// 连修两轮才在完整树上收口——这个测试让"哪一行离开网格"直接变红。
+/// 像素口径:行带内(上下各让 4px)从左往右第一处非侧栏底色 = 图标左缘;
+/// 图标右缘之后的第一处墨迹 = 文字左缘(无图标的行:第一处墨迹就是文字)。
+#[test]
+fn sidebar_rows_follow_tree_grid() {
+    use crate::sidebar::SidebarRow;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let n_tables = {
+        let app = sidebar_grid_app();
+        app.trees["c1"].tables_by_db["dramato"]
+            .iter()
+            .filter(|m| m.kind == "table")
+            .count()
+    };
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1000.0, 1700.0))
+        .with_pixels_per_point(2.0)
+        .with_step_dt(1.0 / 60.0)
+        .build_eframe(|cc| {
+            let mut app = sidebar_grid_app();
+            app.auto_connect_done = true;
+            ShujingApp::apply_fonts(&cc.egui_ctx);
+            crate::theme::set_dark(true);
+            app
+        });
+    harness.run_steps(8);
+
+    // 一行的像素核对:偏离网格超过容差即 panic
+    let check = |img: &image::RgbaImage, rows: &[SidebarRow], what: &str| {
+        let bg = crate::theme::c().panel;
+        let ppp = 2.0f32;
+        let first_ink = |r: &SidebarRow, x_from: f32, x_to: f32| -> Option<f32> {
+            let ys = ((r.rect.top() + 4.0) * ppp) as u32..((r.rect.bottom() - 4.0) * ppp) as u32;
+            ((x_from * ppp) as u32..(x_to * ppp) as u32).find(|x| {
+                ys.clone().into_iter().any(|y| {
+                    let px = img.get_pixel(*x, y).0;
+                    (0..3)
+                        .map(|c| px[c].abs_diff(bg[c]))
+                        .max()
+                        .unwrap_or(0)
+                        // 20:离线状态点(63,63,70)与底色(28,28,32)只差 38,阈值高了会漏检
+                        > 20
+                })
+            }).map(|x| x as f32 / ppp)
+        };
+        assert!(!rows.is_empty(), "{what}: 没有登记到侧栏行");
+        for r in rows {
+            let left = r.rect.left();
+            let g = left + crate::sidebar::tree_glyph(r.depth);
+            let t = left + crate::sidebar::tree_text(r.depth);
+            let text_ok = |x: f32| x >= t - 0.5 && x <= t + 3.0;
+            // 图标半宽:展开三角 / 折叠三角 / 状态点 / 14px 图标盒;None = 无图标
+            let half = match r.kind {
+                "toolbox" | "group" | "db" | "objgroup" => Some(3.0),
+                "dbcol" => Some(1.5),
+                "conn" => Some(4.0),
+                "table" => Some(7.0),
+                "tool" | "prog" | "searchdb" => None,
+                other => panic!("{what}: 未知行类型 {other}"),
+            };
+            let tag = format!(
+                "{what}: {} 深度{} (y={:.0})",
+                r.kind,
+                r.depth,
+                r.rect.center().y
+            );
+            if let Some(h) = half {
+                let gx = first_ink(r, left, g + 2.0)
+                    .unwrap_or_else(|| panic!("{tag}: 图标列没有墨迹(应在 x≈{:.1})", g - h));
+                assert!(
+                    (gx - (g - h)).abs() <= 1.0,
+                    "{tag}: 图标左缘 x={gx:.1},网格要求 {:.1}(图标列中心 {g:.1})",
+                    g - h
+                );
+                let tx = first_ink(r, g + h + 1.5, r.rect.right())
+                    .unwrap_or_else(|| panic!("{tag}: 图标之后没有文字(应在 x≈{t:.1})"));
+                assert!(text_ok(tx), "{tag}: 文字左缘 x={tx:.1},网格要求 {t:.1}");
+            } else {
+                let tx = first_ink(r, left, r.rect.right())
+                    .unwrap_or_else(|| panic!("{tag}: 行内没有墨迹(文字应在 x≈{t:.1})"));
+                assert!(text_ok(tx), "{tag}: 文字左缘 x={tx:.1},网格要求 {t:.1}");
+            }
+        }
+    };
+
+    // —— 浏览态:完整树,逐类行的深度结构钉死 ——
+    let img = harness.render().expect("render 失败");
+    let rows = harness.state().sidebar_rows.clone();
+    let shape: Vec<(&str, u8)> = rows.iter().map(|r| (r.kind, r.depth)).collect();
+    let mut expected = vec![("toolbox", 0)];
+    expected.extend(std::iter::repeat_n(("tool", 1), 15));
+    expected.extend([("group", 0), ("conn", 1), ("db", 2)]);
+    expected.extend(std::iter::repeat_n(("table", 3), n_tables));
+    expected.extend([
+        ("objgroup", 3), // 视图组
+        ("table", 4),    // 组里的视图
+        ("objgroup", 3), // 程序对象组
+        ("prog", 4),
+        ("prog", 4),
+        ("dbcol", 2),
+        ("dbcol", 2),
+        ("conn", 1), // 分组里第二个连接
+        ("dbcol", 2),
+        ("conn", 0), // 未分组连接
+    ]);
+    assert_eq!(shape, expected, "各行的深度必须逐级 +1(子节点在父节点右边一格)");
+    check(&img, &rows, "浏览态");
+
+    // —— 搜索态:库名小标题 = 连接深度+1,命中表行 = +2 ——
+    harness.state_mut().table_filter = "ab".into();
+    harness.run_steps(4);
+    let img = harness.render().expect("render 失败");
+    let rows = harness.state().sidebar_rows.clone();
+    assert!(
+        rows.iter().any(|r| r.kind == "searchdb"),
+        "搜索态应有库名小标题行"
+    );
+    assert!(
+        rows.iter().filter(|r| r.kind == "table").all(|r| r.depth == 3),
+        "分组内连接的搜索命中表行应为深度 3"
+    );
+    check(&img, &rows, "搜索态");
+}
+
 
 /// ⌘K 命令面板:开启 → 过滤("时间" 只剩时间工具)→ Enter 执行打开对应工具标签。
 /// 另测互斥:其他弹窗(conn_modal)开着时 ⌘K 被忽略。
