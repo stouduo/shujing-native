@@ -76,7 +76,8 @@ pub fn paint_db_brand(
 /// 品牌图标的主题取色:暗色用提亮变体,浅色用加深变体
 pub fn brand_color(brand: &crate::dbicons::DbBrand, dark: bool) -> Color32 {
     let hex = if dark { brand.hex_dark } else { brand.hex_light };
-    Color32::from_hex(hex).unwrap_or(Color32::PLACEHOLDER)
+    // PLACEHOLDER 当顶点色是全透明——hex 坏了图标会无声消失,兜底给离线灰
+    Color32::from_hex(hex).unwrap_or_else(|_| crate::theme::c().dot_off)
 }
 
 /// 无品牌标类型的兜底徽标(Mssql/Nacos):圆角方块 + 字母,配色跟状态走
@@ -95,7 +96,7 @@ pub fn paint_db_monogram(
         c,
         egui::Align2::CENTER_CENTER,
         label,
-        egui::FontId::proportional(size * 0.42),
+        egui::FontId::proportional(size * 0.5),
         fg,
     );
 }

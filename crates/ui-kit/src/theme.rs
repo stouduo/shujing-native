@@ -62,8 +62,6 @@ pub struct Metrics {
     pub font_scale: f32,
     // 字号槽(基准值,经 font_scale 缩放后生效)
     pub fs_table_title: f32,
-    pub fs_conn: f32,
-    pub fs_tree: f32,
     pub fs_tab: f32,
     pub fs_header: f32,
     pub fs_type: f32,
@@ -112,8 +110,6 @@ pub struct Metrics {
 pub const STANDARD: Metrics = Metrics {
     font_scale: 1.0,
     fs_table_title: 15.0,
-    fs_conn: 14.0,
-    fs_tree: 14.0,
     fs_tab: 12.0,
     fs_header: 13.0,
     fs_type: 10.0,
@@ -149,8 +145,6 @@ pub const STANDARD: Metrics = Metrics {
 pub const COMPACT: Metrics = Metrics {
     font_scale: 0.94,
     fs_table_title: 15.0,
-    fs_conn: 14.0,
-    fs_tree: 14.0,
     fs_tab: 12.0,
     fs_header: 13.0,
     fs_type: 10.0,
@@ -204,8 +198,6 @@ pub fn m() -> Metrics {
 
 /// 度量取值函数:读当前密度并统一乘 font_scale(原同名常量已移入 Metrics)
 pub fn fs_table_title() -> f32 { m().fs_table_title * m().font_scale }
-pub fn fs_conn() -> f32 { m().fs_conn * m().font_scale }
-pub fn fs_tree() -> f32 { m().fs_tree * m().font_scale }
 pub fn fs_tab() -> f32 { m().fs_tab * m().font_scale }
 pub fn fs_header() -> f32 { m().fs_header * m().font_scale }
 pub fn fs_type() -> f32 { m().fs_type * m().font_scale }

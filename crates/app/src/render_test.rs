@@ -557,6 +557,7 @@ fn render_quick_open() {
     app.quick_open = Some(crate::app::QuickOpen {
         query: "role".into(),
         sel: 0,
+        last_query: String::new(),
     });
     let app = std::cell::RefCell::new(app);
     render("quick_open", 1000.0, 700.0, true, move |ctx| {
@@ -1752,6 +1753,7 @@ fn render_modals_visual_sweep2() {
     app.quick_open = Some(crate::app::QuickOpen {
         query: "us".into(),
         sel: 0,
+        last_query: String::new(),
     });
     let app = std::cell::RefCell::new(app);
     render("modal_quick_open", 800.0, 620.0, true, move |ctx| {
@@ -8600,21 +8602,31 @@ fn sidebar_conn_rows_drag_reorder() {
     );
 
     // 手势护栏:轻点 + 微位移(<8px)不算拖,顺序不再变
+    // (按压点取运行时行矩形中心——此前手写 y2=62 落在工具箱行上,断言空转)
     let order_before = order_after.clone();
-    let y2 = 62.0;
-    h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(x, y2)));
+    let (x2, y2) = {
+        let a = h.state().borrow();
+        let r = a
+            .sidebar_rows
+            .iter()
+            .find(|r| r.kind == "conn" && r.id == "c2")
+            .map(|r| r.rect)
+            .expect("找不到 c2 的行矩形(需 debug 构建登记)");
+        (r.center().x, r.center().y)
+    };
+    h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(x2, y2)));
     h.step();
     h.input_mut().events.push(egui::Event::PointerButton {
-        pos: egui::pos2(x, y2),
+        pos: egui::pos2(x2, y2),
         button: egui::PointerButton::Primary,
         pressed: true,
         modifiers: Default::default(),
     });
     h.step();
-    h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(x, y2 + 4.0)));
+    h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(x2, y2 + 4.0)));
     h.step();
     h.input_mut().events.push(egui::Event::PointerButton {
-        pos: egui::pos2(x, y2 + 4.0),
+        pos: egui::pos2(x2, y2 + 4.0),
         button: egui::PointerButton::Primary,
         pressed: false,
         modifiers: Default::default(),
@@ -14395,8 +14407,33 @@ fn ui_dump_layout_scenes() {
         app.palette = Some(crate::app::PaletteState {
             query: String::new(),
             sel: 0,
+            last_query: String::new(),
         });
         crate::modals::draw_command_palette(&mut app, ctx);
+    });
+    // 场景三·五:连接标识四态(字母徽标对比度:离线灰底必须亮字可见)
+    render_locked("conn_marks", 900.0, 360.0, true, |ctx| {
+        let p = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Background,
+            egui::Id::new("conn-marks"),
+        ));
+        p.rect_filled(ctx.screen_rect(), 0.0, crate::theme::c().panel);
+        let mk = |x: f32, name: &str, t: shujing_core::DbType, online: bool| {
+            crate::sidebar::paint_conn_mark(&p, &conn_of("", "", t), online, egui::pos2(x, 100.0));
+            p.text(
+                egui::pos2(x, 150.0),
+                egui::Align2::CENTER_CENTER,
+                format!("{name}\n{}", if online { "在线" } else { "离线" }),
+                egui::FontId::proportional(11.0),
+                egui::Color32::from_gray(200),
+            );
+        };
+        mk(80.0, "Mssql", shujing_core::DbType::Mssql, true);
+        mk(220.0, "Mssql", shujing_core::DbType::Mssql, false);
+        mk(360.0, "Nacos", shujing_core::DbType::Nacos, true);
+        mk(500.0, "Nacos", shujing_core::DbType::Nacos, false);
+        mk(640.0, "Plugin", shujing_core::DbType::Plugin, true);
+        mk(780.0, "Plugin", shujing_core::DbType::Plugin, false);
     });
     // 场景四:数据库品牌图标 contact sheet(生成管线视觉校验:轮廓/挖孔/明暗)
     render_locked("db_brands", 1000.0, 760.0, true, |ctx| {
@@ -14689,6 +14726,89 @@ fn command_palette_open_filter_execute() {
         "Enter 应执行唯一命中(打开时间工具标签)"
     );
     assert!(st.palette.is_none(), "执行后面板应关闭");
+}
+
+/// ⌘K:先按 ↓ 再输入,选中必须回到第一条。此前只做 clamp——sel=3 时输入
+/// 「连接」(夹具命中 3 条)会停在末条,回车执行的不是最匹配项。
+/// 连接行副文本/行首图标(产品显示名 + 品牌标)由 ui_dump_layout_scenes 的
+/// palette 场景出图人工核对(副文本不进 a11y 树,断言不到)。
+#[test]
+fn command_palette_selection_resets_on_query() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1000.0, 700.0))
+        .with_pixels_per_point(2.0)
+        .with_step_dt(1.0 / 60.0)
+        .build_eframe(|cc| {
+            let mut app = full_app("role");
+            app.auto_connect_done = true;
+            ShujingApp::apply_fonts(&cc.egui_ctx);
+            crate::theme::set_dark(true);
+            app
+        });
+    harness.run_steps(8);
+    let fire = |h: &mut egui_kittest::Harness<ShujingApp>, key: egui::Key, cmd: bool| {
+        let m = egui::Modifiers { command: cmd, ..Default::default() };
+        h.input_mut().modifiers = m;
+        h.input_mut()
+            .events
+            .push(egui::Event::Key { key, pressed: true, repeat: false, modifiers: m, physical_key: None });
+        h.step();
+        h.input_mut()
+            .events
+            .push(egui::Event::Key { key, pressed: false, repeat: false, modifiers: m, physical_key: None });
+        h.input_mut().modifiers = egui::Modifiers::default();
+        h.step();
+        h.step();
+    };
+    fire(&mut harness, egui::Key::K, true);
+    harness.run_steps(2);
+    assert!(harness.state().palette.is_some(), "⌘K 应打开命令面板");
+    // ↓ ×3:选中移到第 4 条(夹具:2 连接 + 15 工具 + 12 动作)
+    for _ in 0..3 {
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Key { key: egui::Key::ArrowDown, pressed: true, repeat: false, modifiers: Default::default(), physical_key: None });
+        harness.step();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Key { key: egui::Key::ArrowDown, pressed: false, repeat: false, modifiers: Default::default(), physical_key: None });
+        harness.step();
+    }
+    assert_eq!(
+        harness.state().palette.as_ref().map(|p| p.sel),
+        Some(3),
+        "↓×3 后 sel 应为 3"
+    );
+    let has = |h: &egui_kittest::Harness<ShujingApp>, label: &str| h
+        .query_all_by(|n: &egui_kittest::kittest::Node| {
+            n.label().as_deref() == Some(label) || n.value().as_deref() == Some(label)
+        })
+        .next()
+        .is_some();
+    // 未过滤时:在线连接=「断开 …」、离线连接=「连接 …」(两种标签都真实渲染)
+    assert!(has(&harness, "断开 dramato-dev"), "在线连接条目应为「断开 …」");
+    assert!(has(&harness, "连接 本地"), "离线连接条目应为「连接 …」");
+    // 输入「连接」:dramato-dev 的「断开 …」不含「连接」被过滤,命中
+    // 「连接 本地」+ 导入/导出连接 2 动作 = 3 条;sel 必须重置到第一条,
+    // 而不是 clamp 到末条(旧行为 sel=2,回车会执行「导出连接」)
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("连接".into()));
+    harness.run_steps(2);
+    {
+        let pal = harness.state().palette.as_ref().expect("面板应仍开着");
+        assert_eq!(pal.sel, 0, "查询变化后选中应回到第一条");
+        assert_eq!(pal.last_query, "连接", "last_query 应跟上查询(重置只发生一次)");
+    }
+    assert!(has(&harness, "连接 本地"), "离线连接条目应保留");
+    assert!(
+        !has(&harness, "断开 dramato-dev"),
+        "「断开 …」不含「连接」,应被过滤"
+    );
 }
 
 #[test]

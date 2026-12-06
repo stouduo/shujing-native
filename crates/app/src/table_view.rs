@@ -5844,7 +5844,7 @@ const DB_TYPE_OPTS: &[(shujing_core::DbType, &str)] = &[
     (shujing_core::DbType::Plugin, "Plugin"),
 ];
 
-fn db_type_label(t: shujing_core::DbType) -> &'static str {
+pub(crate) fn db_type_label(t: shujing_core::DbType) -> &'static str {
     DB_TYPE_OPTS
         .iter()
         .find(|(x, _)| *x == t)
@@ -6462,6 +6462,7 @@ impl eframe::App for ShujingApp {
             self.quick_open = Some(crate::app::QuickOpen {
                 query: String::new(),
                 sel: 0,
+                last_query: String::new(),
             });
         }
         // ⌘K 命令面板:开着时再按 = 关闭;其他弹窗开着时忽略(modal_open 已含
@@ -6475,6 +6476,7 @@ impl eframe::App for ShujingApp {
                 self.palette = Some(crate::app::PaletteState {
                     query: String::new(),
                     sel: 0,
+                    last_query: String::new(),
                 });
             }
         }

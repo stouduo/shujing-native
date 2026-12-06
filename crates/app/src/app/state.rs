@@ -9,12 +9,16 @@ use std::sync::Arc;
 pub struct QuickOpen {
     pub query: String,
     pub sel: usize,
+    /// 上一帧的查询:变化即把 sel 重置为 0(同 PaletteState)
+    pub last_query: String,
 }
 
 /// ⌘K 命令面板状态(条目每帧从连接/工具/动作现算,这里只存输入与选中行)
 pub struct PaletteState {
     pub query: String,
     pub sel: usize,
+    /// 上一帧的查询:变化即把 sel 重置为 0(只 clamp 的话,先按 ↓ 再输入会停在末条)
+    pub last_query: String,
 }
 
 /// 表统计弹窗键(带库:同连接不同库的同名表不串台)

@@ -50,6 +50,11 @@ pub fn draw_quick_open(app: &mut ShujingApp, ctx: &egui::Context) {
             }
         }
     }
+    // 查询变化时选中回到第一条(只 clamp 会停在末条,回车打开的不是最匹配项)
+    if q.last_query != q.query {
+        q.sel = 0;
+        q.last_query = q.query.clone();
+    }
     candidates.sort_by(|a, b| a.1.cmp(&b.1));
     // `表名 条件` 的精确匹配要在截断前做(否则同名表落到 14 名外时条件被丢弃)
     let full_candidates = candidates.clone();
@@ -316,6 +321,9 @@ pub fn draw_command_palette(app: &mut ShujingApp, ctx: &egui::Context) {
         sub: String,
         badge: &'static str,
         act: Act,
+        /// 连接条目:行首画品牌图标(与侧栏同一套)
+        conn: Option<shujing_core::ConnInfo>,
+        conn_online: bool,
     }
 
     let mut entries: Vec<Entry> = Vec::new();
@@ -332,11 +340,14 @@ pub fn draw_command_palette(app: &mut ShujingApp, ctx: &egui::Context) {
             (None, Some(f)) => f.clone(),
             _ => String::new(),
         };
+        // 类型用产品显示名(MySQL 而非 Rust 枚举名 MySql),过滤同串
         entries.push(Entry {
             label,
-            sub: format!("{:?} {addr}", c.db_type),
+            sub: format!("{} {addr}", crate::table_view::db_type_label(c.db_type)),
             badge: ui_kit::t!("Connection", "连接"),
             act: Act::ConnToggle(c.clone()),
+            conn: Some(c.clone()),
+            conn_online: online,
         });
     }
     // 工具箱 15 件(tools() = (分类, 显示名, Tool);标签用显示名,分类进副文本)
@@ -346,6 +357,8 @@ pub fn draw_command_palette(app: &mut ShujingApp, ctx: &egui::Context) {
             sub: cat.to_owned(),
             badge: ui_kit::t!("Tool", "工具"),
             act: Act::Tool(tool),
+            conn: None,
+            conn_online: false,
         });
     }
     // 全局动作
@@ -355,6 +368,8 @@ pub fn draw_command_palette(app: &mut ShujingApp, ctx: &egui::Context) {
             sub,
             badge: ui_kit::t!("Action", "动作"),
             act,
+            conn: None,
+            conn_online: false,
         })
     };
     push_act(
@@ -438,6 +453,10 @@ pub fn draw_command_palette(app: &mut ShujingApp, ctx: &egui::Context) {
             terms.iter().all(|t| hay.contains(t))
         });
     }
+    if pal.last_query != pal.query {
+        pal.sel = 0;
+        pal.last_query = pal.query.clone();
+    }
     if entries.is_empty() {
         pal.sel = 0;
     } else {
@@ -502,8 +521,18 @@ pub fn draw_command_palette(app: &mut ShujingApp, ctx: &egui::Context) {
                                     p.row_hover,
                                 );
                             }
+                            let mut label_x = rect.left() + 14.0;
+                            if let Some(c) = &e.conn {
+                                crate::sidebar::paint_conn_mark(
+                                    ui.painter(),
+                                    c,
+                                    e.conn_online,
+                                    egui::pos2(rect.left() + 21.0, rect.center().y),
+                                );
+                                label_x = rect.left() + 34.0;
+                            }
                             ui.painter().text(
-                                egui::pos2(rect.left() + 14.0, rect.center().y),
+                                egui::pos2(label_x, rect.center().y),
                                 egui::Align2::LEFT_CENTER,
                                 &e.label,
                                 egui::FontId::proportional(theme::fs_px(13.0)),

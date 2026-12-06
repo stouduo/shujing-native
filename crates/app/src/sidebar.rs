@@ -120,6 +120,66 @@ struct ConnDrag {
     moved: f32,
 }
 
+/// DbType → 品牌图标;None = 无品牌标(字母徽标/插头兜底,见 paint_conn_mark)
+pub(crate) fn db_brand(t: shujing_core::DbType) -> Option<&'static icons::DbBrand> {
+    use shujing_core::DbType::*;
+    Some(match t {
+        Sqlite => &icons::SQLITE,
+        DuckDB => &icons::DUCKDB,
+        MySql => &icons::MYSQL,
+        Postgres => &icons::POSTGRESQL,
+        Redis => &icons::REDIS,
+        Mongo => &icons::MONGODB,
+        ClickHouse => &icons::CLICKHOUSE,
+        Kafka => &icons::APACHEKAFKA,
+        Rabbit => &icons::RABBITMQ,
+        Mqtt => &icons::MQTT,
+        Consul => &icons::CONSUL,
+        Etcd => &icons::ETCD,
+        Mssql | Nacos | Plugin => return None,
+    })
+}
+
+/// 连接标识(侧栏行 / ⌘K 面板共用):品牌图标替代统一状态点。
+/// 着色:自设连接色(在线)> 品牌色(在线,暗色主题用提亮变体)> 离线一律置灰;
+/// 自设色优先是保住既有连接配色体系(标签/数据页色标同源)。
+/// 无品牌标:Plugin = 插头图标;Mssql/Nacos = 字母徽标(离线灰底用亮字,
+/// 底字同暗时字母看不清)
+pub(crate) fn paint_conn_mark(
+    painter: &egui::Painter,
+    c: &shujing_core::ConnInfo,
+    online: bool,
+    center: egui::Pos2,
+) {
+    let p = theme::c();
+    let accent = c.color.as_ref().and_then(|hex| {
+        u32::from_str_radix(hex.trim_start_matches('#'), 16)
+            .ok()
+            .map(|v| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+    });
+    let state_col = accent.filter(|_| online).unwrap_or(if online { p.green } else { p.dot_off });
+    match db_brand(c.db_type) {
+        Some(b) => {
+            let col = accent.filter(|_| online).unwrap_or_else(|| {
+                if online {
+                    icons::brand_color(b, theme::is_dark())
+                } else {
+                    p.dot_off
+                }
+            });
+            icons::paint_db_brand(painter, b, center, 14.0, col);
+        }
+        None if c.db_type == shujing_core::DbType::Plugin => {
+            icons::paint_icon(painter, &icons::PLUG, center, 14.0, state_col);
+        }
+        None => {
+            let label = if c.db_type == shujing_core::DbType::Mssql { "MS" } else { "N" };
+            let fg = if online { p.bg } else { Color32::from_gray(210) };
+            icons::paint_db_monogram(painter, center, 14.0, state_col, fg, label);
+        }
+    }
+}
+
 impl ShujingApp {
     pub fn draw_sidebar_panel(&mut self, ctx: &egui::Context) {
         egui::SidePanel::left("sidebar")
@@ -501,26 +561,6 @@ impl ShujingApp {
         });
     }
 
-    /// DbType → 品牌图标;None = 无品牌标(字母徽标/插头兜底,见 draw_conn_block)
-    fn db_brand(t: shujing_core::DbType) -> Option<&'static icons::DbBrand> {
-        use shujing_core::DbType::*;
-        Some(match t {
-            Sqlite => &icons::SQLITE,
-            DuckDB => &icons::DUCKDB,
-            MySql => &icons::MYSQL,
-            Postgres => &icons::POSTGRESQL,
-            Redis => &icons::REDIS,
-            Mongo => &icons::MONGODB,
-            ClickHouse => &icons::CLICKHOUSE,
-            Kafka => &icons::APACHEKAFKA,
-            Rabbit => &icons::RABBITMQ,
-            Mqtt => &icons::MQTT,
-            Consul => &icons::CONSUL,
-            Etcd => &icons::ETCD,
-            Mssql | Nacos | Plugin => return None,
-        })
-    }
-
     /// 连接行。`depth`:未分组 0、分组内 1;它下面的库/表子树从这个深度往下排
     fn draw_conn_block(
         &mut self,
@@ -538,44 +578,13 @@ impl ShujingApp {
         self.note_conn_row(depth, rect, conn_id);
         conn_rects.push((conn_id.to_string(), c.group.clone(), rect));
         let painter = ui.painter().clone();
-        // 标识色:在线时状态点与名称用连接色;未设置用默认语义色
-        let accent = c.color.as_ref().and_then(|hex| {
-            u32::from_str_radix(hex.trim_start_matches('#'), 16)
-                .ok()
-                .map(|v| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
-        });
-        // 连接标识占图标列:品牌图标替代统一的状态点(可辨识度高于"哪种库都是个点")。
-        // 着色:自设连接色(在线)> 品牌色(在线,暗色主题用提亮变体)> 离线灰;
-        // 自设色优先是保住既有的连接配色体系(标签/数据页色标同源)
-        let glyph_c = egui::pos2(rect.left() + tree_glyph(depth), rect.center().y);
-        let state_col = accent.filter(|_| online).unwrap_or(if online { p.green } else { p.dot_off });
-        match Self::db_brand(c.db_type) {
-            Some(b) => {
-                let col = accent.filter(|_| online).unwrap_or_else(|| {
-                    if online {
-                        icons::brand_color(b, theme::is_dark())
-                    } else {
-                        p.dot_off
-                    }
-                });
-                icons::paint_db_brand(&painter, b, glyph_c, 14.0, col);
-            }
-            None if c.db_type == shujing_core::DbType::Plugin => {
-                icons::paint_icon(&painter, &icons::PLUG, glyph_c, 14.0, state_col);
-            }
-            None => {
-                // 无品牌标(Mssql/Nacos):字母徽标,底色跟在线态走
-                let label = if c.db_type == shujing_core::DbType::Mssql { "MS" } else { "N" };
-                icons::paint_db_monogram(
-                    &painter,
-                    glyph_c,
-                    14.0,
-                    state_col,
-                    p.bg,
-                    label,
-                );
-            }
-        }
+        // 连接标识占图标列(品牌图标 / 字母徽标 / 插头;着色与兜底规则见 paint_conn_mark)
+        paint_conn_mark(
+            &painter,
+            c,
+            online,
+            egui::pos2(rect.left() + tree_glyph(depth), rect.center().y),
+        );
         // 同一行里不同字号的文字统一按基线排,而不是各自垂直居中
         let baseline = rect.center().y + 5.0;
         let name_font = egui::FontId::proportional(theme::fs_px(12.0));
