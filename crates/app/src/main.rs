@@ -62,16 +62,14 @@ pub(crate) fn native_options() -> eframe::NativeOptions {
     let app_icon =
         eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/AppIcon-128.png"))
             .expect("加载应用图标失败");
-    #[cfg(target_os = "macos")]
-    let wgpu_options = eframe::egui_wgpu::WgpuConfiguration {
-        desired_maximum_frame_latency: Some(1),
-        ..Default::default()
-    };
-    #[cfg(not(target_os = "macos"))]
-    let wgpu_options = Default::default();
     eframe::NativeOptions {
         renderer: native_renderer(),
-        wgpu_options,
+        // wgpu_options 字段被 eframe 门在 wgpu feature 后:非 mac(glow)平台没有该字段
+        #[cfg(target_os = "macos")]
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
+            desired_maximum_frame_latency: Some(1),
+            ..Default::default()
+        },
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([1024.0, 640.0])
