@@ -41,16 +41,29 @@ fn main() {
     .expect("eframe 启动失败");
 }
 
-/// 渲染后端按平台钉死(macOS=wgpu / 其余=glow),与 Cargo.toml 里 target 依赖注入的
-/// feature 一致。不靠 eframe 的默认推导:两个 feature 都开时它选 wgpu,平台语义就漂了。
+/// 渲染后端:显式开关(renderer-glow / renderer-wgpu feature)优先,没开开关才按平台默认
+/// (macOS=wgpu / 其余=glow)。不靠 eframe 的默认推导:两个 feature 都开时它选 wgpu,
+/// 平台语义就漂了。排查某台机器上的渲染问题时要 glow 对照包,靠的就是这个开关:
+/// cargo build --release -p shujing-app --features renderer-glow
 pub(crate) fn native_renderer() -> eframe::Renderer {
-    #[cfg(target_os = "macos")]
+    #[cfg(feature = "renderer-glow")]
+    {
+        eframe::Renderer::Glow
+    }
+    #[cfg(all(not(feature = "renderer-glow"), feature = "renderer-wgpu"))]
     {
         eframe::Renderer::Wgpu
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(feature = "renderer-glow", feature = "renderer-wgpu")))]
     {
-        eframe::Renderer::Glow
+        #[cfg(target_os = "macos")]
+        {
+            eframe::Renderer::Wgpu
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            eframe::Renderer::Glow
+        }
     }
 }
 

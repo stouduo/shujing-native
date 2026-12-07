@@ -35,7 +35,8 @@ eframe = { version = "0.31", default-features = false, features = ["glow"] }
 
 [features]
 default = ["x11"]
-# 渲染层双轨:平台默认已由上方 target 依赖注入;这两个开关可强制叠加另一条路径
+# 渲染层双轨:平台默认已由上方 target 依赖注入;这两个开关显式选后端,优先于平台默认
+# (某台机器上渲染异常时出对照包:--features renderer-glow / --features renderer-wgpu)
 renderer-glow = ["eframe/glow"]
 renderer-wgpu = ["eframe/wgpu"]
 x11 = ["eframe/x11"]
