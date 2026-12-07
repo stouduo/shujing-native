@@ -15059,3 +15059,64 @@ fn native_options_pin_renderer_and_swapchain() {
     let latency = o.wgpu_options.desired_maximum_frame_latency;
     assert_eq!(latency, Some(1), "latency=1 → CAMetalLayer drawable 钉 2 张(内存预算)");
 }
+
+/// 内存优化回归(2026-12-07):横向滚出视口的格子/列头不排版不画。
+/// 行有虚拟化而列没有——130 列宽表每帧会给每个滚出的格子做一次 ~KB 级文本
+/// 排版(galley 分配),宽表标签的堆开销大头在这。剔除后可见列的交互必须完好:
+/// 点击首列仍要正常选中。删掉 draw_data_cell 里的剔除分支,CELL_CULLED 恒 0,本测试必红。
+#[test]
+fn data_grid_culls_offscreen_cells_but_keeps_visible_ones() {
+    use std::sync::atomic::Ordering;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // 宽表:每个格塞长内容,总宽远超视口 → 恒有滚出视口的列
+    let mut app = full_app("role");
+    if let TabKind::Table(t) = &mut app.tabs[2].kind {
+        let filler = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx".to_string();
+        t.rows = t
+            .rows
+            .iter()
+            .map(|r| r.iter().map(|_| Some(filler.clone())).collect())
+            .collect();
+    }
+    let cell = std::cell::RefCell::new(app);
+    let setup_done = std::cell::Cell::new(false);
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1000.0, 700.0))
+        .with_pixels_per_point(2.0)
+        .with_step_dt(1.0 / 60.0)
+        .build_state(
+            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
+                if !setup_done.get() {
+                    setup_done.set(true);
+                    ShujingApp::apply_fonts(ctx);
+                    crate::theme::set_dark(true);
+                    crate::theme::apply(ctx);
+                    return;
+                }
+                let mut b = app.borrow_mut();
+                draw_app(&mut b, ctx);
+            },
+            cell,
+        );
+    table_view::CELL_PAINTED.store(0, Ordering::Relaxed);
+    table_view::CELL_CULLED.store(0, Ordering::Relaxed);
+    harness.run_steps(6);
+    let painted = table_view::CELL_PAINTED.load(Ordering::Relaxed);
+    let culled = table_view::CELL_CULLED.load(Ordering::Relaxed);
+    assert!(culled > 0, "视口外的格子应被剔除(不排版不画),实际剔除数 0");
+    assert!(painted > 0, "可见格子仍要画,实际绘制数 0");
+    assert!(
+        painted < culled * 3,
+        "可见格子应明显少于被剔除的: painted={painted} culled={culled}(剔除疑似失效)"
+    );
+
+    // 剔除不得伤及可见格:点 (1,0) 数据格,单击选中照常
+    let pos = data_cell(&harness, 1, 0);
+    click_grid(&mut harness, pos);
+    harness.run_steps(2);
+    assert_eq!(
+        selection(&harness).0,
+        Some((1, 0)),
+        "剔除视口外格子后,可见格单击选中必须照常"
+    );
+}

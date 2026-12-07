@@ -3312,6 +3312,12 @@ fn draw_data_table(
                 if geom.header_top.is_none() {
                     geom.header_top = Some(rect.top());
                 }
+                // 视口外的列头同样不排版不画(列名/类型/注释三段每帧都要排版;
+                // 排序点击/漏斗/右键菜单 egui 本就被 clip 拦住)。冻结列头滚出时
+                // 由 draw_frozen_overlay 重绘
+                if !ui.is_rect_visible(rect) {
+                    return;
+                }
                 let painter = ui.painter().with_clip_rect(rect);
                 // 列头底色:整体 header 一档;排序列再亮一档(hover)以示状态
                 painter.rect_filled(
@@ -4427,6 +4433,12 @@ fn paint_sort_arrow(p: &egui::Painter, x: f32, y: f32, asc: bool, color: Color32
     p.add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
 }
 
+/// 诊断(视口剔除回归):数据格绘制/被剔除计数,kittest 断言"滚出视口的格子不排版"
+pub(crate) static CELL_PAINTED: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+pub(crate) static CELL_CULLED: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
 /// 普通数据格:单击选中行,双击编辑(有主键),右键菜单
 #[allow(clippy::too_many_arguments)]
 fn draw_data_cell(
@@ -4462,6 +4474,15 @@ fn draw_data_cell(
 ) {
     let p = theme::c();
     let rect = ui.max_rect();
+    // 视口外的格子不排版不画:行已按视口虚拟化,列没有——130 列宽表每帧仍会为
+    // 每个滚出的格子做一次 ~KB 级文本排版(galley 分配)。点击/悬停 egui 本就被
+    // clip_rect 拦住,这些格子也画不出一个像素;冻结列滚出时由 draw_frozen_overlay
+    // 重绘(覆盖层的 ui 裁剪恒非空,不受此影响)
+    if !ui.is_rect_visible(rect) {
+        CELL_CULLED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return;
+    }
+    CELL_PAINTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let painter = ui.painter().with_clip_rect(rect);
     // 行底色优先级:选中 > 悬停 > 奇偶斑马纹(Navicat 式可辨节奏)
     if row_selected {
