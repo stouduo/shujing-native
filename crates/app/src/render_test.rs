@@ -15041,3 +15041,21 @@ fn command_palette_blocked_while_modal_open() {
     harness.run_steps(2);
     assert!(harness.state().palette.is_some(), "弹窗关掉后 ⌘K 应正常打开面板");
 }
+
+/// 内存预算回归(2026-12-07 排查):渲染后端按平台钉死 + 交换链 drawable 钉 2 张。
+/// 背景:glow 在 macOS 是 Metal 兼容层,每窗口多 3 张整窗表面(静置 138→83MB,全屏省更多);
+/// wgpu 默认 latency 在持续重绘时会多占第 3 张 drawable 不归还(+18MB @1360×860)。
+/// 这里只钉配置不量内存:真机数字由 /tmp/shujing-memprobe 的 footprint 实测流程把关。
+#[test]
+fn native_options_pin_renderer_and_swapchain() {
+    let o = crate::native_options();
+    // 各平台只编译注入的那条渲染路径,变体按 cfg 取(mac 测试构建不开 glow feature)
+    #[cfg(target_os = "macos")]
+    let want = eframe::Renderer::Wgpu;
+    #[cfg(not(target_os = "macos"))]
+    let want = eframe::Renderer::Glow;
+    assert_eq!(o.renderer, want, "渲染后端要按平台钉死,别依赖 eframe 默认推导");
+    // 测试构建里 kittest 恒开 wgpu feature,glow 分支的字段在非 mac 平台也能检查
+    let latency = o.wgpu_options.desired_maximum_frame_latency;
+    assert_eq!(latency, Some(1), "latency=1 → CAMetalLayer drawable 钉 2 张(内存预算)");
+}

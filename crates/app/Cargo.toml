@@ -25,10 +25,17 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # Linux 桌面必需(winit 在 Linux 无平台 feature 会 compile_error)
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+# macOS 默认走 wgpu:glow(OpenGL)在 macOS 是 Metal 兼容层,每窗口多出 3 张
+# 整窗大小的 AppKit 背景表面(2026-12-07 实测静置 footprint 138→83MB,全屏省更多)
+eframe = { version = "0.31", default-features = false, features = ["wgpu"] }
+
+# 其余平台默认 glow(wgpu 需要 Vulkan,无驱动的老机器跑不了)
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow"] }
 
 [features]
-default = ["renderer-glow", "x11"]
-# 渲染层双轨:glow(native 默认)/ wgpu(wasm 与 kittest 共用路径)
+default = ["x11"]
+# 渲染层双轨:平台默认已由上方 target 依赖注入;这两个开关可强制叠加另一条路径
 renderer-glow = ["eframe/glow"]
 renderer-wgpu = ["eframe/wgpu"]
 x11 = ["eframe/x11"]

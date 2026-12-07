@@ -33,24 +33,52 @@ fn main() {
         ensure_installed_from_dmg();
         force_appearance(true);
     }
+    eframe::run_native(
+        "数镜",
+        native_options(),
+        Box::new(|cc| Ok(Box::new(ShujingApp::new(cc)))),
+    )
+    .expect("eframe 启动失败");
+}
+
+/// 渲染后端按平台钉死(macOS=wgpu / 其余=glow),与 Cargo.toml 里 target 依赖注入的
+/// feature 一致。不靠 eframe 的默认推导:两个 feature 都开时它选 wgpu,平台语义就漂了。
+pub(crate) fn native_renderer() -> eframe::Renderer {
+    #[cfg(target_os = "macos")]
+    {
+        eframe::Renderer::Wgpu
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        eframe::Renderer::Glow
+    }
+}
+
+/// eframe 启动参数集中在这,内存预算由测试盯着(native_options_pin_renderer_and_swapchain):
+/// desired_maximum_frame_latency=1 把 CAMetalLayer 的 drawable 钉在 2 张——默认值在持续
+/// 重绘时会多占第 3 张整窗表面且不归还(2026-12-07 实测 +18MB @1360×860,全屏按面积放大)
+pub(crate) fn native_options() -> eframe::NativeOptions {
     // 不设置时 eframe 会使用默认的 egui “e” 图标(就是 Dock 里看到的那个)
     let app_icon =
         eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/AppIcon-128.png"))
             .expect("加载应用图标失败");
-    let native = eframe::NativeOptions {
+    #[cfg(target_os = "macos")]
+    let wgpu_options = eframe::egui_wgpu::WgpuConfiguration {
+        desired_maximum_frame_latency: Some(1),
+        ..Default::default()
+    };
+    #[cfg(not(target_os = "macos"))]
+    let wgpu_options = Default::default();
+    eframe::NativeOptions {
+        renderer: native_renderer(),
+        wgpu_options,
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([1024.0, 640.0])
             .with_title("数镜")
             .with_icon(std::sync::Arc::new(app_icon)),
         ..Default::default()
-    };
-    eframe::run_native(
-        "数镜",
-        native,
-        Box::new(|cc| Ok(Box::new(ShujingApp::new(cc)))),
-    )
-    .expect("eframe 启动失败");
+    }
 }
 
 /// macOS:强制 NSApp 外观随应用主题(标题栏/红绿灯区同色,eframe 未暴露该能力)
