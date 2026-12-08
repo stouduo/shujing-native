@@ -6331,18 +6331,16 @@ impl eframe::App for ShujingApp {
             self.follow_system_theme = false;
             self.set_theme_dark(ctx, dark);
         }
-        // 跟随系统外观:每 60 帧查一次系统值,变化才切(UserDefaults 读取不受本进程强制外观影响)
+        // 跟随系统外观:轮询在后台唤醒线程(shujing-wake,2s),变了才 request_repaint
+        // 唤醒这里;帧内只做应用。不再 1s 空转排帧——重绘间隔 ≤1s 会把 Metal 驱动的
+        // 图形私有池(~90MB,实测)钉在峰值不回收,空闲时进程应当零提交
         self.frame_count = self.frame_count.wrapping_add(1);
         if self.follow_system_theme {
-            // 空闲时也保持约每秒一帧,轮询才能推进
-            ctx.request_repaint_after(std::time::Duration::from_secs(1));
-            if cfg!(target_os = "macos") && self.frame_count % 60 == 0 {
-                let sys_dark = crate::system_prefers_dark();
-                if sys_dark != self.dark_mode {
-                    // 跟随模式只换外观不解除跟随
-                    self.set_theme_dark_inner(ctx, sys_dark);
-                    self.save_theme_settings();
-                }
+            let sys_dark = crate::app::SYSTEM_THEME_DARK.load(std::sync::atomic::Ordering::Relaxed);
+            if cfg!(target_os = "macos") && sys_dark != self.dark_mode {
+                // 跟随模式只换外观不解除跟随
+                self.set_theme_dark_inner(ctx, sys_dark);
+                self.save_theme_settings();
             }
         }
         // 会话持久化:标签/激活位/在线数/展开库变化即标脏,1 秒节流落盘
@@ -6388,14 +6386,23 @@ impl eframe::App for ShujingApp {
             self.open_query_tab(None);
         }
         self.screenshot_tick(ctx);
-        // 定时自动备份:每 60 帧检查一次;开启时保证空闲帧推进
+        // 定时自动备份:轮询交给后台唤醒线程(shujing-wake 到点 request_repaint),
+        // 帧内只做「到点执行 + 把下次到期时间写给线程」。不再 1s 空转排帧(理由同上)。
         if self.auto_backup.enabled {
-            if self.frame_count % 60 == 0 {
-                self.auto_backup_tick();
+            self.auto_backup_tick();
+            let interval_ms = (self.auto_backup.interval_hours.max(1) as i64) * 3_600_000;
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let mut due = self.auto_backup.last_run_ms + interval_ms;
+            if due <= now_ms {
+                // 到点但没执行(无在线连接/正在跑):60s 后再试(旧实现是 1Hz 帧轮询)
+                due = now_ms + 60_000;
             }
-            if self.auto_backup_queue.is_empty() && !self.auto_backup_running {
-                ctx.request_repaint_after(std::time::Duration::from_secs(1));
-            }
+            crate::app::BACKUP_DUE_MS.store(due, std::sync::atomic::Ordering::Relaxed);
+        } else {
+            crate::app::BACKUP_DUE_MS.store(0, std::sync::atomic::Ordering::Relaxed);
         }
 
         if ui_input_new_query(ctx) {

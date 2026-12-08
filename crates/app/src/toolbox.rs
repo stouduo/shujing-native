@@ -1212,9 +1212,17 @@ fn ts_zone_select(ui: &mut egui::Ui, id: &str, label: &str, selected: &mut usize
     });
 }
 
+/// 走秒是否应冻结:窗口失焦/最小化时不排帧——每秒一次的 GPU 提交会把 Metal 驱动的
+/// 图形私有池(~90MB,实测)钉在峰值不回收(驱动要空闲约 1s 才回收);
+/// 回焦后下一帧追上当前时间。用 ViewportInfo 是因为 egui 0.31 不透传 macOS 遮挡态,
+/// 失焦是最接近"用户看不到这个窗口"的信号
+pub(crate) fn ts_tick_hidden(vp: &egui::ViewportInfo) -> bool {
+    vp.minimized == Some(true) || vp.focused == Some(false)
+}
+
 /// 当前时间戳条(对照 tool.lu):大号等宽数字 + 单位徽标,右侧 切换单位 / 复制 / 暂停。
 /// 点数字 = 把它填进"时间戳转日期时间"的输入框(并切回单个转换页签)。
-/// 不暂停时每秒请求一次重绘,数字跟着走
+/// 不暂停且窗口在前台时每秒请求一次重绘,数字跟着走(失焦/最小化冻结,见 ts_tick_hidden)
 fn ts_now_bar(ui: &mut egui::Ui, t: &mut TsTool, now_ms: i64, actions: &mut Vec<TabAction>) {
     let p = theme::c();
     let secs_mode = t.now_unit == 0;
@@ -1287,7 +1295,9 @@ fn ts_now_bar(ui: &mut egui::Ui, t: &mut TsTool, now_ms: i64, actions: &mut Vec<
         t.stamp_unit = 0;
         t.tab = 0;
     }
-    if !t.now_paused {
+    // 引用不能穿出 ui.input 闭包,布尔在闭包内算好
+    let bg_hidden = ui.input(|i| ts_tick_hidden(i.viewport()));
+    if !t.now_paused && !bg_hidden {
         // 对齐到下一秒边界(+2ms 余量),数字每秒跳一次
         let until_next = 1000 - now_ms.rem_euclid(1000) + 2;
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(until_next.max(1) as u64));
@@ -6835,5 +6845,55 @@ mod i18n_tables {
         assert_eq!(fk_param_hint(9), "选项一,选项二,选项三");
         let (_, name, _) = tools()[13];
         assert_eq!(name, "二维码");
+    }
+}
+
+// ---------------------------------------------------------------- 走秒空转帧(内存)
+
+#[cfg(test)]
+mod ts_wake_tests {
+    use super::*;
+
+    /// 失焦/最小化要冻结走秒:每秒一次的 GPU 提交会把 Metal 驱动池(~90MB)钉在峰值
+    #[test]
+    fn ts_tick_hidden_flags() {
+        let mut vp = egui::ViewportInfo::default();
+        assert!(!ts_tick_hidden(&vp), "默认(前台)不冻结");
+        vp.focused = Some(false);
+        assert!(ts_tick_hidden(&vp), "失焦要冻结");
+        vp.focused = Some(true);
+        assert!(!ts_tick_hidden(&vp), "聚焦不冻结");
+        vp.minimized = Some(true);
+        assert!(ts_tick_hidden(&vp), "最小化要冻结");
+        vp.minimized = Some(false);
+        assert!(!ts_tick_hidden(&vp));
+    }
+
+    /// 端到端:失焦帧里 ts_now_bar 不再请求定时重绘,前台帧要请求。
+    /// 用裸 egui Context(kittest 不暴露 RawInput 的 viewport/focused 注入口);
+    /// repaint_causes 反映上一帧的请求,每种状态连跑 2 帧后断言
+    #[test]
+    fn ts_now_bar_skips_scheduled_repaint_when_unfocused() {
+        let ctx = egui::Context::default();
+        let mut t = TsTool::default();
+        let mut run_two = |focused: bool| {
+            for _ in 0..2 {
+                let mut raw = egui::RawInput::default();
+                raw.time = Some(1.0);
+                raw.viewports.insert(
+                    egui::ViewportId::ROOT,
+                    egui::ViewportInfo { focused: Some(focused), ..Default::default() },
+                );
+                let _ = ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ts_now_bar(ui, &mut t, 1_700_000_000_000, &mut Vec::new());
+                    });
+                });
+            }
+            ctx.repaint_causes().iter().any(|c| c.file.ends_with("toolbox.rs"))
+        };
+        assert!(!run_two(false), "失焦帧不该请求定时重绘");
+        assert!(run_two(true), "前台帧要请求定时重绘(数字走秒)");
+        assert!(!run_two(false), "回到失焦后要停止请求");
     }
 }

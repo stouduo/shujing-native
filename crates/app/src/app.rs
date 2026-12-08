@@ -10,6 +10,16 @@ pub use state::*;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// 系统外观缓存(macOS:后台唤醒线程每 2s 轮询刷新,帧内只读不再自己查)。
+/// 帧循环只在它与 dark_mode 不一致且开了跟随系统时应用,不再为此空排 1Hz 帧
+/// ——重绘间隔 ≤1s 会把 Metal 驱动的图形私有池(~90MB,实测)钉在峰值不回收。
+pub(crate) static SYSTEM_THEME_DARK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+/// 定时自动备份的下次到期墙钟 ms(帧内写入,唤醒线程到点 request_repaint);
+/// 0 = 未启用。作用同上:替代旧的 1Hz 空转帧。
+pub(crate) static BACKUP_DUE_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
 /// 一次异步操作的完成事件(由 tokio 后台任务投递,帧循环消费)
 // ---------------------------------------------------------------- 会话持久化
 
@@ -784,6 +794,44 @@ impl ShujingApp {
                     started: std::time::Instant::now(),
                 }),
         };
+        // 后台唤醒线程:系统外观轮询(2s,变了才唤醒)+ 自动备份到点唤醒。
+        // 别再把这类轮询做成 1Hz 空转帧(见 SYSTEM_THEME_DARK 注释);
+        // 线程自己不碰 GPU,空闲时进程零提交,驱动池约 1s 即回收。
+        {
+            net::set_ui_ctx(cc.egui_ctx.clone());
+            SYSTEM_THEME_DARK.store(crate::system_prefers_dark(), std::sync::atomic::Ordering::Relaxed);
+            let ctx = cc.egui_ctx.clone();
+            let _ = std::thread::Builder::new()
+                .name("shujing-wake".into())
+                .spawn(move || {
+                    let mut sys_dark = SYSTEM_THEME_DARK.load(std::sync::atomic::Ordering::Relaxed);
+                    let mut tick: u32 = 0;
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                        tick = tick.wrapping_add(1);
+                        // 系统外观:每 2s 查一次(UserDefaults 读取不受本进程强制外观影响)
+                        if cfg!(target_os = "macos") && tick % 4 == 0 {
+                            let now_dark = crate::system_prefers_dark();
+                            if now_dark != sys_dark {
+                                sys_dark = now_dark;
+                                SYSTEM_THEME_DARK.store(now_dark, std::sync::atomic::Ordering::Relaxed);
+                                ctx.request_repaint();
+                            }
+                        }
+                        // 定时自动备份:到点唤醒一帧(帧内 auto_backup_tick 真正执行)
+                        let due = BACKUP_DUE_MS.load(std::sync::atomic::Ordering::Relaxed);
+                        if due > 0 {
+                            let now_ms = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_millis() as i64)
+                                .unwrap_or(0);
+                            if now_ms >= due {
+                                ctx.request_repaint();
+                            }
+                        }
+                    }
+                });
+        }
         app.restore_session();
         // 自截图模式的辅助:启动时直接打开指定弹窗,用来验证真实安装包里的
         // 弹窗渲染(测试渲染与装机包之间隔着一层——淡入动画、字体度量都踩过)

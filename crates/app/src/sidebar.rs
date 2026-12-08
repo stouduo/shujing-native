@@ -272,7 +272,12 @@ impl ShujingApp {
                         }
                     });
             });
-        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        // 6s 到点消失只需排那一帧:按剩余时间排,别 250ms 空转——GPU 提交间隔 ≤1s
+        // 会把 Metal 驱动的图形私有池(~90MB,实测)钉在峰值不回收
+        let remain = std::time::Duration::from_secs(6)
+            .saturating_sub(at.elapsed())
+            .max(std::time::Duration::from_millis(1));
+        ctx.request_repaint_after(remain);
     }
 
     /// 仅 debug 构建:登记一行(种类/深度/行矩形),侧栏网格的像素回归测试用;
