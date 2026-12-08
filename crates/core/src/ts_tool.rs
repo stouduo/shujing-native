@@ -112,7 +112,9 @@ pub fn iso_string(ms: i64) -> String {
 
 /// 相对时间:相对 `now_ms` 的"多久之前/之后"。45 秒内算"刚刚"
 pub fn relative(ms: i64, now_ms: i64) -> String {
-    let delta = now_ms - ms;
+    // saturating:UI 路径的入参有界(detect_in 钳 ±9e15),但这是 pub fn,
+    // 极端入参不该溢出回绕
+    let delta = now_ms.saturating_sub(ms);
     if delta.abs() < 45_000 {
         return t!("just now", "刚刚").to_string();
     }
@@ -191,36 +193,32 @@ pub fn parse_in_zone(s: &str, source: Option<Tz>) -> Result<Moment, String> {
             ms: dt.timestamp_millis(),
         });
     }
-    const NAIVE: [&str; 8] = [
+    const NAIVE: [&str; 6] = [
         "%Y-%m-%d %H:%M:%S%.f",
         "%Y-%m-%d %H:%M:%S",
         "%Y/%m/%d %H:%M:%S",
         "%Y-%m-%d %H:%M",
         "%Y/%m/%d %H:%M",
         "%Y-%m-%dT%H:%M:%S",
-        "%Y-%m-%d",
-        "%Y/%m/%d",
     ];
     for fmt in NAIVE {
         if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(s, fmt) {
-            let ms = match source {
-                Some(tz) => match tz.from_local_datetime(&naive) {
-                    chrono::LocalResult::Single(d) => d.timestamp_millis(),
-                    chrono::LocalResult::Ambiguous(a, _) => a.timestamp_millis(),
-                    chrono::LocalResult::None => {
-                        return Err(t!(
-                            "That wall-clock time does not exist in this zone (DST gap)",
-                            "该墙上时刻在此时区不存在(夏令时跳变)"
-                        )
-                        .to_string())
-                    }
-                },
-                None => local_or_utc(&naive),
-            };
-            return Ok(Moment {
+            return naive_ms_in_zone(&naive, source).map(|ms| Moment {
                 unit: Unit::Millis,
                 ms,
             });
+        }
+    }
+    // 纯日期(无时分):NaiveDateTime 解析不了(缺时字段必返 NotEnough),按所选
+    // 时区的当天 00:00 解释(parse_input 一直认得,这里别落后)
+    for fmt in ["%Y-%m-%d", "%Y/%m/%d"] {
+        if let Ok(d) = chrono::NaiveDate::parse_from_str(s, fmt) {
+            if let Some(naive) = d.and_hms_opt(0, 0, 0) {
+                return naive_ms_in_zone(&naive, source).map(|ms| Moment {
+                    unit: Unit::Millis,
+                    ms,
+                });
+            }
         }
     }
     Err(tf!(
@@ -228,6 +226,25 @@ pub fn parse_in_zone(s: &str, source: Option<Tz>) -> Result<Moment, String> {
         "无法解析。支持:{} 等",
         "2026-03-10 09:00 / 2026-03-10T09:00:00Z"
     ))
+}
+
+/// 朴素墙上时间按所选时区折成毫秒。Some(时区)/本机同一套契约:回拨重影取较早的
+/// 一个,跳变不存在的时刻如实报错(此前本机分支静默退回按 UTC 解释,差好几个小时)
+fn naive_ms_in_zone(naive: &chrono::NaiveDateTime, source: Option<Tz>) -> Result<i64, String> {
+    // 两个分支返回的 DateTime 类型不同,先各自折成毫秒再统一处理重影/跳变
+    let resolved = match source {
+        Some(tz) => tz.from_local_datetime(naive).map(|d| d.timestamp_millis()),
+        None => Local.from_local_datetime(naive).map(|d| d.timestamp_millis()),
+    };
+    match resolved {
+        chrono::LocalResult::Single(ms) => Ok(ms),
+        chrono::LocalResult::Ambiguous(a, _) => Ok(a),
+        chrono::LocalResult::None => Err(t!(
+            "That wall-clock time does not exist in this zone (DST gap)",
+            "该墙上时刻在此时区不存在(夏令时跳变)"
+        )
+        .to_string()),
+    }
 }
 
 /// 常用时区(chrono-tz,含 DST):展示顺序 = 本机之外最常用的几个
@@ -339,22 +356,36 @@ pub fn add(
     secs: i64,
 ) -> Result<i64, String> {
     let base = local_dt(base_ms).ok_or_else(|| t!("Invalid base date", "基准日期无效").to_string())?;
-    let total_months = years * 12 + months;
+    // 分量是用户任意输入的 i64,一切运算都要 checked:此前 years*12 溢出、
+    // Duration::days(...)(expect)与 NaiveDateTime + TimeDelta(expect)在
+    // release 里都会直接 panic(时刻加减里输个 1e13 就崩整个 App)
+    let oor = || t!("Out of the representable range", "超出可表示范围").to_string();
+    let total_months = years
+        .checked_mul(12)
+        .and_then(|m| m.checked_add(months))
+        .ok_or_else(oor)?;
     let dt = if total_months >= 0 {
         base.checked_add_months(Months::new(
-            u32::try_from(total_months).map_err(|_| t!("Out of the representable range", "超出可表示范围").to_string())?,
+            u32::try_from(total_months).map_err(|_| oor())?,
         ))
     } else {
+        // -(i64::MIN) 溢出,借道 i128
         base.checked_sub_months(Months::new(
-            u32::try_from(-total_months).map_err(|_| t!("Out of the representable range", "超出可表示范围").to_string())?,
+            u32::try_from(-(total_months as i128)).map_err(|_| oor())?,
         ))
     }
-    .ok_or_else(|| t!("Out of the representable range", "超出可表示范围").to_string())?;
-    let dt = dt
-        + Duration::days(days)
-        + Duration::hours(hours)
-        + Duration::minutes(mins)
-        + Duration::seconds(secs);
+    .ok_or_else(oor)?;
+    let delta = Duration::try_days(days).ok_or_else(oor)?;
+    let delta = delta
+        .checked_add(&Duration::try_hours(hours).ok_or_else(oor)?)
+        .ok_or_else(oor)?;
+    let delta = delta
+        .checked_add(&Duration::try_minutes(mins).ok_or_else(oor)?)
+        .ok_or_else(oor)?;
+    let delta = delta
+        .checked_add(&Duration::try_seconds(secs).ok_or_else(oor)?)
+        .ok_or_else(oor)?;
+    let dt = dt.checked_add_signed(delta).ok_or_else(oor)?;
     Ok(dt.timestamp_millis())
 }
 
@@ -575,11 +606,55 @@ mod tests {
     }
 
     #[test]
-    fn parse_in_zone_accepts_rfc2822() {
-        // RFC 2822 自带偏移,不受源时区影响(与 parse_input 的口径一致)
+    fn parse_in_zone_accepts_pure_dates() {
+        // 纯日期(无时分)按所选时区的当天 00:00 解释——此前只有 parse_input 认得,
+        // 换到 parse_in_zone 的「日期时间转时间戳」里输入 2026-01-15 直接报错(批次回归)
         let ny = zone_options()[5].2.unwrap();
-        let m = parse_in_zone("Sat, 28 Nov 2026 10:30:00 +0000", Some(ny)).unwrap();
+        let m = parse_in_zone("2026-01-15", Some(ny)).unwrap();
         let utc = Utc.timestamp_millis_opt(m.ms).single().unwrap();
-        assert_eq!(utc.hour(), 10);
+        assert_eq!((utc.hour(), utc.minute()), (5, 0), "纽约冬令时 00:00 = UTC 05:00");
+        let m = parse_in_zone("2026/01/15", Some(chrono_tz::Asia::Shanghai)).unwrap();
+        assert_eq!(Utc.timestamp_millis_opt(m.ms).single().unwrap().hour(), 16, "上海 00:00 = UTC 前一日 16:00");
+        // 本机档与 parse_input 的纯日期口径一致(两者都按本机 00:00;CI=UTC、本机=+08 都成立)
+        assert_eq!(parse_in_zone("2026-01-15", None).unwrap().ms, parse_input("2026-01-15").unwrap());
+    }
+
+    #[test]
+    fn parse_in_zone_handles_dst_edges() {
+        // 契约(tz_tests 同款断言锁住 Some 分支;None 分支走同一套 helper):
+        // 回拨重影取较早,跳变不存在的时刻报错
+        let ny = chrono_tz::America::New_York;
+        let m = parse_in_zone("2026-11-01 01:30", Some(ny)).unwrap();
+        let utc = Utc.timestamp_millis_opt(m.ms).single().unwrap();
+        assert_eq!((utc.hour(), utc.minute()), (5, 30), "回拨重影应取较早的 EDT");
+        assert!(parse_in_zone("2026-03-08 02:30", Some(ny)).is_err(), "跳变时刻应报错");
+    }
+
+    #[test]
+    fn add_rejects_out_of_range_components_instead_of_panicking() {
+        // 时刻加减的各分量是用户任意输入的 i64:此前 years*12 溢出、
+        // Duration::days/hours(...)(expect)与 NaiveDateTime+TimeDelta(expect)
+        // 都会在 release 里直接 panic(输个 1e13 就崩整个 App)。应一律报错
+        let base = parse_input("2026-01-31 12:00:00").unwrap();
+        let err = || t!("Out of the representable range", "超出可表示范围");
+        // TimeDelta 构造就越界
+        assert_eq!(add(base, 0, 0, 9_000_000_000_000, 0, 0, 0).unwrap_err(), err());
+        assert_eq!(add(base, 0, 0, 0, 900_000_000_000_000, 0, 0).unwrap_err(), err());
+        assert_eq!(add(base, 0, 0, 0, 0, 900_000_000_000_000, 0).unwrap_err(), err());
+        assert_eq!(add(base, 0, 0, 0, 0, 0, 900_000_000_000_000).unwrap_err(), err());
+        // years*12 / -total_months 的 i64 溢出
+        assert_eq!(add(base, 800_000_000_000_000_000, 0, 0, 0, 0, 0).unwrap_err(), err());
+        assert_eq!(add(base, i64::MIN / 12, 0, 0, 0, 0, 0).unwrap_err(), err());
+        // TimeDelta 合法但相加后超出 chrono 日期范围(NaiveDateTime+TimeDelta expect 过)
+        assert_eq!(add(base, 0, 0, 1_000_000_000, 0, 0, 0).unwrap_err(), err());
+        assert_eq!(add(base, 0, 0, -1_000_000_000, 0, 0, 0).unwrap_err(), err());
+        // 各分量都巨大但彼此抵消?不——先在 TimeDelta 加法里就爆,仍应报错
+        assert_eq!(add(base, 0, 0, 900_000_000_000, 0, 0, 0).unwrap_err(), err());
+        // 合理输入不受影响:月钳月末仍在
+        assert_eq!(
+            add(base, 0, 1, 0, 0, 0, 0).unwrap(),
+            parse_input("2026-02-28 12:00:00").unwrap()
+        );
+        assert_eq!(add(base, -1, 0, 0, 0, 0, 0).unwrap(), parse_input("2025-01-31 12:00:00").unwrap());
     }
 }

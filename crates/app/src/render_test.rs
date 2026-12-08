@@ -14414,6 +14414,43 @@ fn toolbox_ts_zone_picker_search_and_pick() {
     assert!(!has_text(&h, "仅显示前 80 个匹配"), "选中后弹层应关闭");
 }
 
+/// 时区候选的截断标志:空搜索词真截断(近 600 项只留 80),精确匹配不误报封顶
+#[test]
+fn ts_zone_candidates_truncation_flag() {
+    let (all, truncated) = crate::toolbox::ts_zone_candidates("");
+    assert_eq!(all.len(), crate::toolbox::TS_ZONE_LIMIT);
+    assert!(truncated, "全表近 600 个,空搜索词应真截断");
+    let (ktm, truncated) = crate::toolbox::ts_zone_candidates("kathmandu");
+    assert_eq!(ktm.len(), 1);
+    assert!(!truncated, "只有 1 个匹配不该谎报封顶");
+    let (empty, truncated) = crate::toolbox::ts_zone_candidates("zzzz-no-such-zone");
+    assert!(empty.is_empty() && !truncated);
+}
+
+/// 窄内容列(900 宽窗口 → 内容列钳到 420):实时条三个按钮挪到条下方一行,
+/// 不再向左盖住大号数字和单位徽标
+#[test]
+fn toolbox_ts_now_bar_narrow_buttons_below() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zh = ui_kit::i18n::english_scope(false);
+    // 700 宽(去掉侧栏后内容列钳到 ~428,卡内 ~400 < 520,触发窄条);900 还给得到 628
+    let mut h = tool_fixture(crate::toolbox::Tool::Timestamp, egui::vec2(700.0, 640.0));
+    h.run_steps(2);
+    let num_rect = node_rect(&ts_now_node(&h).unwrap());
+    let overlap = |a: egui::Rect, b: egui::Rect| a.intersects(b);
+    for label in ["切换单位", "复制", "暂停"] {
+        let btn = h
+            .query_all_by(|n: &egui_kittest::kittest::Node| n.label().as_deref() == Some(label))
+            .find(|n| node_rect(n).top() >= num_rect.bottom() - 4.0)
+            .unwrap_or_else(|| panic!("窄条下应有按钮 {label}"));
+        let r = node_rect(&btn);
+        assert!(
+            !overlap(num_rect, r),
+            "{label} 压住了实时条数字: 数字 {num_rect:?} / 按钮 {r:?}"
+        );
+    }
+}
+
 /// 时区选择器弹层的英文态:占位、封顶提示、本机项全英文,IANA 名原样
 #[test]
 fn toolbox_ts_zone_picker_english() {
@@ -14515,14 +14552,19 @@ fn toolbox_ts_now_bar_controls() {
     let frozen = ts_now_shown(&h);
     click_by_label(&mut h, "批量转换");
     assert_eq!(h.state().borrow().toolbox.ts.tab, 1, "页签应切到批量");
+    // 单位下拉被用户停在「毫秒」也要能填:点数字后精度必须回到「自动」,
+    // 否则秒值按毫秒算出 1970 / 毫秒值按秒算出公元 58890 年
+    h.state().borrow_mut().toolbox.ts.stamp_unit = 2;
+    h.run_steps(1);
     let num_pos = node_rect(&ts_now_node(&h).unwrap()).center();
     click_at(&mut h, num_pos);
-    let (stamp_in, tab) = {
+    let (stamp_in, tab, stamp_unit) = {
         let b = h.state().borrow();
-        (b.toolbox.ts.stamp_in.clone(), b.toolbox.ts.tab)
+        (b.toolbox.ts.stamp_in.clone(), b.toolbox.ts.tab, b.toolbox.ts.stamp_unit)
     };
     assert_eq!(stamp_in, frozen.to_string(), "点数字应把它填进转换输入");
     assert_eq!(tab, 0, "填入后应切回单个转换页签");
+    assert_eq!(stamp_unit, 0, "点数字应把精度档拉回「自动」");
     // 填进去的是毫秒值:自动识别给出识别提示
     assert_text_contains(&h, "识别为:毫秒");
 }

@@ -1040,12 +1040,14 @@ fn ts_out_value(ms: i64, idx: usize) -> i64 {
     }
 }
 
-/// "填入当前"写进输入框的值:跟随精度档(自动 = 秒)
+/// "填入当前"写进输入框的值:跟随精度档(自动 = 秒)。乘法走 i128:纳秒档
+/// 在 2262 年后会超 i64,系统时钟被调到未来时不能静默回绕成负数
 fn ts_now_in_unit(now_ms: i64, unit_idx: usize) -> String {
+    let v = now_ms as i128;
     match unit_idx {
-        2 => now_ms.to_string(),
-        3 => (now_ms * 1000).to_string(),
-        4 => (now_ms * 1_000_000).to_string(),
+        2 => v.to_string(),
+        3 => (v * 1_000).to_string(),
+        4 => (v * 1_000_000).to_string(),
         _ => now_ms.div_euclid(1000).to_string(),
     }
 }
@@ -1058,39 +1060,58 @@ fn ts_zone_label(idx: usize) -> String {
     }
 }
 
-/// 时区选择器的候选,最多 TS_ZONE_LIMIT 条。搜索词为空:本机 + 常用时区置顶 + 其余按
-/// 字母序;有搜索词:按子串过滤、不分大小写
-fn ts_zone_candidates(filter: &str) -> Vec<(usize, String)> {
+/// 时区选择器的候选,最多 TS_ZONE_LIMIT 条;第二个返回值 = 是否真有候选被截断
+/// (恰好 80 个匹配时不该谎报"仅显示前 80 个")。搜索词为空:本机 + 常用时区置顶 +
+/// 其余按字母序;有搜索词:按子串过滤、不分大小写。截断判定到就提前停,
+/// 不再对每帧剩余的几百个时区白做小写化
+pub(crate) fn ts_zone_candidates(filter: &str) -> (Vec<(usize, String)>, bool) {
     use shujing_core::ts_tool as ts;
     let needle = filter.trim().to_lowercase();
-    let hits = |s: &str| needle.is_empty() || s.to_lowercase().contains(&needle);
     let mut out: Vec<(usize, String)> = Vec::new();
-    let add = |idx: usize, name: &'static str, out: &mut Vec<(usize, String)>| {
-        if hits(name) && out.len() < TS_ZONE_LIMIT {
-            out.push((idx, name.to_string()));
-        }
-    };
+    // 已收录的名字(常用置顶与全表可能重名):查重用
+    let mut seen: Vec<&'static str> = Vec::new();
+    let mut truncated = false;
     let local = ui_kit::t!("Local", "本地");
-    add(0, local, &mut out);
+    push_zone_candidate(&mut out, &mut seen, &mut truncated, &needle, 0, local);
     if needle.is_empty() {
         for (_, _, tz) in ts::zones() {
             if let Some(i) = ts::all_zones().iter().position(|z| *z == tz) {
-                add(i + 1, ts::zone_name(tz), &mut out);
+                push_zone_candidate(&mut out, &mut seen, &mut truncated, &needle, i + 1, ts::zone_name(tz));
             }
         }
     }
     for (i, tz) in ts::all_zones().iter().enumerate() {
-        let name = ts::zone_name(*tz);
-        if out.iter().any(|(_, n)| n == name) {
-            continue;
+        push_zone_candidate(&mut out, &mut seen, &mut truncated, &needle, i + 1, ts::zone_name(*tz));
+        if truncated {
+            break;
         }
-        add(i + 1, name, &mut out);
     }
-    out
+    (out, truncated)
+}
+
+/// 收一条候选:命中搜索词且没收录过才进列表;满了就置截断标志(调用方据此提前停,
+/// 不再对每帧剩余的几百个时区白做小写化)
+fn push_zone_candidate(
+    out: &mut Vec<(usize, String)>,
+    seen: &mut Vec<&'static str>,
+    truncated: &mut bool,
+    needle: &str,
+    idx: usize,
+    name: &'static str,
+) {
+    if !(needle.is_empty() || name.to_lowercase().contains(needle)) || seen.contains(&name) {
+        return;
+    }
+    if out.len() < TS_ZONE_LIMIT {
+        out.push((idx, name.to_string()));
+        seen.push(name);
+    } else {
+        *truncated = true;
+    }
 }
 
 /// 时区选择器弹层里最多列多少条(全表近 600 个,逐帧排版太多;搜索框负责缩小范围)
-const TS_ZONE_LIMIT: usize = 80;
+pub(crate) const TS_ZONE_LIMIT: usize = 80;
 
 /// 可搜索的时区选择器:闭合时与普通下拉同一张脸(theme::select 的画法),弹层里
 /// 先给搜索框,列表按子串过滤、不分大小写。档位:0=本机,其余见 ts_zone_candidates。
@@ -1114,13 +1135,8 @@ fn ts_zone_select(ui: &mut egui::Ui, id: &str, label: &str, selected: &mut usize
         };
         painter.rect_stroke(rect, radius, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
         let shown = ts_zone_label(*selected);
-        painter.text(
-            egui::pos2(rect.left() + 12.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            &shown,
-            egui::FontId::proportional(theme::fs_px(13.0)),
-            p.text,
-        );
+        let g = painter.layout_job(clip_job(&shown, width - 32.0, egui::FontId::proportional(theme::fs_px(13.0))));
+        painter.galley(egui::pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0), g, p.text);
         // 折线箭头(与 theme::select 同款)
         let (cx, cy) = (rect.right() - 14.0, rect.center().y);
         let dir = if opened { -1.0 } else { 1.0 };
@@ -1153,7 +1169,7 @@ fn ts_zone_select(ui: &mut egui::Ui, id: &str, label: &str, selected: &mut usize
                     ui.set_width(width.max(260.0));
                     let search = theme::search_box(
                         ui,
-                        "zone-search",
+                        &format!("{id}-search"),
                         &mut filter,
                         ui_kit::t!("Search time zones", "搜索时区"),
                         ui.available_width(),
@@ -1162,8 +1178,8 @@ fn ts_zone_select(ui: &mut egui::Ui, id: &str, label: &str, selected: &mut usize
                         search.request_focus();
                     }
                     ui.add_space(4.0);
-                    let list = ts_zone_candidates(&filter);
-                    let (empty, capped) = (list.is_empty(), list.len() >= TS_ZONE_LIMIT);
+                    let (list, capped) = ts_zone_candidates(&filter);
+                    let empty = list.is_empty();
                     egui::ScrollArea::vertical()
                         .id_salt(egui::Id::new(id).with("list"))
                         .max_height(260.0)
@@ -1247,34 +1263,28 @@ fn ts_now_bar(ui: &mut egui::Ui, t: &mut TsTool, now_ms: i64, actions: &mut Vec<
     painter.rect_filled(badge, badge.height() / 2.0, theme::tint(p.accent, 24));
     painter.galley(egui::pos2(badge.left() + 6.0, badge.top() + 3.0), bt, p.accent);
 
-    // 右侧三个按钮(右到左依次排,贴右缘)
-    let btn_rect = egui::Rect::from_min_max(
-        egui::pos2(badge.right() + 16.0, rect.center().y - 14.0),
-        egui::pos2(rect.right() - 12.0, rect.center().y + 14.0),
-    );
-    // new_child 不推进父光标:条的高度上面已经分配过了(用 allocate_new_ui 会把
-    // 光标拉回按钮行底部,下面的页签条压进条里——截图才看得出)
-    {
+    // 右侧三个按钮(右到左依次排,贴右缘)。内容列最窄 392(420 钳制-卡内边距),
+    // 英文三个按钮 ~243pt + 数字/徽标 ~250pt 会叠上,窄于 520 就挪到条下方一行
+    let narrow = w < 520.0;
+    if !narrow {
+        let btn_rect = egui::Rect::from_min_max(
+            egui::pos2(badge.right() + 16.0, rect.center().y - 14.0),
+            egui::pos2(rect.right() - 12.0, rect.center().y + 14.0),
+        );
+        // new_child 不推进父光标:条的高度上面已经分配过了(用 allocate_new_ui 会把
+        // 光标拉回按钮行底部,下面的页签条压进条里——截图才看得出)
         let mut bar = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(btn_rect)
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
-        bar.spacing_mut().item_spacing.x = 8.0;
-        let kind = if t.now_paused { theme::BtnKind::Primary } else { theme::BtnKind::Secondary };
-        if theme::button(&mut bar, pause_label, kind).clicked() {
-            t.now_paused = !t.now_paused;
-            t.now_frozen = t.now_paused.then_some(now_ms);
-        }
-        if theme::button(&mut bar, copy_label, theme::BtnKind::Outline).clicked() {
-            actions.push(TabAction::CopyToClipboard { text: value.clone(), toast: copied().into() });
-        }
-        if theme::button(&mut bar, switch_label, theme::BtnKind::Outline).clicked() {
-            t.now_unit = 1 - t.now_unit;
-        }
+        ts_now_buttons(&mut bar, t, &value, now_ms, pause_label, copy_label, switch_label, actions);
     }
     if fill_clicked {
-        t.stamp_in = value;
+        t.stamp_in = value.clone();
+        // 精度档拉回「自动」:填入值的单位跟着条上的当前档走,而结果区的下拉可能
+        // 被用户停在别的档(毫秒值按「秒」算出公元 58890 年);自动识别两头都对
+        t.stamp_unit = 0;
         t.tab = 0;
     }
     if !t.now_paused {
@@ -1282,12 +1292,49 @@ fn ts_now_bar(ui: &mut egui::Ui, t: &mut TsTool, now_ms: i64, actions: &mut Vec<
         let until_next = 1000 - now_ms.rem_euclid(1000) + 2;
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(until_next.max(1) as u64));
     }
+    if narrow {
+        // 按钮行:占位推进光标(new_child 本身不推),右到左贴右缘
+        ui.add_space(4.0);
+        let (row_rect, _) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::hover());
+        let mut row = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(row_rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        ts_now_buttons(&mut row, t, &value, now_ms, pause_label, copy_label, switch_label, actions);
+    }
+}
+
+/// 实时条的三个动作按钮(暂停/复制/切换单位)。条内与窄条下的按钮行共用
+fn ts_now_buttons(
+    ui: &mut egui::Ui,
+    t: &mut TsTool,
+    value: &str,
+    now_ms: i64,
+    pause_label: &str,
+    copy_label: &str,
+    switch_label: &str,
+    actions: &mut Vec<TabAction>,
+) {
+    ui.spacing_mut().item_spacing.x = 8.0;
+    let kind = if t.now_paused { theme::BtnKind::Primary } else { theme::BtnKind::Secondary };
+    if theme::button(ui, pause_label, kind).clicked() {
+        t.now_paused = !t.now_paused;
+        t.now_frozen = t.now_paused.then_some(now_ms);
+    }
+    if theme::button(ui, copy_label, theme::BtnKind::Outline).clicked() {
+        actions.push(TabAction::CopyToClipboard { text: value.to_string(), toast: copied().into() });
+    }
+    if theme::button(ui, switch_label, theme::BtnKind::Outline).clicked() {
+        t.now_unit = 1 - t.now_unit;
+    }
 }
 
 /// 卡片内的小节标题(13 粗体主文字色)
 fn ts_card_title(ui: &mut egui::Ui, title: &str) {
     ui.add_space(4.0);
     ui.label(RichText::new(title.to_owned()).size(theme::fs_px(13.0)).strong().color(theme::c().text));
+    ui.add_space(4.0); // 标题与下面的字段标签拉开(tool_card 内 item_spacing 只有 4)
 }
 
 /// 卡片内两节之间的分隔线
@@ -1455,7 +1502,7 @@ fn ts_result_table(ui: &mut egui::Ui, id: &str, rows: &[(String, String, bool)],
                 copied_text = Some(rows.iter().map(|(_, o, _)| o.clone()).collect::<Vec<_>>().join("\n"));
             }
         }
-        // 列头
+        // 列头(底部带一条发丝线,与数据行的行线同款)
         let (cols, _) = ui.allocate_exact_size(egui::vec2(w, 26.0), egui::Sense::hover());
         for (x, name) in [
             (cols.left() + 10.0, ui_kit::t!("Input", "输入")),
@@ -1469,8 +1516,12 @@ fn ts_result_table(ui: &mut egui::Ui, id: &str, rows: &[(String, String, bool)],
                 p.text2,
             );
         }
+        ui.painter().line_segment(
+            [egui::pos2(cols.left(), cols.bottom()), egui::pos2(cols.right(), cols.bottom())],
+            egui::Stroke::new(1.0, p.row_line),
+        );
         // 数据行
-        tool_rows(ui, rows.len(), 28.0, |i, ui| {
+        tool_rows(ui, rows.len(), 30.0, |i, ui| {
             let (input, output, err) = &rows[i];
             let row = ui.max_rect();
             let resp = ui.interact(row, egui::Id::new((id, "row", i)), egui::Sense::click());
@@ -1615,7 +1666,7 @@ fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool, actions: &mut Vec<TabAction
         .unwrap_or(0);
 
     // 主卡片(对照 tool.lu 的结构):当前时间戳条 → 单个/批量页签 → 对应内容
-    ui.add_space(10.0);
+    ui.add_space(16.0);
     tool_card(ui, |ui| {
         ts_now_bar(ui, t, now_ms, actions);
         ui.add_space(12.0);
@@ -1659,7 +1710,7 @@ fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool, actions: &mut Vec<TabAction
             Ok(m) => {
                 ui.add_space(8.0);
                 let mut rows: Vec<(String, String)> = vec![(
-                    ui_kit::t!("Local", "本机").to_string(),
+                    ui_kit::t!("Local", "本地").to_string(),
                     ts::local_string(m.ms),
                 )];
                 for (zh, en, tz) in ts::zones() {

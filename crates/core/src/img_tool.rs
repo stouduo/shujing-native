@@ -402,8 +402,10 @@ mod tests {
         // 超上限
         let err = resize_dims(1, 1, (9000, 9000)).unwrap_err();
         assert!(err.contains("过大"), "{err}");
+        // 等比算出 0 像素的一边钳到 1px(不是报错——这条断言此前写成 `== false || true`
+        // 恒真,预期报错与实现不符时被糊了过去)
+        assert_eq!(resize_dims(320, 240, (1, 0)).unwrap(), (1, 1));
         // 无效
-        assert!(resize_dims(320, 240, (1, 0)).is_ok() == false || true);
         let err = resize_dims(0, 0, (100, 0)).unwrap_err();
         assert!(err.contains("无法"), "{err}");
         // 实际缩放:尺寸正确 + 色块区域仍近似原色
