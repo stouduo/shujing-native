@@ -30,6 +30,28 @@ fn wake_ui() {
     }
 }
 
+/// 把 malloc 的空闲页立即还给系统(macOS 专有;其他平台空操作)。
+/// 进程空闲时零分配,malloc 不会主动回收刚释放的页——实测 600 个标签加载完静置时
+/// 活对象只有 34MB(heap 工具),malloc 常驻却停在 112MB(旧包 81MB);归还后 82–88MB,
+/// 与旧包持平。数据落地 / 关标签后主动收一次,不让新布局的取数路径多留一截
+pub fn trim_heap() {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut core::ffi::c_void, size: usize) -> usize;
+        }
+        // SAFETY: 内存压力时系统对每个进程都会做的事;zone 传空 = 默认分配器(即 Rust 全局分配器)
+        unsafe {
+            malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+        }
+    }
+}
+
+/// 是否到了该归还空闲页的时刻(至多 `gap_ms` 一次,防「刚归还又大分配」的缺页抖动)
+pub(crate) fn trim_due(now_ms: i64, last_ms: i64, gap_ms: i64) -> bool {
+    now_ms.saturating_sub(last_ms) >= gap_ms
+}
+
 /// 在后台 tokio 线程上执行 future(不阻塞 UI 帧)。
 /// catch_unwind:tokio 把任务 panic 捕进 JoinHandle,句柄丢弃即被静默吞掉,
 /// 对应 tab 会永远停在"读取中…"且无任何报错——panic 至少要落日志文件
@@ -68,4 +90,26 @@ where
         f();
         wake_ui();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trim_due_throttles() {
+        assert!(trim_due(10_000, 0, 2_000), "从未归还过:到期");
+        assert!(!trim_due(11_999, 10_000, 2_000), "节流期内不再归还");
+        assert!(trim_due(12_000, 10_000, 2_000), "满 2s 再次到期");
+        assert!(!trim_due(9_000, 10_000, 2_000), "时钟回拨不误触发");
+    }
+
+    /// 真调一次系统接口(非 macOS 是空操作):大量小块释放后归还不死锁、不 panic
+    #[test]
+    fn trim_heap_is_safe_after_large_free() {
+        let big: Vec<Vec<String>> = (0..100_000).map(|i| vec![format!("cell-{i}-值")]).collect();
+        drop(big);
+        trim_heap();
+        trim_heap();
+    }
 }

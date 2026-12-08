@@ -364,7 +364,7 @@ pub fn paint_grid_cell_text(
     painter: &egui::Painter,
     rect: egui::Rect,
     col: &str,
-    shown: &Option<String>,
+    shown: Option<&str>,
     changed: bool,
     numeric: bool,
 ) {
@@ -402,10 +402,35 @@ pub fn paint_grid_rowno(painter: &egui::Painter, rect: egui::Rect, rowno: usize)
     );
     vline(painter, rect, crate::theme::c().row_line);
 }
+/// 结果行的只读访问:列宽 / 对齐启发式按它取前若干行的值。结果网格直接借用数据源
+/// (扁平字符串池或行向量),不必为取样拷贝一份
+pub trait CellRows {
+    fn cell_row_count(&self) -> usize;
+    fn cell_str(&self, row: usize, col: usize) -> Option<&str>;
+}
+
+impl CellRows for [Vec<Option<String>>] {
+    fn cell_row_count(&self) -> usize {
+        self.len()
+    }
+    fn cell_str(&self, row: usize, col: usize) -> Option<&str> {
+        self.get(row).and_then(|r| r.get(col)).and_then(|v| v.as_deref())
+    }
+}
+
+impl CellRows for Vec<Vec<Option<String>>> {
+    fn cell_row_count(&self) -> usize {
+        self.as_slice().cell_row_count()
+    }
+    fn cell_str(&self, row: usize, col: usize) -> Option<&str> {
+        self.as_slice().cell_str(row, col)
+    }
+}
+
 /// 各列是否右对齐:有类型按类型类别(整数/小数);类型拿不到的列退回按值预判
 /// (前 200 行的非空值全是数字)。按列数生成——类型数组可以整个为空
 /// (PG 的简单查询协议、执行计划、Parquet 预览都没有类型)
-pub fn numeric_flags(columns: &[String], column_types: &[String], rows: &[Vec<Option<String>>]) -> Vec<bool> {
+pub fn numeric_flags<R: CellRows + ?Sized>(columns: &[String], column_types: &[String], rows: &R) -> Vec<bool> {
     columns
         .iter()
         .enumerate()
@@ -416,7 +441,7 @@ pub fn numeric_flags(columns: &[String], column_types: &[String], rows: &[Vec<Op
             ),
             None => {
                 let mut seen = false;
-                let all_numeric = rows.iter().take(200).all(|r| match r.get(i).and_then(|v| v.as_deref()) {
+                let all_numeric = (0..rows.cell_row_count().min(200)).all(|r| match rows.cell_str(r, i) {
                     Some(v) => {
                         seen = true;
                         looks_numeric(v)
@@ -440,8 +465,8 @@ pub fn looks_numeric(v: &str) -> bool {
 }
 /// 结果网格列宽:同表数据页的启发式(列名/数据采样),并保证放得下类型小字。
 /// 类型数组可以比列少甚至为空(没有类型的结果集只按名称与数据定宽)
-pub fn fitted_widths_typed(
-    rows: &[Vec<Option<String>>],
+pub fn fitted_widths_typed<R: CellRows + ?Sized>(
+    rows: &R,
     columns: &[String],
     column_types: &[String],
     available: f32,
@@ -451,8 +476,8 @@ pub fn fitted_widths_typed(
 
 /// 结果网格各列的内容宽度(列名/数据采样 + 类型小字放得下),不摊派富余空间。
 /// "按内容自适应"用这个;`fitted_widths_typed` 是它再按可用宽度摊开的结果
-pub fn base_widths_typed(
-    rows: &[Vec<Option<String>>],
+pub fn base_widths_typed<R: CellRows + ?Sized>(
+    rows: &R,
     columns: &[String],
     column_types: &[String],
 ) -> Vec<f32> {
@@ -462,17 +487,15 @@ pub fn base_widths_typed(
 }
 
 /// 结果网格第 `i` 列的内容宽度(同 `base_widths_typed` 的第 i 项);自适应单列时只算这一列
-pub fn base_width_at(
-    rows: &[Vec<Option<String>>],
+pub fn base_width_at<R: CellRows + ?Sized>(
+    rows: &R,
     columns: &[String],
     column_types: &[String],
     i: usize,
 ) -> f32 {
     let head = columns.get(i).map_or(0.0, |c| text_width(c));
-    let data = rows
-        .iter()
-        .take(80)
-        .filter_map(|r| r.get(i).and_then(|v| v.as_deref()))
+    let data = (0..rows.cell_row_count().min(80))
+        .filter_map(|r| rows.cell_str(r, i))
         .map(text_width)
         .fold(0.0_f32, f32::max);
     // 类型小字 10px:ASCII 约 5.4pt/字,CJK 约 10pt/字

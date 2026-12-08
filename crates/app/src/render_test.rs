@@ -213,6 +213,8 @@ fn test_app(tabs: Vec<Tab>, active_tab: usize) -> ShujingApp {
         dark_mode: true,
         follow_system_theme: false,
         frame_count: 0,
+        heap_trim_last_ms: 0,
+        prev_tab_count: 0,
         auto_connect_done: true,
         quick_open: None,
         palette: None,

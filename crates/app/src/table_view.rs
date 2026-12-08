@@ -4518,8 +4518,8 @@ fn draw_data_cell(
     // 状态徽章已按用户要求撤掉(批次131·三):status 类列的 0/1 就是普通值,
     // 不再特殊标识(此前按列名画语义色小色块)
     {
-        let text = icons::cell_text(v, 512);
-        let color = icons::cell_text_color(v, changed);
+        let text = icons::cell_text(v.as_deref(), 512);
+        let color = icons::cell_text_color(v.as_deref(), changed);
         let font = egui::FontId::proportional(theme::fs_data());
         let g = icons::text_galley(&painter, text, font, color, rect.width() - 24.0);
         // 数字列右对齐(DBX 式:数值按个位对齐,量级一眼可比;NULL 仍靠左)
@@ -6343,6 +6343,11 @@ impl eframe::App for ShujingApp {
                 self.save_theme_settings();
             }
         }
+        // 关标签释放大块内存:同 drain_events 末尾,空闲时 malloc 不主动归还,补一次
+        if self.tabs.len() < self.prev_tab_count {
+            self.trim_heap();
+        }
+        self.prev_tab_count = self.tabs.len();
         // 会话持久化:标签/激活位/在线数/展开库变化即标脏,1 秒节流落盘
         let sig = (
             self.tabs.len(),

@@ -19,12 +19,18 @@ pub trait RowAccess {
     fn has_cell(&self, row: usize, col: usize) -> bool {
         row < self.row_count()
     }
-    /// 启发式列宽/数字列采样(最多取前 n 行,避免对 5 万行全量拷贝)
-    fn sample_vecs(&self, cols: usize, max_rows: usize) -> Vec<Vec<Option<String>>> {
-        let n = self.row_count().min(max_rows);
-        (0..n)
-            .map(|r| (0..cols).map(|c| self.cell_str(r, c).map(str::to_owned)).collect())
-            .collect()
+}
+
+/// 包一层本 crate 的类型来实现 ui-kit 的 CellRows(孤儿规则:不能直接给 core 的 RowStore 实现
+/// 别家 crate 的 trait)。列宽/对齐启发式经它直接借用数据源,逐帧零分配
+struct Cells<'a, R: ?Sized>(&'a R);
+
+impl<R: RowAccess + ?Sized> theme::CellRows for Cells<'_, R> {
+    fn cell_row_count(&self) -> usize {
+        self.0.row_count()
+    }
+    fn cell_str(&self, row: usize, col: usize) -> Option<&str> {
+        self.0.cell_str(row, col)
     }
 }
 
@@ -336,8 +342,7 @@ pub(crate) fn fit_width<R: RowAccess + ?Sized>(
     nat: usize,
 ) -> f32 {
     let header = theme::text_width(&columns[nat]) + theme::HEAD_PAD_X * 2.0 + 20.0;
-    let sample = rows.sample_vecs(columns.len(), 64);
-    theme::base_width_at(&sample, columns, column_types, nat)
+    theme::base_width_at(&Cells(rows), columns, column_types, nat)
         .max(header)
         .clamp(40.0, 720.0)
 }
@@ -593,15 +598,17 @@ fn copy_selection<R: RowAccess + ?Sized>(
 }
 
 /// 单元格显示值:有待保存改动取改动(包括改成 NULL),否则取原始值
-fn shown_value<'a>(
+/// 单元格显示值:有待保存改动取改动(包括改成 NULL),否则取原始值。
+/// 两边都借用自更长寿的数据(改动表 / 结果集),逐格绘制零分配
+fn shown_cell<'a>(
     changes: &'a [(usize, String, Option<String>)],
-    v: &'a Option<String>,
+    orig: Option<&'a str>,
     ri: usize,
     col: &str,
-) -> &'a Option<String> {
+) -> Option<&'a str> {
     match changes.iter().find(|(r, cn, _)| *r == ri && cn == col) {
-        Some((_, _, nv)) => nv,
-        None => v,
+        Some((_, _, nv)) => nv.as_deref(),
+        None => orig,
     }
 }
 
@@ -620,7 +627,7 @@ fn cell_menu<R: RowAccess + ?Sized>(
     ri: usize,
     ci_nat: usize,
     ci_vis: usize,
-    shown: &Option<String>,
+    shown: Option<&str>,
     editable: bool,
     out: &GridOut,
 ) {
@@ -647,7 +654,7 @@ fn cell_menu<R: RowAccess + ?Sized>(
         }
     } else if theme::menu_item(ui, &ui_kit::t!("Copy Cell", "复制单元格")).clicked() {
         // NULL 格复制成 "NULL" 文本(与 ⌘C 一致)
-        ctx.copy_text(shown.clone().unwrap_or_else(|| "NULL".into()));
+        ctx.copy_text(shown.unwrap_or("NULL").to_string());
         act(ui);
     }
     if theme::menu_item(ui, &ui_kit::t!("Copy Row (TSV)", "复制整行 (TSV)"))
@@ -662,7 +669,7 @@ fn cell_menu<R: RowAccess + ?Sized>(
     {
         out.view.set(Some((
             columns.get(ci_nat).cloned().unwrap_or_default(),
-            shown.clone().unwrap_or_default(),
+            shown.unwrap_or_default().to_string(),
         )));
         act(ui);
     }
@@ -671,7 +678,7 @@ fn cell_menu<R: RowAccess + ?Sized>(
         if theme::menu_item(ui, &ui_kit::t!("Edit Cell", "编辑此格")).clicked() {
             // 编辑坐标是显示序(与渲染循环/键盘导航同一坐标系)
             out.start_edit
-                .set(Some((ri, ci_vis, shown.clone().unwrap_or_default())));
+                .set(Some((ri, ci_vis, shown.unwrap_or_default().to_string())));
             act(ui);
         }
     }
@@ -838,9 +845,9 @@ fn draw_grid<R: RowAccess + ?Sized>(
     let p = theme::c();
     let old_spacing = ui.spacing().item_spacing;
     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-    let sample = rows.sample_vecs(columns.len(), 64);
-    let col_widths = theme::fitted_widths_typed(&sample, columns, column_types, ui.available_width());
-    let numeric = theme::numeric_flags(columns, column_types, &sample);
+    let cells = Cells(rows);
+    let col_widths = theme::fitted_widths_typed(&cells, columns, column_types, ui.available_width());
+    let numeric = theme::numeric_flags(columns, column_types, &cells);
     let desired_w = theme::ROWNO_W + col_widths.iter().sum::<f32>();
     let table_left = ui.max_rect().left();
     let table_right = ui.max_rect().right();
@@ -1064,11 +1071,12 @@ fn draw_grid<R: RowAccess + ?Sized>(
                                     out.refocus.set(true);
                                 }
                             } else {
-                                let v_owned: Option<String> =
-                                    rows.cell_str(ri, ci).map(str::to_owned);
-                                let shown = edits
-                                    .as_ref()
-                                    .map_or(&v_owned, |e| shown_value(e.changes, &v_owned, ri, col));
+                                let shown = shown_cell(
+                                    edits.as_ref().map_or(&[], |e| e.changes),
+                                    rows.cell_str(ri, ci),
+                                    ri,
+                                    col,
+                                );
                                 theme::paint_grid_cell_text(
                                     &painter,
                                     rect,
@@ -1941,8 +1949,6 @@ fn draw_frozen_grid_overlay<R: RowAccess + ?Sized>(
             let col = &columns[ci];
             let w = frozen_ws[vw];
             let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, theme::row_h()));
-            let v_owned: Option<String> = rows.cell_str(ri, ci).map(str::to_owned);
-            let v: &Option<String> = &v_owned;
             let cp = painter.with_clip_rect(rect);
             let changed = edits
                 .as_ref()
@@ -1967,9 +1973,12 @@ fn draw_frozen_grid_overlay<R: RowAccess + ?Sized>(
                     out.refocus.set(true);
                 }
             } else {
-                let shown = edits
-                    .as_ref()
-                    .map_or(v, |e| shown_value(e.changes, v, ri, col));
+                let shown = shown_cell(
+                    edits.as_ref().map_or(&[], |e| e.changes),
+                    rows.cell_str(ri, ci),
+                    ri,
+                    col,
+                );
                 let resp = ui.interact(
                     rect,
                     egui::Id::new(("qfz-c", id_salt, ri, vw)),
@@ -2107,7 +2116,7 @@ mod tests {
             [false, false, false, false, true]
         );
         // 一行数据都没有:无从判断,全部不右对齐
-        assert_eq!(theme::numeric_flags(&cols, &types, &[]), [false; 5]);
+        assert_eq!(theme::numeric_flags(&cols, &types, &[] as &[Vec<Option<String>>]), [false; 5]);
         assert!(
             theme::looks_numeric("-3.5e2")
                 && theme::looks_numeric("0.5")
@@ -2374,19 +2383,19 @@ mod tests {
             (1usize, "name".to_string(), Some("丙".to_string())),
             (2usize, "name".to_string(), Some("丁".to_string())),
         ];
-        assert_eq!(shown_value(&changes, &data[0][1], 0, "name"), &None);
+        assert_eq!(shown_cell(&changes, data[0][1].as_deref(), 0, "name"), None);
         assert_eq!(
-            shown_value(&changes, &data[1][1], 1, "name").as_deref(),
+            shown_cell(&changes, data[1][1].as_deref(), 1, "name"),
             Some("丙")
         );
         // 本来就是 NULL、被改成有值
         assert_eq!(
-            shown_value(&changes, &data[2][1], 2, "name").as_deref(),
+            shown_cell(&changes, data[2][1].as_deref(), 2, "name"),
             Some("丁")
         );
         // 没有改动的格取原始值
         assert_eq!(
-            shown_value(&changes, &data[0][0], 0, "id").as_deref(),
+            shown_cell(&changes, data[0][0].as_deref(), 0, "id"),
             Some("1")
         );
     }

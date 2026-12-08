@@ -714,7 +714,7 @@ pub fn thousands(n: u64) -> String {
 }
 
 /// 单元格文本颜色:NULL 弱、修改中绿
-pub fn cell_text_color(v: &Option<String>, changed: bool) -> Color32 {
+pub fn cell_text_color(v: Option<&str>, changed: bool) -> Color32 {
     if changed {
         theme::c().change_fg
     } else if v.is_none() {
@@ -724,7 +724,7 @@ pub fn cell_text_color(v: &Option<String>, changed: bool) -> Color32 {
     }
 }
 
-pub fn cell_text(v: &Option<String>, max_chars: usize) -> String {
+pub fn cell_text(v: Option<&str>, max_chars: usize) -> String {
     match v {
         Some(s) => clip(s, max_chars),
         None => "NULL".into(),

@@ -514,6 +514,10 @@ pub struct ShujingApp {
     pub follow_system_theme: bool,
     /// 帧计数(跟随系统外观的低频轮询用)
     pub frame_count: u64,
+    /// 上次向系统归还堆空闲页的墙钟 ms(节流 2s;见 net::trim_heap)
+    pub heap_trim_last_ms: i64,
+    /// 上一帧的标签数:减少 = 刚关了标签,顺手归还一次堆空闲页
+    pub prev_tab_count: usize,
     pub auto_connect_done: bool,
     /// 启动更新检查只发一次
     pub update_check_done: bool,
@@ -782,6 +786,8 @@ impl ShujingApp {
             dark_mode: dark,
             follow_system_theme: follow_system,
             frame_count: 0,
+            heap_trim_last_ms: 0,
+            prev_tab_count: 0,
             auto_connect_done: false,
             update_check_done: false,
             shot: std::env::var("SHUJING_SCREENSHOT")
@@ -7137,6 +7143,21 @@ impl ShujingApp {
         }
         if dirty {
             ctx.request_repaint();
+            // 结果集落地会替换/释放旧数据:空闲时 malloc 不主动归还页,这里补一次
+            self.trim_heap();
+        }
+    }
+
+    /// 归还堆空闲页(至多 2s 一次)。空闲的进程零分配,malloc 会一直攥着刚释放的页
+    /// (实测 600 个标签加载完:活对象 34MB,malloc 常驻 112MB;归还后与旧包持平)
+    pub(crate) fn trim_heap(&mut self) {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        if net::trim_due(now_ms, self.heap_trim_last_ms, 2_000) {
+            self.heap_trim_last_ms = now_ms;
+            net::trim_heap();
         }
     }
 }
