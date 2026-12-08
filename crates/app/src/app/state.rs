@@ -275,10 +275,17 @@ pub struct AcState {
     pub forced: bool,
 }
 
+/// 查询标签默认行数上限(对齐 Navicat/DataGrip 习惯,避免裸 SELECT * 吃满 5 万行峰值)
+pub const DEFAULT_QUERY_MAX_ROWS: usize = 1_000;
+/// 查询标签工具栏可选行数上限档位
+pub const QUERY_MAX_ROW_OPTS: &[usize] = &[500, 1_000, 5_000, 10_000, 50_000];
+
 pub struct QueryTab {
     pub conn_id: String,
     /// 会话库上下文(None=连接默认库;执行前 USE,避免多库连接报 No database selected)
     pub database: Option<String>,
+    /// 单次查询返回行数上限(默认 DEFAULT_QUERY_MAX_ROWS,工具栏可切换至 HARD_MAX_ROWS)
+    pub max_rows: usize,
     pub sql: String,
     /// 执行历史(新→旧,去重,上限 20)
     pub history: Vec<String>,

@@ -578,12 +578,250 @@ pub struct TableStructure {
     pub ddl: String,
 }
 
+/// 扁平字符串池行存储:替代 `Vec<Vec<Option<String>>>`,把 5 万行×20 列的内存放大
+/// 从 4.5x(56MB)压到 ~1.6x(~20MB),并消灭百万次小块 malloc/free。
+///
+/// 布局:
+/// - `buf`:一整块连续 UTF-8 文本,存所有非 NULL 单元格
+/// - `cells`:每格 `(start, len)`,`len == u32::MAX` 表示 NULL
+/// - `row_starts`:每行在 `cells` 中的起始下标(长度 = 行数 + 1,哨兵末尾 = cells.len())
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowStore {
+    buf: String,
+    cells: Vec<(u32, u32)>,
+    row_starts: Vec<u32>,
+}
+
+const NULL_LEN: u32 = u32::MAX;
+
+impl Default for RowStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RowStore {
+    pub fn new() -> Self {
+        Self {
+            buf: String::new(),
+            cells: Vec::new(),
+            row_starts: vec![0],
+        }
+    }
+
+    pub fn with_capacity(rows: usize, cols: usize) -> Self {
+        let mut row_starts = Vec::with_capacity(rows + 1);
+        row_starts.push(0);
+        Self {
+            buf: String::new(),
+            cells: Vec::with_capacity(rows.saturating_mul(cols)),
+            row_starts,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.row_starts.len().saturating_sub(1)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// 开始写入新的一行(配合 `push_cell` / `end_row` 使用,主执行路径零中间分配)
+    #[inline]
+    pub fn push_cell(&mut self, val: Option<&str>) {
+        match val {
+            None => self.cells.push((0, NULL_LEN)),
+            Some(s) => {
+                let start = self.buf.len() as u32;
+                let len = s.len() as u32;
+                self.buf.push_str(s);
+                self.cells.push((start, len));
+            }
+        }
+    }
+
+    /// 写入格式化值到当前行(直接写进连续缓冲,零临时 String 分配)
+    #[inline]
+    pub fn push_display(&mut self, v: impl std::fmt::Display) {
+        use std::fmt::Write;
+        let start = self.buf.len() as u32;
+        let _ = write!(&mut self.buf, "{v}");
+        let len = (self.buf.len() as u32) - start;
+        self.cells.push((start, len));
+    }
+
+    /// 结束当前行(把 `cells.len()` 记为下一行起点)
+    #[inline]
+    pub fn end_row(&mut self) {
+        self.row_starts.push(self.cells.len() as u32);
+    }
+
+    /// 追加一整行(兼容次要路径与测试)
+    pub fn push_row<I, S>(&mut self, row: I)
+    where
+        I: IntoIterator<Item = Option<S>>,
+        S: AsRef<str>,
+    {
+        for cell in row {
+            self.push_cell(cell.as_ref().map(|s| s.as_ref()));
+        }
+        self.end_row();
+    }
+
+    /// 从旧格式 `Vec<Vec<Option<String>>>` 转换(测试/次要路径)
+    pub fn from_vecs(rows: Vec<Vec<Option<String>>>) -> Self {
+        let cols = rows.first().map(|r| r.len()).unwrap_or(0);
+        let mut s = Self::with_capacity(rows.len(), cols);
+        for r in rows {
+            s.push_row(r);
+        }
+        s
+    }
+
+    /// 转为旧格式 `Vec<Vec<Option<String>>>`(仅在需要移交 TableTab 等小页数据时使用)
+    pub fn to_vecs(&self) -> Vec<Vec<Option<String>>> {
+        (0..self.len()).map(|r| self.row_to_vec(r)).collect()
+    }
+
+    #[inline]
+    pub fn row_len(&self, row: usize) -> usize {
+        if row >= self.len() {
+            return 0;
+        }
+        (self.row_starts[row + 1] - self.row_starts[row]) as usize
+    }
+
+    #[inline]
+    pub fn cell(&self, row: usize, col: usize) -> Option<&str> {
+        if row >= self.len() {
+            return None;
+        }
+        let s = self.row_starts[row] as usize;
+        let e = self.row_starts[row + 1] as usize;
+        let idx = s + col;
+        if idx >= e {
+            return None;
+        }
+        let (start, len) = self.cells[idx];
+        if len == NULL_LEN {
+            None
+        } else {
+            let st = start as usize;
+            Some(&self.buf[st..st + len as usize])
+        }
+    }
+
+    /// 原地更新单个单元格(行内编辑用:新值追加到 buf 尾部并更新槽位,O(1))
+    pub fn set_cell(&mut self, row: usize, col: usize, val: Option<&str>) -> bool {
+        if row >= self.len() {
+            return false;
+        }
+        let s = self.row_starts[row] as usize;
+        let e = self.row_starts[row + 1] as usize;
+        let idx = s + col;
+        if idx >= e {
+            return false;
+        }
+        self.cells[idx] = match val {
+            None => (0, NULL_LEN),
+            Some(v) => {
+                let start = self.buf.len() as u32;
+                let len = v.len() as u32;
+                self.buf.push_str(v);
+                (start, len)
+            }
+        };
+        true
+    }
+
+    pub fn row_iter(&self, row: usize) -> impl Iterator<Item = Option<&str>> + '_ {
+        let (s, e) = if row < self.len() {
+            (self.row_starts[row] as usize, self.row_starts[row + 1] as usize)
+        } else {
+            (0, 0)
+        };
+        self.cells[s..e].iter().map(|&(start, len)| {
+            if len == NULL_LEN {
+                None
+            } else {
+                let st = start as usize;
+                Some(&self.buf[st..st + len as usize])
+            }
+        })
+    }
+
+    pub fn row_to_vec(&self, row: usize) -> Vec<Option<String>> {
+        self.row_iter(row).map(|c| c.map(str::to_owned)).collect()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = Vec<Option<&str>>> + '_ {
+        (0..self.len()).map(|r| self.row_iter(r).collect())
+    }
+
+    pub fn first(&self) -> Option<Vec<Option<&str>>> {
+        if self.is_empty() {
+            None
+        } else {
+            Some(self.row_iter(0).collect())
+        }
+    }
+
+    pub fn get(&self, row: usize) -> Option<Vec<Option<&str>>> {
+        if row < self.len() {
+            Some(self.row_iter(row).collect())
+        } else {
+            None
+        }
+    }
+
+    pub fn first_cell(&self, col: usize) -> Option<&str> {
+        self.cell(0, col)
+    }
+
+    pub fn truncate(&mut self, len: usize) {
+        if len < self.len() {
+            let cells_end = self.row_starts[len] as usize;
+            self.cells.truncate(cells_end);
+            self.row_starts.truncate(len + 1);
+        }
+    }
+}
+
+impl From<Vec<Vec<Option<String>>>> for RowStore {
+    fn from(rows: Vec<Vec<Option<String>>>) -> Self {
+        Self::from_vecs(rows)
+    }
+}
+
+impl FromIterator<Vec<Option<String>>> for RowStore {
+    fn from_iter<T: IntoIterator<Item = Vec<Option<String>>>>(iter: T) -> Self {
+        let mut s = Self::new();
+        for row in iter {
+            s.push_row(row);
+        }
+        s
+    }
+}
+
+impl Serialize for RowStore {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.len()))?;
+        for r in 0..self.len() {
+            let row: Vec<Option<&str>> = self.row_iter(r).collect();
+            seq.serialize_element(&row)?;
+        }
+        seq.end()
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecResult {
     /// 为空表示非查询语句(INSERT/UPDATE/...)
     pub columns: Vec<String>,
-    pub rows: Vec<Vec<Option<String>>>,
+    pub rows: RowStore,
     pub affected: u64,
     pub truncated: bool,
     pub elapsed_ms: u64,
@@ -1146,5 +1384,41 @@ mod caps_tests {
             let c = t.caps();
             assert!(c.indexes && c.ddl, "{t:?} 应有索引/DDL 基座");
         }
+    }
+
+    #[test]
+    fn row_store_roundtrip_null_edit_and_json_compat() {
+        let mut rs = RowStore::with_capacity(2, 3);
+        rs.push_cell(Some("alpha"));
+        rs.push_cell(None);
+        rs.push_display(42);
+        rs.end_row();
+        rs.push_cell(Some("中文"));
+        rs.push_cell(Some(""));
+        rs.push_cell(None);
+        rs.end_row();
+
+        assert_eq!(rs.len(), 2);
+        assert_eq!(rs.cell(0, 0), Some("alpha"));
+        assert_eq!(rs.cell(0, 1), None);
+        assert_eq!(rs.cell(0, 2), Some("42"));
+        assert_eq!(rs.cell(1, 0), Some("中文"));
+        assert_eq!(rs.cell(1, 1), Some(""));
+        assert_eq!(rs.cell(1, 2), None);
+        assert_eq!(rs.cell(2, 0), None);
+        assert_eq!(rs.cell(0, 9), None);
+
+        // JSON 序列化与旧 Vec<Vec<Option<String>>> 格式字节级一致
+        let json = serde_json::to_string(&rs).unwrap();
+        assert_eq!(json, r#"[["alpha",null,"42"],["中文","",null]]"#);
+
+        // 原地编辑 + truncate
+        assert!(rs.set_cell(0, 1, Some("edited")));
+        assert_eq!(rs.cell(0, 1), Some("edited"));
+        assert!(rs.set_cell(0, 0, None));
+        assert_eq!(rs.cell(0, 0), None);
+        rs.truncate(1);
+        assert_eq!(rs.len(), 1);
+        assert_eq!(rs.cell(1, 0), None);
     }
 }

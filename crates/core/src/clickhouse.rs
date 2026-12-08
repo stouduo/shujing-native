@@ -152,7 +152,7 @@ pub async fn query(
         let (columns, column_types, rows, truncated) = parse_json_compact(&body, max)?;
         Ok(crate::model::ExecResult {
             columns,
-            rows,
+            rows: rows.into(),
             affected: 0,
             truncated,
             elapsed_ms: started.elapsed().as_millis() as u64,
@@ -162,7 +162,7 @@ pub async fn query(
         exec_text(st, sql, database).await?;
         Ok(crate::model::ExecResult {
             columns: vec![],
-            rows: vec![],
+            rows: Default::default(),
             affected: 0,
             truncated: false,
             elapsed_ms: started.elapsed().as_millis() as u64,

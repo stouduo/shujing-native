@@ -11,6 +11,68 @@ use egui::{Color32, Sense};
 use egui_extras::{Column, TableBuilder};
 use std::cell::Cell;
 
+/// 网格只读行访问抽象:同时支持 `RowStore`(查询结果集,扁平字符串池零拷贝)
+/// 与 `[Vec<Option<String>>]`(Parquet/Kafka/表页小批量数据)
+pub trait RowAccess {
+    fn row_count(&self) -> usize;
+    fn cell_str(&self, row: usize, col: usize) -> Option<&str>;
+    fn has_cell(&self, row: usize, col: usize) -> bool {
+        row < self.row_count()
+    }
+    /// 启发式列宽/数字列采样(最多取前 n 行,避免对 5 万行全量拷贝)
+    fn sample_vecs(&self, cols: usize, max_rows: usize) -> Vec<Vec<Option<String>>> {
+        let n = self.row_count().min(max_rows);
+        (0..n)
+            .map(|r| (0..cols).map(|c| self.cell_str(r, c).map(str::to_owned)).collect())
+            .collect()
+    }
+}
+
+impl RowAccess for shujing_core::RowStore {
+    #[inline]
+    fn row_count(&self) -> usize {
+        self.len()
+    }
+    #[inline]
+    fn cell_str(&self, row: usize, col: usize) -> Option<&str> {
+        self.cell(row, col)
+    }
+    #[inline]
+    fn has_cell(&self, row: usize, col: usize) -> bool {
+        row < self.len() && col < self.row_len(row)
+    }
+}
+
+impl RowAccess for [Vec<Option<String>>] {
+    #[inline]
+    fn row_count(&self) -> usize {
+        self.len()
+    }
+    #[inline]
+    fn cell_str(&self, row: usize, col: usize) -> Option<&str> {
+        self.get(row).and_then(|r| r.get(col)).and_then(|c| c.as_deref())
+    }
+    #[inline]
+    fn has_cell(&self, row: usize, col: usize) -> bool {
+        self.get(row).is_some_and(|r| col < r.len())
+    }
+}
+
+impl RowAccess for Vec<Vec<Option<String>>> {
+    #[inline]
+    fn row_count(&self) -> usize {
+        self.len()
+    }
+    #[inline]
+    fn cell_str(&self, row: usize, col: usize) -> Option<&str> {
+        self.as_slice().cell_str(row, col)
+    }
+    #[inline]
+    fn has_cell(&self, row: usize, col: usize) -> bool {
+        self.as_slice().has_cell(row, col)
+    }
+}
+
 // ---------------------------------------------------------------- 键盘/剪贴板辅助(与表数据页共用)
 
 /// 键盘移动网格选中格的方式
@@ -267,14 +329,15 @@ fn store_cols(ctx: &egui::Context, id_salt: &str, cols: GridCols) {
 
 /// 列的内容宽:数据采样、表头标题、类型小字三者取大,夹在最小可读宽与 720 之间。
 /// 是未摊派的宽度——拿摊派后的宽度(按可用空间撑开、顶到上限)当"自适应"会让表撑爆
-pub(crate) fn fit_width(
-    rows: &[Vec<Option<String>>],
+pub(crate) fn fit_width<R: RowAccess + ?Sized>(
+    rows: &R,
     columns: &[String],
     column_types: &[String],
     nat: usize,
 ) -> f32 {
     let header = theme::text_width(&columns[nat]) + theme::HEAD_PAD_X * 2.0 + 20.0;
-    theme::base_width_at(rows, columns, column_types, nat)
+    let sample = rows.sample_vecs(columns.len(), 64);
+    theme::base_width_at(&sample, columns, column_types, nat)
         .max(header)
         .clamp(40.0, 720.0)
 }
@@ -474,9 +537,9 @@ pub(crate) fn paste_cells(
 
 /// 选区 → TSV,选区列坐标是显示序(vis 把它映射回自然列)。重排后显示序里的
 /// 连续区间在自然序里可能不连续,必须按 vis 逐列取
-pub(crate) fn selection_tsv_vis(
+pub(crate) fn selection_tsv_vis<R: RowAccess + ?Sized>(
     columns: &[String],
-    rows: &[Vec<Option<String>>],
+    rows: &R,
     vis: &[usize],
     ((r1, c1), (r2, c2)): ((usize, usize), (usize, usize)),
     headers: bool,
@@ -491,12 +554,14 @@ pub(crate) fn selection_tsv_vis(
                 .join("\t"),
         );
     }
-    for row in rows.iter().take(r2.saturating_add(1)).skip(r1) {
+    for ri in r1..=r2.min(rows.row_count().saturating_sub(1)) {
+        if rows.row_count() == 0 {
+            break;
+        }
         let cells: Vec<String> = cols
             .iter()
             .map(|&i| {
-                row.get(i)
-                    .and_then(|v| v.as_deref())
+                rows.cell_str(ri, i)
                     .unwrap_or("NULL")
                     .replace('\t', " ")
                     .replace('\n', " ")
@@ -508,10 +573,10 @@ pub(crate) fn selection_tsv_vis(
 }
 
 
-fn copy_selection(
+fn copy_selection<R: RowAccess + ?Sized>(
     ctx: &egui::Context,
     columns: &[String],
-    rows: &[Vec<Option<String>>],
+    rows: &R,
     vis: &[usize],
     sel: GridSel,
 ) {
@@ -521,8 +586,8 @@ fn copy_selection(
         ctx.copy_text(selection_tsv_vis(columns, rows, vis, norm, false));
     } else if let Some(nat) = vis.get(norm.0 .1) {
         // 单格:原样复制(NULL 写成 "NULL" 文本);显示坐标 → 自然列
-        if let Some(v) = rows.get(norm.0 .0).and_then(|row| row.get(*nat)) {
-            ctx.copy_text(v.clone().unwrap_or_else(|| "NULL".into()));
+        if rows.has_cell(norm.0 .0, *nat) {
+            ctx.copy_text(rows.cell_str(norm.0 .0, *nat).unwrap_or("NULL").to_string());
         }
     }
 }
@@ -546,10 +611,10 @@ fn has_change(changes: &[(usize, String, Option<String>)], ri: usize, col: &str)
 
 /// 单元格右键菜单(只读与可编辑网格共用)。右键落在多格选区内时,复制作用于整个选区
 #[allow(clippy::too_many_arguments)]
-fn cell_menu(
+fn cell_menu<R: RowAccess + ?Sized>(
     ui: &mut egui::Ui,
     columns: &[String],
-    rows: &[Vec<Option<String>>],
+    rows: &R,
     vis: &[usize],
     sel: Option<GridSel>,
     ri: usize,
@@ -759,12 +824,12 @@ static NONE_CELL: Option<String> = None;
 /// None = 只放开焦点)。返回 (请求开始编辑的格, 要写入的格);只读网格两者皆空
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
-fn draw_grid(
+fn draw_grid<R: RowAccess + ?Sized>(
     ui: &mut egui::Ui,
     id_salt: &str,
     columns: &[String],
     column_types: &[String],
-    rows: &[Vec<Option<String>>],
+    rows: &R,
     frozen: &mut usize,
     esc_to: Option<egui::Id>,
     mut edits: Option<EditFields<'_>>,
@@ -773,14 +838,15 @@ fn draw_grid(
     let p = theme::c();
     let old_spacing = ui.spacing().item_spacing;
     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-    let col_widths = theme::fitted_widths_typed(rows, columns, column_types, ui.available_width());
-    let numeric = theme::numeric_flags(columns, column_types, rows);
+    let sample = rows.sample_vecs(columns.len(), 64);
+    let col_widths = theme::fitted_widths_typed(&sample, columns, column_types, ui.available_width());
+    let numeric = theme::numeric_flags(columns, column_types, &sample);
     let desired_w = theme::ROWNO_W + col_widths.iter().sum::<f32>();
     let table_left = ui.max_rect().left();
     let table_right = ui.max_rect().right();
     let outer = ui.available_rect_before_wrap();
     let frozen_n = (*frozen).min(columns.len());
-    let shape = (rows.len(), columns.len());
+    let shape = (rows.row_count(), columns.len());
     let mut sel = load_sel(ui.ctx(), id_salt, shape);
     // 列顺序(列头拖动重排)→ 显示序 vis(元素是自然列下标)。col_order 只含现存列,
     // 结果集换列(名字对不上)时整段作废回自然序;schema 新列排尾部
@@ -952,10 +1018,9 @@ fn draw_grid(
                         })
                         .unwrap_or(false)
                 };
-                body.rows(theme::row_h(), rows.len(), |mut row| {
+                body.rows(theme::row_h(), rows.row_count(), |mut row| {
                     let ri = row.index();
                     let row_y = Cell::new(f32::NAN);
-                    let rowdata = &rows[ri];
                     row.col(|ui| {
                         let rect = ui.max_rect();
                         row_y.set(rect.top());
@@ -999,10 +1064,11 @@ fn draw_grid(
                                     out.refocus.set(true);
                                 }
                             } else {
-                                let v: &Option<String> = rowdata.get(ci).unwrap_or(&NONE_CELL);
+                                let v_owned: Option<String> =
+                                    rows.cell_str(ri, ci).map(str::to_owned);
                                 let shown = edits
                                     .as_ref()
-                                    .map_or(v, |e| shown_value(e.changes, v, ri, col));
+                                    .map_or(&v_owned, |e| shown_value(e.changes, &v_owned, ri, col));
                                 theme::paint_grid_cell_text(
                                     &painter,
                                     rect,
@@ -1045,8 +1111,8 @@ fn draw_grid(
 
                 // 空白区网格延续(与数据表格页同款):斑马纹 + 列分隔线,竖线位置与数据列右缘对齐
                 {
-                    let mut y = brect.top() + rows.len() as f32 * theme::row_h();
-                    let mut empty_ri = rows.len();
+                    let mut y = brect.top() + rows.row_count() as f32 * theme::row_h();
+                    let mut empty_ri = rows.row_count();
                     while y + theme::row_h() <= brect.bottom() + 0.5 {
                         let band = egui::Rect::from_min_max(
                             egui::pos2(brect.left(), y),
@@ -1321,18 +1387,18 @@ fn draw_grid(
     let nat_of = |c: usize| vis.get(c).copied().unwrap_or(c);
     // 现值(优先待保存改动):取原始值会让回车静默撤销改动
     let current = |r: usize, c: usize| -> String {
-        let (row, col) = match (rows.get(r), columns.get(c)) {
-            (Some(row), Some(col)) => (row, col),
-            _ => return String::new(),
+        let Some(col) = columns.get(c) else {
+            return String::new();
         };
-        let orig = row.get(c);
-        edits
-            .as_ref()
-            .and_then(|e| orig.map(|v| shown_value(e.changes, v, r, col)))
-            .or(orig)
-            .cloned()
-            .flatten()
-            .unwrap_or_default()
+        if !rows.has_cell(r, c) {
+            return String::new();
+        }
+        if let Some(e) = edits.as_ref() {
+            if let Some((_, _, v)) = e.changes.iter().find(|(r2, c2, _)| *r2 == r && c2 == col) {
+                return v.clone().unwrap_or_default();
+            }
+        }
+        rows.cell_str(r, c).unwrap_or_default().to_string()
     };
     if let Some((ri, ci)) = dbl_cell {
         if edits.is_some() {
@@ -1364,8 +1430,8 @@ fn draw_grid(
         // 焦点状态先在这里取好
         let nothing_focused = ui.memory(|m| m.focused().is_none());
         let cmd = |key: egui::Key| ui.input(|i| i.modifiers.command && i.key_pressed(key));
-        if !rows.is_empty() && !columns.is_empty() && cmd(egui::Key::A) {
-            sel = Some(GridSel::new((0, 0), (rows.len() - 1, last_col), shape));
+        if rows.row_count() > 0 && !columns.is_empty() && cmd(egui::Key::A) {
+            sel = Some(GridSel::new((0, 0), (rows.row_count() - 1, last_col), shape));
         }
         // 单格原样 / 矩形选区 TSV
         if cmd(egui::Key::C) {
@@ -1373,7 +1439,7 @@ fn draw_grid(
                 copy_selection(ui.ctx(), columns, rows, &vis, s);
             }
         }
-        if !rows.is_empty() && !columns.is_empty() {
+        if rows.row_count() > 0 && !columns.is_empty() {
             let cur = sel.map(|s| s.range.1);
             ui.input(|i| {
                 for e in i.events.iter() {
@@ -1454,7 +1520,7 @@ fn draw_grid(
     if start_edit.is_none() {
         if let Some((r, c)) = edit_req {
             // 草稿取现值(优先待保存改动)
-            if rows.get(r).is_some_and(|row| row.get(nat_of(c)).is_some()) {
+            if rows.has_cell(r, nat_of(c)) {
                 start_edit = Some((r, c, current(r, nat_of(c))));
             }
         } else if let Some((ch, (r, c))) = typed {
@@ -1577,16 +1643,18 @@ fn draw_grid(
     }
     if let Some((r, c)) = open_view {
         let nat = nat_of(c);
-        if let (Some(row), Some(col)) = (rows.get(r), columns.get(nat)) {
-            ui.memory_mut(|m| {
-                m.data.insert_temp(
-                    view_id(id_salt),
-                    ViewState {
-                        col: col.clone(),
-                        text: row.get(nat).cloned().flatten().unwrap_or_default(),
-                    },
-                )
-            });
+        if rows.has_cell(r, nat) {
+            if let Some(col) = columns.get(nat) {
+                ui.memory_mut(|m| {
+                    m.data.insert_temp(
+                        view_id(id_salt),
+                        ViewState {
+                            col: col.clone(),
+                            text: rows.cell_str(r, nat).unwrap_or_default().to_string(),
+                        },
+                    )
+                });
+            }
         }
     }
     draw_view_modal(ui.ctx(), id_salt);
@@ -1603,12 +1671,12 @@ fn draw_grid(
 /// 渲染只读结果集(带行号列)。`column_types` 与 `columns` 等长,拿不到类型的列传空串。
 /// `esc_to` = 网格持焦时按 Esc 把焦点交给谁(None = 只放开焦点)
 #[allow(clippy::too_many_arguments)]
-pub fn result_rows(
+pub fn result_rows<R: RowAccess + ?Sized>(
     ui: &mut egui::Ui,
     id_salt: &str,
     columns: &[String],
     column_types: &[String],
-    rows: &[Vec<Option<String>>],
+    rows: &R,
     frozen: &mut usize,
     esc_to: Option<egui::Id>,
     col_comments: Option<&std::collections::HashMap<String, String>>,
@@ -1630,12 +1698,12 @@ pub fn result_rows(
 /// 返回 (请求开始编辑的格, 要写入的格);开始编辑由调用方置 draft,写入由调用方记 changes
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
-pub fn result_rows_editable(
+pub fn result_rows_editable<R: RowAccess + ?Sized>(
     ui: &mut egui::Ui,
     id_salt: &str,
     columns: &[String],
     column_types: &[String],
-    rows: &[Vec<Option<String>>],
+    rows: &R,
     changes: &[(usize, String, Option<String>)],
     editing: &mut Option<(usize, usize)>,
     draft: &mut String,
@@ -1776,14 +1844,14 @@ fn grid_header_freeze_menu(
 /// 表头、数据格与底层同一套绘制;交互(选中/右键菜单/双击/编辑框)也一致
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
-fn draw_frozen_grid_overlay(
+fn draw_frozen_grid_overlay<R: RowAccess + ?Sized>(
     ui: &mut egui::Ui,
     id_salt: &str,
     columns: &[String],
     vis: &[usize],
     column_types: &[String],
     numeric: &[bool],
-    rows: &[Vec<Option<String>>],
+    rows: &R,
     frozen: &mut usize,
     offset_x: f32,
     prev_hscroll: f32,
@@ -1842,13 +1910,12 @@ fn draw_frozen_grid_overlay(
 
     // 钉住的数据行(y 用渲染时记录的真实行带;滚动偏移非行高整数倍时不可推算)
     for &(ri, y) in geom.vis_rows.iter() {
-        if ri >= rows.len() || y.is_nan() {
+        if ri >= rows.row_count() || y.is_nan() {
             continue;
         }
         if y >= bottom {
             break;
         }
-        let rowdata = &rows[ri];
         let hovered = pointer
             .map(|pt| {
                 pt.y >= y && pt.y < y + theme::row_h() && pt.x >= left && pt.x < left + region_w
@@ -1874,7 +1941,8 @@ fn draw_frozen_grid_overlay(
             let col = &columns[ci];
             let w = frozen_ws[vw];
             let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, theme::row_h()));
-            let v: &Option<String> = rowdata.get(ci).unwrap_or(&NONE_CELL);
+            let v_owned: Option<String> = rows.cell_str(ri, ci).map(str::to_owned);
+            let v: &Option<String> = &v_owned;
             let cp = painter.with_clip_rect(rect);
             let changed = edits
                 .as_ref()

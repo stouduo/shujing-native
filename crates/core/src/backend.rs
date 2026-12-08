@@ -984,12 +984,7 @@ impl Backend {
             }
             Backend::ClickHouse(st) => {
                 let r = crate::clickhouse::query(st, "SELECT version()", None, 1).await?;
-                let ver = r
-                    .rows
-                    .first()
-                    .and_then(|r| r.first())
-                    .and_then(|c| c.clone())
-                    .unwrap_or_default();
+                let ver = r.rows.first_cell(0).unwrap_or_default();
                 Ok(format!("ClickHouse {ver}"))
             }
             #[cfg(feature = "heavy-mw")]

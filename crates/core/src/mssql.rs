@@ -104,7 +104,7 @@ async fn query_batches(
     }
     let mut out = last.unwrap_or(crate::model::ExecResult {
         columns: vec![],
-        rows: vec![],
+        rows: Default::default(),
         affected: 0,
         truncated: false,
         elapsed_ms: 0,
@@ -165,7 +165,7 @@ async fn exec_one(
     let affected = if columns.is_empty() { rowcount(client).await? } else { 0 };
     Ok(crate::model::ExecResult {
         columns,
-        rows,
+        rows: rows.into(),
         affected,
         truncated,
         elapsed_ms: 0,
@@ -226,7 +226,7 @@ async fn query_single(
     let affected = if columns.is_empty() { rowcount(&mut client).await? } else { 0 };
     Ok(crate::model::ExecResult {
         columns,
-        rows,
+        rows: rows.into(),
         affected,
         truncated,
         elapsed_ms: started.elapsed().as_millis() as u64,

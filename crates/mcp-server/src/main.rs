@@ -300,7 +300,7 @@ async fn call_tool(mcp: &Mcp, name: &str, args: &Value) -> (String, bool) {
                                     let mut out = String::new();
                                     for (i, r) in results.iter().enumerate() {
                                         if !r.columns.is_empty() {
-                                            render_table(&r.columns, &r.rows, &mut out);
+                                            render_table(&r.columns, &r.rows.to_vecs(), &mut out);
                                         }
                                         if results.len() > 1 {
                                             out.push_str(&format!(

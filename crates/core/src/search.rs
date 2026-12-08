@@ -97,22 +97,23 @@ pub async fn search_tables(
         if r.columns.is_empty() {
             continue;
         }
-        for row in r.rows {
+        for ri in 0..r.rows.len() {
             if hits.len() >= max_hits {
                 break;
             }
             // 定位命中列(客户端大小写不敏感匹配)
-            if let Some((ci, _)) = row
-                .iter()
-                .enumerate()
-                .find(|(_, v)| v.as_deref().map(|s| s.to_lowercase().contains(&kw_lower)).unwrap_or(false))
-            {
+            if let Some(ci) = (0..r.columns.len()).find(|ci| {
+                r.rows
+                    .cell(ri, *ci)
+                    .map(|s| s.to_lowercase().contains(&kw_lower))
+                    .unwrap_or(false)
+            }) {
                 hits.push(SearchHit {
                     database: database.map(str::to_string),
                     table: t.name.clone(),
                     column: r.columns[ci].clone(),
                     columns: r.columns.clone(),
-                    row,
+                    row: r.rows.row_to_vec(ri),
                 });
             }
         }

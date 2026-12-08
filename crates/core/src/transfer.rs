@@ -62,9 +62,9 @@ pub async fn transfer_table(
         let seq_sql = "SELECT sequence_name, last_value FROM duckdb_sequences() WHERE database_name = current_database()";
         let rs = service.run_sql_db(sc, seq_sql.to_string(), Some(500), sdb).await?;
         if let Some(r) = rs.first() {
-            for row in &r.rows {
-                let name = row.first().cloned().flatten().unwrap_or_default();
-                let last = row.get(1).cloned().flatten().unwrap_or_default();
+            for ri in 0..r.rows.len() {
+                let name = r.rows.cell(ri, 0).unwrap_or_default().to_string();
+                let last = r.rows.cell(ri, 1).unwrap_or_default().to_string();
                 if name.is_empty() {
                     continue;
                 }
@@ -230,12 +230,12 @@ pub async fn transfer_table(
         }
         // 行 → INSERT(多行 VALUES 一条;NULL 语义保真)
         let mut inserts: Vec<String> = Vec::new();
-        for row in &rs.rows {
+        for row in 0..rs.rows.len() {
             let vals: Vec<String> = plan
                 .iter()
-                .map(|(i, _)| match row.get(*i) {
-                    None | Some(None) => "NULL".to_string(),
-                    Some(Some(s)) => crate::edits::dump_literal(s, dialect),
+                .map(|(i, _)| match rs.rows.cell(row, *i) {
+                    None => "NULL".to_string(),
+                    Some(s) => crate::edits::dump_literal(s, dialect),
                 })
                 .collect();
             inserts.push(format!(
@@ -368,7 +368,7 @@ mod file_transfer_tests {
             .unwrap()
             .rows
             .iter()
-            .map(|r| r[0].clone().unwrap_or_default())
+            .map(|r| r[0].unwrap_or_default().to_string())
             .collect();
         assert_eq!(names, ["张三", "李四"]);
 

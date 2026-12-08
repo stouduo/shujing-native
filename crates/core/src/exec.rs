@@ -38,7 +38,7 @@ pub fn fmt_mysql_value(value: &mysql_async::Value) -> Option<String> {
 fn one(
     columns: Vec<String>,
     column_types: Vec<String>,
-    rows: Vec<Vec<Option<String>>>,
+    rows: crate::model::RowStore,
     truncated: bool,
     affected: u64,
     started: Instant,
@@ -100,21 +100,17 @@ async fn plugin_results(
             .and_then(|v| v.as_array())
             .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
             .unwrap_or_default();
-        let rows: Vec<Vec<Option<String>>> = r
-            .get("rows")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .map(|row| {
-                        row.as_array()
-                            .map(|cells| {
-                                cells.iter().map(|c| c.as_str().map(str::to_string)).collect()
-                            })
-                            .unwrap_or_default()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut rows = crate::model::RowStore::new();
+        if let Some(a) = r.get("rows").and_then(|v| v.as_array()) {
+            for row in a {
+                if let Some(cells) = row.as_array() {
+                    for c in cells {
+                        rows.push_cell(c.as_str());
+                    }
+                    rows.end_row();
+                }
+            }
+        }
         let affected = r.get("affected").and_then(|v| v.as_u64()).unwrap_or(0);
         let truncated = r.get("truncated").and_then(|v| v.as_bool()).unwrap_or(false);
         // 可选字段:插件给不出类型的列留空(契约 v1.2 起)
@@ -299,26 +295,27 @@ fn run_sqlite(conn: &rusqlite::Connection, sql: &str, max: usize) -> Result<Vec<
                     .map(|c| c.decl_type().map(str::to_owned).filter(|t| !t.is_empty()))
                     .collect();
                 let mut inferred = vec![None::<&'static str>; n];
-                let mut out: Vec<Vec<Option<String>>> = Vec::new();
+                let mut out = crate::model::RowStore::new();
                 let mut truncated = false;
                 let mut rows = stmt.query([]).map_err(es)?;
                 while let Some(row) = rows.next().map_err(es)? {
                     if out.len() >= max { truncated = true; break; }
-                    let mut vals = Vec::with_capacity(n);
                     for i in 0..n {
                         let vr = row.get_ref(i).map_err(es)?;
                         widen_sqlite(&mut inferred[i], vr);
-                        vals.push(match vr {
-                            rusqlite::types::ValueRef::Null => None,
-                            rusqlite::types::ValueRef::Integer(v) => Some(v.to_string()),
-                            rusqlite::types::ValueRef::Real(v) => Some(fmt_f64(v)),
+                        match vr {
+                            rusqlite::types::ValueRef::Null => out.push_cell(None),
+                            rusqlite::types::ValueRef::Integer(v) => out.push_display(v),
+                            rusqlite::types::ValueRef::Real(v) => out.push_cell(Some(&fmt_f64(v))),
                             rusqlite::types::ValueRef::Text(t) => {
-                                Some(String::from_utf8_lossy(t).into_owned())
+                                out.push_cell(Some(&String::from_utf8_lossy(t)));
                             }
-                            rusqlite::types::ValueRef::Blob(b) => Some(format!("<BLOB {} B>", b.len())),
-                        });
+                            rusqlite::types::ValueRef::Blob(b) => {
+                                out.push_display(format_args!("<BLOB {} B>", b.len()));
+                            }
+                        }
                     }
-                    out.push(vals);
+                    out.end_row();
                 }
                 let affected = out.len() as u64;
                 let types = (0..n)
@@ -332,13 +329,13 @@ fn run_sqlite(conn: &rusqlite::Connection, sql: &str, max: usize) -> Result<Vec<
                 Ok(one(columns, types, out, truncated, affected, started))
             } else {
                 let affected = stmt.execute([]).map_err(es)? as u64;
-                Ok(one(vec![], vec![], vec![], false, affected, started))
+                Ok(one(vec![], vec![], crate::model::RowStore::new(), false, affected, started))
             }
         }
         Err(e) => {
             if sql.contains(';') {
                 conn.execute_batch(sql).map_err(|e2| format!("{e2}"))?;
-                Ok(one(vec![], vec![], vec![], false, 0, started))
+                Ok(one(vec![], vec![], crate::model::RowStore::new(), false, 0, started))
             } else {
                 Err(es(e))
             }
@@ -450,14 +447,14 @@ async fn run_mysql_single(
         result.drop_result().await.map_err(es)?;
         Ok(ExecResult {
             columns,
-            rows: vec![],
+            rows: Default::default(),
             affected,
             truncated: false,
             elapsed_ms: started.elapsed().as_millis() as u64,
             column_types,
         })
     } else {
-        let mut out: Vec<Vec<Option<String>>> = Vec::new();
+        let mut out = crate::model::RowStore::new();
         let mut truncated = false;
         // 截断即停:首次超限 KILL QUERY 自己的连接(与 PG 超限带外取消同语义),
         // 服务端立即停发;连接作废由 mysql_async 池重建
@@ -465,11 +462,11 @@ async fn run_mysql_single(
             match result.next().await {
                 Ok(Some(row)) => {
                     if out.len() < max {
-                        out.push(
-                            (0..row.len())
-                                .map(|i| row.as_ref(i).and_then(|v| fmt_mysql_value(v)))
-                                .collect(),
-                        );
+                        for i in 0..row.len() {
+                            let v = row.as_ref(i).and_then(|v| fmt_mysql_value(v));
+                            out.push_cell(v.as_deref());
+                        }
+                        out.end_row();
                     } else {
                         truncated = true;
                         if let Some(cs) = cancel {
@@ -551,7 +548,7 @@ async fn run_pg(client: &tokio_postgres::Client, sql: &str, max: usize) -> Resul
         let messages = client.simple_query(sql).await.map_err(crate::backend::pg_err)?;
         let mut results: Vec<ExecResult> = Vec::new();
         let mut columns: Vec<String> = vec![];
-        let mut rows: Vec<Vec<Option<String>>> = Vec::new();
+        let mut rows = crate::model::RowStore::new();
         let mut truncated = false;
         for msg in messages {
             match msg {
@@ -563,7 +560,10 @@ async fn run_pg(client: &tokio_postgres::Client, sql: &str, max: usize) -> Resul
                         truncated = true;
                         continue;
                     }
-                    rows.push((0..row.len()).map(|i| row.get(i).map(str::to_string)).collect());
+                    for i in 0..row.len() {
+                        rows.push_cell(row.get(i));
+                    }
+                    rows.end_row();
                 }
                 SimpleQueryMessage::CommandComplete(n) => {
                     let affected = if columns.is_empty() { n } else { rows.len() as u64 };
@@ -599,7 +599,7 @@ async fn run_pg(client: &tokio_postgres::Client, sql: &str, max: usize) -> Resul
         if results.is_empty() {
             results.push(ExecResult {
                 columns: vec![],
-                rows: vec![],
+                rows: Default::default(),
                 affected: 0,
                 truncated: false,
                 elapsed_ms: elapsed,
@@ -617,7 +617,7 @@ async fn run_pg(client: &tokio_postgres::Client, sql: &str, max: usize) -> Resul
     futures_util::pin_mut!(stream);
     let mut results: Vec<ExecResult> = Vec::new();
     let mut columns: Vec<String> = vec![];
-    let mut rows: Vec<Vec<Option<String>>> = Vec::new();
+    let mut rows = crate::model::RowStore::new();
     let mut truncated = false;
 
     loop {
@@ -630,7 +630,10 @@ async fn run_pg(client: &tokio_postgres::Client, sql: &str, max: usize) -> Resul
                     truncated = true;
                     break;
                 }
-                rows.push((0..row.len()).map(|i| row.get(i).map(str::to_string)).collect());
+                for i in 0..row.len() {
+                    rows.push_cell(row.get(i));
+                }
+                rows.end_row();
             }
             Some(Ok(SimpleQueryMessage::CommandComplete(n))) => {
                 let affected = if columns.is_empty() { n } else { rows.len() as u64 };
@@ -677,7 +680,7 @@ async fn run_pg(client: &tokio_postgres::Client, sql: &str, max: usize) -> Resul
     if results.is_empty() {
         results.push(ExecResult {
             columns: vec![],
-            rows: vec![],
+            rows: Default::default(),
             affected: 0,
             truncated: false,
             elapsed_ms: elapsed,
@@ -786,7 +789,7 @@ impl Backend {
         if results.is_empty() {
             return Ok(ExecResult {
                 columns: vec![],
-                rows: vec![],
+                rows: Default::default(),
                 affected: 0,
                 truncated: false,
                 elapsed_ms: 0,
@@ -1213,7 +1216,8 @@ mod column_type_tests {
         // 单元格文本:整数不丢精度(bigint 超 2^53)、bit 是 1/0、小数保留标度、
         // 时间去掉多余的小数位、二进制是占位
         assert_eq!(r.rows.len(), 1);
-        let uid = r.rows[0][12].clone().unwrap_or_default();
+        let row0 = r.rows.row_to_vec(0);
+        let uid = row0[12].clone().unwrap_or_default();
         assert_eq!(uid.len(), 36, "uniqueidentifier {uid:?}");
         let expect: Vec<Option<String>> = [
             "1", "1", "2", "3", "1", "1.50", "2.5", "3.5", "2026-11-24", "12:34:56",
@@ -1222,9 +1226,9 @@ mod column_type_tests {
         .iter()
         .map(|s| Some(s.to_string()))
         .collect();
-        assert_eq!(r.rows[0][..12], expect[..]);
+        assert_eq!(row0[..12], expect[..]);
         let tail = ["a", "b", "<BLOB 1 B>", "1.23"].map(|s| Some(s.to_string()));
-        assert_eq!(r.rows[0][13..], tail);
+        assert_eq!(row0[13..], tail);
         // 空结果集也要有列头
         let empty = crate::mssql::query(&mut st, "SELECT TOP 0 id, deci FROM sj_ct", 1).await.unwrap();
         assert!(empty.rows.is_empty());

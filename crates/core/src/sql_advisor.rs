@@ -236,14 +236,15 @@ fn col_idx(r: &ExecResult, names: &[&str]) -> i32 {
     -1
 }
 
-fn cell(row: &[Option<String>], i: i32) -> String {
+fn cell(row: &[Option<&str>], i: i32) -> String {
     if i < 0 {
         return String::new();
     }
     row.get(i as usize)
-        .cloned()
+        .copied()
+        .flatten()
         .unwrap_or_default()
-        .unwrap_or_default()
+        .to_string()
 }
 
 fn check_mysql(r: &ExecResult, out: &mut Vec<Finding>) {
@@ -254,16 +255,16 @@ fn check_mysql(r: &ExecResult, out: &mut Vec<Finding>) {
     let iid = col_idx(r, &["id"]);
     // 表名按列名取:真实 EXPLAIN 列序 id,select_type,table,...,"id 列-1"恒为空串
     let tbl = col_idx(r, &["table"]);
-    for row in &r.rows {
+    for row in r.rows.iter() {
         let scope = if tbl >= 0 {
-            i18n::tf!("(table {})", "(表 {})", cell(row, tbl))
+            i18n::tf!("(table {})", "(表 {})", cell(&row, tbl))
         } else {
             String::new()
         };
-        let ty = cell(row, it);
-        let key = cell(row, ik);
-        let rows = cell(row, ir);
-        let extra = cell(row, ie);
+        let ty = cell(&row, it);
+        let key = cell(&row, ik);
+        let rows = cell(&row, ir);
+        let extra = cell(&row, ie);
         let extra_l = extra.to_lowercase();
         let rows_n: i64 = rows.trim().parse().unwrap_or(-1);
 
@@ -341,9 +342,9 @@ fn check_mysql(r: &ExecResult, out: &mut Vec<Finding>) {
 
 fn check_sqlite(r: &ExecResult, out: &mut Vec<Finding>) {
     let id = col_idx(r, &["detail"]);
-    for row in &r.rows {
+    for row in r.rows.iter() {
         let detail = if id >= 0 {
-            cell(row, id)
+            cell(&row, id)
         } else {
             row.iter()
                 .map(|v| v.clone().unwrap_or_default())
@@ -550,7 +551,7 @@ mod tests {
     fn exec(columns: &[&str], rows: Vec<Vec<Option<String>>>) -> ExecResult {
         ExecResult {
             columns: columns.iter().map(|s| s.to_string()).collect(),
-            rows,
+            rows: rows.into(),
             affected: 0,
             truncated: false,
             elapsed_ms: 0,

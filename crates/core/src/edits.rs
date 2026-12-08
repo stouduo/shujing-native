@@ -425,7 +425,7 @@ pub async fn apply_changes(
 
     Ok(ExecResult {
         columns: vec![],
-        rows: vec![],
+        rows: Default::default(),
         affected,
         truncated: false,
         elapsed_ms: started.elapsed().as_millis() as u64,
@@ -745,8 +745,8 @@ mod tx_tests {
         let r = apply_changes(&mut b, &info, "t", None, &updates, &[], &[]).await.unwrap();
         assert_eq!(r.affected, 1, "合批后同行只产生一条 UPDATE");
         let row = b.run_one("SELECT name, age FROM t WHERE id = 1", 10).await.unwrap();
-        assert_eq!(row.rows[0][0].as_deref(), Some("a2"));
-        assert_eq!(row.rows[0][1].as_deref(), Some("11"));
+        assert_eq!(row.rows.cell(0, 0), Some("a2"));
+        assert_eq!(row.rows.cell(0, 1), Some("11"));
 
         // 事务回滚:第一条成功、第二条撞唯一约束 → 全部不生效
         let updates = vec![
@@ -756,9 +756,9 @@ mod tx_tests {
         let err = apply_changes(&mut b, &info, "t", None, &updates, &[], &[]).await;
         assert!(err.is_err(), "撞唯一约束应报错");
         let row = b.run_one("SELECT age, name FROM t WHERE id = 1", 10).await.unwrap();
-        assert_eq!(row.rows[0][0].as_deref(), Some("11"), "第一条 UPDATE 应回滚");
+        assert_eq!(row.rows.cell(0, 0), Some("11"), "第一条 UPDATE 应回滚");
         let row = b.run_one("SELECT name FROM t WHERE id = 2", 10).await.unwrap();
-        assert_eq!(row.rows[0][0].as_deref(), Some("b"), "第二条 UPDATE 应回滚");
+        assert_eq!(row.rows.cell(0, 0), Some("b"), "第二条 UPDATE 应回滚");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -781,7 +781,7 @@ async fn plugin_apply(
     let stmts = build_change_stmts(info, table, database, updates, deletes, inserts)?;
     let empty = crate::model::ExecResult {
         columns: vec![],
-        rows: vec![],
+        rows: Default::default(),
         affected: 0,
         truncated: false,
         elapsed_ms: 0,

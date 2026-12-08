@@ -260,13 +260,13 @@ async fn cmd_query(service: &Service, conns: &[ConnInfo], rest: &[String]) -> i3
                         .collect();
                     println!("{}", header.join("  "));
                     println!("{}", widths.iter().map(|w| "-".repeat(*w)).collect::<Vec<_>>().join("  "));
-                    for row in &r.rows {
+                    for ri in 0..r.rows.len() {
                         let line: Vec<String> = r
                             .columns
                             .iter()
                             .enumerate()
                             .map(|(i, _)| {
-                                let cell = row.get(i).and_then(|v| v.as_deref()).unwrap_or("NULL");
+                                let cell = r.rows.cell(ri, i).unwrap_or("NULL");
                                 pad(cell, widths[i])
                             })
                             .collect();

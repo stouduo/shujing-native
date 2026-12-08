@@ -1080,6 +1080,7 @@ fn render_structure_view() {
 /// 查询页夹具:带类型的结果集(类型名是 MySQL 文本协议的写法)
 fn query_view_fixture() -> (QueryTab, Vec<shujing_core::ConnInfo>, Vec<String>) {
     let mut q = QueryTab {
+        max_rows: crate::app::DEFAULT_QUERY_MAX_ROWS,
         conn_id: "c1".into(),
         database: None,
         sql: "SELECT id, role, role_name, status\nFROM backend_role_privilege\nWHERE status = 1\nORDER BY created DESC\nLIMIT 50;".into(),
@@ -1133,7 +1134,7 @@ fn query_view_fixture() -> (QueryTab, Vec<shujing_core::ConnInfo>, Vec<String>) 
             "tinyint".into(),
             "datetime".into(),
         ],
-        rows,
+        rows: rows.into(),
         affected: 0,
         truncated: false,
         elapsed_ms: 42,
@@ -1200,6 +1201,7 @@ fn render_query_view_light() {
 #[test]
 fn render_query_view_narrow_with_db() {
     let mut q = QueryTab {
+        max_rows: crate::app::DEFAULT_QUERY_MAX_ROWS,
         conn_id: "c1".into(),
         database: Some("dramato".into()),
         sql: "SELECT 1".into(),
@@ -1940,6 +1942,7 @@ fn render_modals_visual_sweep() {
 
 fn test_query_tab() -> QueryTab {
     QueryTab {
+        max_rows: crate::app::DEFAULT_QUERY_MAX_ROWS,
         conn_id: "c1".into(),
         database: None,
         sql: String::new(),
@@ -2333,6 +2336,7 @@ fn session_save_restore_roundtrip() {
     app.config_dir = dir.clone();
     // 一个查询标签 + 一个表标签
     let mut q = QueryTab {
+        max_rows: crate::app::DEFAULT_QUERY_MAX_ROWS,
         conn_id: "c1".into(),
         database: None,
         sql: "SELECT 1".into(),
@@ -4072,6 +4076,7 @@ fn modal_footer_buttons_work() {
 #[test]
 fn render_query_autocomplete() {
     let mut q = QueryTab {
+        max_rows: crate::app::DEFAULT_QUERY_MAX_ROWS,
         conn_id: "c1".into(),
         database: None,
         sql: "SELECT * FROM us".into(),
@@ -4321,6 +4326,7 @@ fn query_grid_frozen_columns_pin() {
     // 查询结果网格冻结 1 列:横向滚动两段后,冻结区逐像素钉住;整幅画面必须已变化
     let filler = "value-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string();
     let mut q = QueryTab {
+        max_rows: crate::app::DEFAULT_QUERY_MAX_ROWS,
         conn_id: "c1".into(),
         database: None,
         sql: "SELECT * FROM wide_table".into(),

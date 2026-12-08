@@ -62,7 +62,7 @@ pub mod updater;
 pub use search::SearchHit;
 pub use model::{
     AppState, ColumnDef, ConnInfo, ConnectResult, DbType, ExecResult, IndexDef, LiveConn, Perm,
-    SessionInfo, SshConfig, TableMeta, TableStructure, is_readonly_redis, is_readonly_sql,
+    RowStore, SessionInfo, SshConfig, TableMeta, TableStructure, is_readonly_redis, is_readonly_sql,
     sql_write_kind,
 };
 
@@ -1176,8 +1176,8 @@ impl Service {
                 let col_list = cols_cache.iter().map(|c| q(c)).collect::<Vec<_>>().join(", ");
                 out.push_str(&format!("INSERT INTO {qt} ({col_list}) VALUES\n"));
             }
-            for row in &r.rows {
-                let vals = row.iter().map(|c| lit(c.as_deref())).collect::<Vec<_>>().join(", ");
+            for ri in 0..r.rows.len() {
+                let vals = r.rows.row_iter(ri).map(lit).collect::<Vec<_>>().join(", ");
                 out.push_str(&format!("({vals}),\n"));
                 exported += 1;
             }
@@ -1415,8 +1415,8 @@ mod tests {
         let r = b.run_one("SELECT id, name, age FROM t1 ORDER BY id", 100).await.unwrap();
         assert_eq!(r.columns, vec!["id", "name", "age"]);
         assert_eq!(r.rows.len(), 3);
-        assert_eq!(r.rows[0][1].as_deref(), Some("alice"));
-        assert_eq!(r.rows[2][2], None);
+        assert_eq!(r.rows.cell(0, 1), Some("alice"));
+        assert_eq!(r.rows.cell(2, 2), None);
 
         let tables = b.list_tables(&info).await.unwrap();
         assert!(tables.iter().any(|t| t.name == "t1" && t.kind == "table"));
@@ -1436,7 +1436,7 @@ mod tests {
         let r = edits::apply_changes(&mut b, &info, "t1", None, &updates, &[], &[]).await.unwrap();
         assert_eq!(r.affected, 1);
         let r = b.run_one("SELECT age FROM t1 WHERE id = 1", 10).await.unwrap();
-        assert_eq!(r.rows[0][0].as_deref(), Some("31"));
+        assert_eq!(r.rows.cell(0, 0), Some("31"));
 
         let deletes = vec![vec![("id".into(), "2".into())]];
         edits::apply_changes(&mut b, &info, "t1", None, &[], &deletes, &[]).await.unwrap();
@@ -1448,7 +1448,7 @@ mod tests {
         }];
         edits::apply_changes(&mut b, &info, "t1", None, &updates, &[], &[]).await.unwrap();
         let r = b.run_one("SELECT age FROM t1 WHERE id = 1", 10).await.unwrap();
-        assert_eq!(r.rows[0][0], None);
+        assert_eq!(r.rows.cell(0, 0), None);
 
         let inserts = vec![vec![
             ("name".to_string(), "dave".to_string()),
@@ -1499,11 +1499,11 @@ mod tests {
         assert_eq!(rs.len(), 5);
         assert_eq!(rs[3].rows.len(), 2);
         assert_eq!(rs[4].columns, vec!["nx"]);
-        assert_eq!(rs[4].rows[0][0].as_deref(), Some("3"));
+        assert_eq!(rs[4].rows.cell(0, 0), Some("3"));
 
         let rs = b.run_sql("SELECT 'a;b' AS s", 10, None, None).await.unwrap();
         assert_eq!(rs.len(), 1);
-        assert_eq!(rs[0].rows[0][0].as_deref(), Some("a;b"));
+        assert_eq!(rs[0].rows.cell(0, 0), Some("a;b"));
 
         let _ = std::fs::remove_file(&path);
     }
@@ -1613,7 +1613,7 @@ mod tests {
         svc.connect(info.clone()).await.unwrap();
         assert!(svc.state.live(&info.id).is_some());
         let rs = svc.run_sql(&info.id, "SELECT 1 AS one".into(), None).await.unwrap();
-        assert_eq!(rs[0].rows[0][0].as_deref(), Some("1"));
+        assert_eq!(rs[0].rows.cell(0, 0), Some("1"));
         let tables = svc.list_tables(&info.id, None).await.unwrap();
         assert!(tables.is_empty() || !tables.is_empty()); // 空库可返回空列表
         svc.disconnect(&info.id).await;
@@ -1801,7 +1801,7 @@ mod tests {
             .run_sql(&info.id, "SELECT 1".into(), None)
             .await
             .unwrap();
-        assert_eq!(rs[0].rows[0][0].as_deref(), Some("1"));
+        assert_eq!(rs[0].rows.cell(0, 0), Some("1"));
         // 不存在的连接 id:同样 no-op 不 panic
         svc.auto_recover_ssh("no-such-conn").await;
         svc.disconnect(&info.id).await;

@@ -942,7 +942,7 @@ pub async fn object_ddl_ex(
         .iter()
         .position(|c| c.to_ascii_lowercase().contains("create") || c.eq_ignore_ascii_case("sql"))
         .unwrap_or(r.columns.len().saturating_sub(1));
-    Ok(r.rows[0].get(idx).cloned().unwrap_or_default().unwrap_or_default())
+    Ok(r.rows.first_cell(idx).unwrap_or_default().to_string())
 }
 
 impl Backend {

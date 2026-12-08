@@ -184,9 +184,7 @@ pub async fn table_stats(
     .await?;
     let n = rs
         .first()
-        .and_then(|r| r.rows.first())
-        .and_then(|row| row.first())
-        .and_then(|v| v.as_deref())
+        .and_then(|r| r.rows.first_cell(0))
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
     if info.db_type == crate::model::DbType::MySql {
@@ -201,8 +199,7 @@ pub async fn table_stats(
                 r.columns
                     .iter()
                     .position(|c| c == name)
-                    .and_then(|i| r.rows.first().and_then(|row| row.get(i)))
-                    .and_then(|v| v.as_deref())
+                    .and_then(|i| r.rows.first_cell(i))
                     .and_then(|s| s.parse().ok())
             };
             return Ok((n, get("data_length"), get("index_length")));

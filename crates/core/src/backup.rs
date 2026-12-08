@@ -226,11 +226,11 @@ pub async fn backup_database(
                 }
                 let cols = cols_sql.clone().unwrap_or_default();
                 let mut batch = String::new();
-                for row in &r.rows {
+                for ri in 0..r.rows.len() {
                     let vals: Vec<String> = (0..r.columns.len())
-                        .map(|i| match row.get(i) {
-                            None | Some(None) => "NULL".to_string(),
-                            Some(Some(s)) => crate::edits::dump_literal(s, dialect),
+                        .map(|i| match r.rows.cell(ri, i) {
+                            None => "NULL".to_string(),
+                            Some(s) => crate::edits::dump_literal(s, dialect),
                         })
                         .collect();
                     batch.push_str(&format!(
@@ -409,16 +409,16 @@ mod tests {
             .pop()
             .unwrap();
         assert_eq!(rs.rows.len(), 3);
-        assert_eq!(rs.rows[0][0].as_deref(), Some("张三"));
-        assert_eq!(rs.rows[0][1].as_deref(), Some("91.5"));
-        assert_eq!(rs.rows[2][1], None, "NULL 保真");
+        assert_eq!(rs.rows.cell(0, 0), Some("张三"));
+        assert_eq!(rs.rows.cell(0, 1), Some("91.5"));
+        assert_eq!(rs.rows.cell(2, 1), None, "NULL 保真");
         let logs = svc
             .run_sql("restore", "SELECT count(*) FROM logs".into(), None)
             .await
             .unwrap()
             .pop()
             .unwrap();
-        assert_eq!(logs.rows[0][0].as_deref(), Some("2"));
+        assert_eq!(logs.rows.cell(0, 0), Some("2"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

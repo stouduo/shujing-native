@@ -71,7 +71,7 @@ async fn fetch_rows(
         .await?
         .pop()
         .ok_or(i18n::t!("The query returned no result", "查询无结果"))?;
-    Ok((r.columns, r.rows))
+    Ok((r.columns, r.rows.to_vecs()))
 }
 
 /// 对比两张表(按主键;最多各拉 max 行)。同步 SQL 写给目标侧。

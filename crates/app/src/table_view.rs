@@ -5466,10 +5466,10 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
             }
             let mut updates = Vec::new();
             for (ri, sets) in by_row {
-                let Some(row) = r.rows.get(ri) else { continue };
+                if ri >= r.rows.len() { continue; }
                 let pk: Vec<(String, String)> = pk_idxs
                     .iter()
-                    .map(|&i| (r.columns[i].clone(), row[i].clone().unwrap_or_default()))
+                    .map(|&i| (r.columns[i].clone(), r.rows.cell(ri, i).unwrap_or_default().to_string()))
                     .collect();
                 if pk.iter().any(|(_, v)| v.is_empty()) {
                     continue;
@@ -5592,7 +5592,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
             else {
                 return;
             };
-            let json = export_rows_json(&r.columns, &r.rows);
+            let json = export_rows_json(&r.columns, &r.rows.to_vecs());
             match std::fs::write(&path, json) {
                 Ok(_) => {
                     let msg = ui_kit::tf!("Exported to {}", "已导出到 {}", path.display());
@@ -5616,7 +5616,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
             if r.columns.is_empty() {
                 return;
             }
-            match export_rows_csv(&r.columns, &r.rows) {
+            match export_rows_csv(&r.columns, &r.rows.to_vecs()) {
                 Ok(path) => {
                     let msg = ui_kit::tf!("Exported to {path}", "已导出到 {path}");
                     app.toast_error(msg);
@@ -6360,7 +6360,9 @@ impl eframe::App for ShujingApp {
             self.last_session_sig = sig;
             self.mark_session_dirty();
         }
-        self.save_session_if_due();
+        if let Some(rem) = self.save_session_if_due() {
+            ctx.request_repaint_after(rem);
+        }
         if !self.auto_connect_done {
             self.auto_connect_done = true;
             let conns = self.conns.clone();

@@ -69,6 +69,24 @@ pub fn draw_query_view(
                         q.database = Some(new_db);
                     }
                 }
+                let is_redis = conns
+                    .iter()
+                    .find(|c| c.id == q.conn_id)
+                    .map(|c| c.db_type == shujing_core::DbType::Redis)
+                    .unwrap_or(false);
+                if !is_redis {
+                    let lim_opts: Vec<(String, String)> = crate::app::QUERY_MAX_ROW_OPTS
+                        .iter()
+                        .map(|&n| (n.to_string(), ui_kit::tf!("{n} rows", "{n} 行")))
+                        .collect();
+                    let cur_lim = ui_kit::tf!("{} rows", "{} 行", q.max_rows.max(1));
+                    ui.label(RichText::new(ui_kit::t!("Limit", "上限")).size(theme::fs_aux()).color(p.muted));
+                    if let Some(v) = theme::select(ui, "query-limit-select", &cur_lim, &lim_opts, 92.0) {
+                        if let Ok(n) = v.parse::<usize>() {
+                            q.max_rows = n;
+                        }
+                    }
+                }
                 if q.running {
                     ui.add(egui::Spinner::new().size(theme::fs_px(11.0)).color(p.muted));
                     if theme::button(ui, ui_kit::t!("Cancel", "取消"), theme::BtnKind::Secondary).clicked() {
@@ -84,11 +102,6 @@ pub fn draw_query_view(
                             .color(p.red),
                     );
                 }
-                let is_redis = conns
-                    .iter()
-                    .find(|c| c.id == q.conn_id)
-                    .map(|c| c.db_type == shujing_core::DbType::Redis)
-                    .unwrap_or(false);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let runnable = !q.running && !q.sql.trim().is_empty() && !q.conn_id.is_empty();
@@ -164,7 +177,7 @@ pub fn draw_query_view(
                                                 suggest: ui_kit::t!("query-results.xlsx", "查询结果.xlsx")
                                                     .into(),
                                                 columns: r.columns.clone(),
-                                                rows: r.rows.clone(),
+                                                rows: r.rows.to_vecs(),
                                             });
                                         }
                                         if push_parquet {
@@ -175,7 +188,7 @@ pub fn draw_query_view(
                                                 )
                                                 .into(),
                                                 columns: r.columns.clone(),
-                                                rows: r.rows.clone(),
+                                                rows: r.rows.to_vecs(),
                                             });
                                         }
                                     }
@@ -881,13 +894,15 @@ pub fn draw_query_view(
                     }
                     // 逐格写入(粘贴块/批量填充会一次给出多格);与原值相同的不记
                     for (ri, ci, val) in commits {
-                        let Some((col, orig)) =
-                            r.columns.get(ci).zip(r.rows.get(ri).and_then(|row| row.get(ci)))
-                        else {
+                        let Some(col) = r.columns.get(ci) else {
                             continue;
                         };
+                        if ri >= r.rows.len() {
+                            continue;
+                        }
+                        let orig = r.rows.cell(ri, ci);
                         let new_v = if val.is_empty() { None } else { Some(val) };
-                        if new_v != *orig {
+                        if new_v.as_deref() != orig {
                             let col = col.clone();
                             q.q_changes.retain(|(r2, c2, _)| !(*r2 == ri && c2 == &col));
                             q.q_changes.push((ri, col, new_v));

@@ -1318,7 +1318,7 @@ impl ShujingApp {
         let service = self.service.clone();
         net::spawn(async move {
             let result = service
-                .save_result_as_table(&conn_id, database.as_deref(), &name, &columns, &rows)
+                .save_result_as_table(&conn_id, database.as_deref(), &name, &columns, &rows.to_vecs())
                 .await
                 .map(|n| {
                     format!(
@@ -3206,6 +3206,7 @@ impl ShujingApp {
             kind: TabKind::Query(QueryTab {
                 conn_id: inherit.unwrap_or_default(),
                 database: inherit_db,
+                max_rows: crate::app::DEFAULT_QUERY_MAX_ROWS,
                 sql: String::new(),
                 history: vec![],
                 results: vec![],
@@ -3411,9 +3412,7 @@ impl ShujingApp {
             let result = service.run_sql(&conn_id, cnt, Some(1)).await;
             let total = result.ok().and_then(|rs| {
                 rs.first()
-                    .and_then(|r| r.rows.first())
-                    .and_then(|row| row.first())
-                    .and_then(|v| v.as_deref())
+                    .and_then(|r| r.rows.first_cell(0))
                     .and_then(|s| s.parse::<u64>().ok())
             });
             let _ = tx.send(BgEvent::CountLoaded { tab_id, seq, total });
@@ -3478,7 +3477,7 @@ impl ShujingApp {
                 .await
                 .map(|(columns, rows)| shujing_core::ExecResult {
                     columns,
-                    rows,
+                    rows: rows.into(),
                     affected: 0,
                     truncated: false,
                     elapsed_ms: 0,
@@ -3561,6 +3560,7 @@ impl ShujingApp {
         q.history.truncate(20);
         let conn_id = q.conn_id.clone();
         let db = q.database.clone();
+        let max_rows = q.max_rows.max(1);
         let conn_name = self
             .conns
             .iter()
@@ -3569,7 +3569,7 @@ impl ShujingApp {
             .unwrap_or_default();
         let meta = crate::app::QueryMeta { sql: sql.clone(), conn: conn_name, db: db.clone().unwrap_or_default() };
         net::spawn(async move {
-            let result = service.run_sql_db(&conn_id, sql, None, db.as_deref()).await;
+            let result = service.run_sql_db(&conn_id, sql, Some(max_rows), db.as_deref()).await;
             let _ = tx.send(BgEvent::QueryDone { tab_id, result, meta });
         });
     }
@@ -3639,6 +3639,7 @@ impl ShujingApp {
         q.history.truncate(20);
         let conn_id = q.conn_id.clone();
         let db = q.database.clone();
+        let max_rows = q.max_rows.max(1);
         let conn_name = self
             .conns
             .iter()
@@ -3647,7 +3648,7 @@ impl ShujingApp {
             .unwrap_or_default();
         let meta = crate::app::QueryMeta { sql: sql.clone(), conn: conn_name, db: db.clone().unwrap_or_default() };
         net::spawn(async move {
-            let result = service.run_sql_db(&conn_id, sql, None, db.as_deref()).await;
+            let result = service.run_sql_db(&conn_id, sql, Some(max_rows), db.as_deref()).await;
             let _ = tx.send(BgEvent::QueryDone { tab_id, result, meta });
         });
     }
@@ -3692,7 +3693,14 @@ impl ShujingApp {
             let result = service.redis_run(&conn_id, &cmd).await.map(|lines| {
                 vec![shujing_core::ExecResult {
                     columns: vec![ui_kit::t!("Result", "结果").to_string()],
-                    rows: lines.into_iter().map(|l| vec![Some(l)]).collect(),
+                    rows: {
+                        let mut rs = shujing_core::RowStore::with_capacity(lines.len(), 1);
+                        for l in lines {
+                            rs.push_cell(Some(&l));
+                            rs.end_row();
+                        }
+                        rs
+                    },
                     affected: 0,
                     elapsed_ms: 0,
                     truncated: false,
@@ -5142,17 +5150,28 @@ impl ShujingApp {
         self.last_session_save = Some(std::time::Instant::now());
     }
 
-    /// 距上次保存超过 1 秒且有变更时落盘(update 循环调用)
-    pub fn save_session_if_due(&mut self) {
+    /// 距上次保存超过 1 秒且有变更时落盘(update 循环调用)。
+    /// 处于 1 秒节流期内尚未落盘时返回剩余等待时长,供调用方排一帧到期唤醒
+    /// (去掉 1Hz 空转帧后空闲不再有帧,不排就会把这次变更拖到下次交互)
+    pub fn save_session_if_due(&mut self) -> Option<std::time::Duration> {
         if !self.session_dirty {
-            return;
+            return None;
         }
-        let due = self
-            .last_session_save
-            .map(|t| t.elapsed().as_secs_f32() > 1.0)
-            .unwrap_or(true);
-        if due {
-            self.save_session();
+        let throttle = std::time::Duration::from_secs(1);
+        match self.last_session_save {
+            Some(t) => {
+                let elapsed = t.elapsed();
+                if elapsed >= throttle {
+                    self.save_session();
+                    None
+                } else {
+                    Some((throttle - elapsed).max(std::time::Duration::from_millis(1)))
+                }
+            }
+            None => {
+                self.save_session();
+                None
+            }
         }
     }
 
@@ -5227,6 +5246,7 @@ impl ShujingApp {
                         kind: TabKind::Query(QueryTab {
                             conn_id: conn.clone(),
                             database: database.clone(),
+                            max_rows: crate::app::DEFAULT_QUERY_MAX_ROWS,
                             sql: sql.clone(),
                             history: history.clone(),
                             results: vec![],
@@ -5737,7 +5757,7 @@ impl ShujingApp {
                             Ok(r) => {
                                 t.last_elapsed_ms = Some(r.elapsed_ms);
                                 t.columns = r.columns;
-                                t.rows = r.rows;
+                                t.rows = r.rows.to_vecs();
                                 t.rows_gen = t.rows_gen.wrapping_add(1);
                                 t.error = None; // 成功加载清掉陈旧错误(如启动竞态期的"连接未建立")
                             }
