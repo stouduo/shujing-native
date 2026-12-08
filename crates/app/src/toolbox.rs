@@ -888,10 +888,32 @@ fn button_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 
 #[derive(Default, Clone)]
 pub struct TsTool {
-    /// 时间戳 → 日期
+    /// 页签:0=单个转换 1=批量转换
+    pub tab: usize,
+    /// 当前时间戳条的单位:0=秒 1=毫秒
+    pub now_unit: usize,
+    /// 暂停后数字冻结在 `now_frozen`(毫秒);不暂停为 None
+    pub now_paused: bool,
+    pub now_frozen: Option<i64>,
+    /// 时间戳转日期时间的输入;精度档 0=自动识别,其后见 ts_unit_labels
     pub stamp_in: String,
-    /// 日期 → 时间戳(宽松格式:ISO 8601 / RFC 2822 / 常见写法)
+    pub stamp_unit: usize,
+    /// 时区选择器的档位:0=本机,其余 = IANA 时区表下标 + 1(core `zone_pick`)
+    pub stamp_zone: usize,
+    /// 日期时间转时间戳的输入(无时区后缀的写法按所选时区解释)
     pub date_in: String,
+    pub date_zone: usize,
+    /// 批量:时间戳列表 / 日期时间列表,每行一个
+    pub batch_in: String,
+    pub batch_unit: usize,
+    pub batch_zone: usize,
+    pub batch_date_in: String,
+    pub batch_date_zone: usize,
+    /// 批量"日期时间转时间戳"的输出精度:见 ts_out_labels
+    pub batch_out: usize,
+    /// 时区互转:源时区档(zone_options 下标,0=本机)+ 墙上时间输入
+    pub tz_zone: usize,
+    pub tz_in: String,
     /// 时刻加减:基准 + 年/月/天/时/分/秒(可负)
     pub calc_base: String,
     pub calc_y: String,
@@ -903,11 +925,6 @@ pub struct TsTool {
     /// 日期差:起 / 止
     pub diff_a: String,
     pub diff_b: String,
-    /// 批量转换(批次135):每行一个时间戳
-    pub batch_in: String,
-    /// 时区互转(批次137):源时区档(zone_options 下标,0=本机)+ 墙上时间输入
-    pub tz_zone: usize,
-    pub tz_in: String,
 }
 
 /// 键值行结果卡(名称 + mono 值 + 行尾复制图标):当前时间/换算结果/时区行/日期差
@@ -982,9 +999,608 @@ fn kv_card_w(
     });
 }
 
-fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool, actions: &mut Vec<TabAction>) {
+/// 精度档下拉(时间戳转日期时间 / 批量时间戳):0=自动识别,其后与 core 的 Unit 一一对应
+fn ts_unit_labels() -> [&'static str; 5] {
+    [
+        ui_kit::t!("Auto", "自动"),
+        ui_kit::t!("Seconds", "秒"),
+        ui_kit::t!("Milliseconds", "毫秒"),
+        ui_kit::t!("Microseconds", "微秒"),
+        ui_kit::t!("Nanoseconds", "纳秒"),
+    ]
+}
+
+/// 输出精度下拉(日期时间转时间戳的批量版):秒 / 毫秒 / 微秒
+fn ts_out_labels() -> [&'static str; 3] {
+    [
+        ui_kit::t!("Seconds", "秒"),
+        ui_kit::t!("Milliseconds", "毫秒"),
+        ui_kit::t!("Microseconds", "微秒"),
+    ]
+}
+
+/// 精度档下拉的下标 → core 的 Unit;0(自动)→ None
+fn ts_unit_of(idx: usize) -> Option<shujing_core::ts_tool::Unit> {
+    use shujing_core::ts_tool::Unit;
+    match idx {
+        1 => Some(Unit::Secs),
+        2 => Some(Unit::Millis),
+        3 => Some(Unit::Micros),
+        4 => Some(Unit::Nanos),
+        _ => None,
+    }
+}
+
+/// 毫秒时刻按输出精度档(ts_out_labels 的下标)折成整数
+fn ts_out_value(ms: i64, idx: usize) -> i64 {
+    match idx {
+        1 => ms,
+        2 => ms * 1000,
+        _ => ms.div_euclid(1000),
+    }
+}
+
+/// "填入当前"写进输入框的值:跟随精度档(自动 = 秒)
+fn ts_now_in_unit(now_ms: i64, unit_idx: usize) -> String {
+    match unit_idx {
+        2 => now_ms.to_string(),
+        3 => (now_ms * 1000).to_string(),
+        4 => (now_ms * 1_000_000).to_string(),
+        _ => now_ms.div_euclid(1000).to_string(),
+    }
+}
+
+/// 时区选择器某一档的显示名:0=本机,其余 = IANA 时区名
+fn ts_zone_label(idx: usize) -> String {
+    match shujing_core::ts_tool::zone_pick(idx) {
+        None => ui_kit::t!("Local", "本地").to_string(),
+        Some(tz) => shujing_core::ts_tool::zone_name(tz).to_string(),
+    }
+}
+
+/// 时区选择器的候选,最多 TS_ZONE_LIMIT 条。搜索词为空:本机 + 常用时区置顶 + 其余按
+/// 字母序;有搜索词:按子串过滤、不分大小写
+fn ts_zone_candidates(filter: &str) -> Vec<(usize, String)> {
+    use shujing_core::ts_tool as ts;
+    let needle = filter.trim().to_lowercase();
+    let hits = |s: &str| needle.is_empty() || s.to_lowercase().contains(&needle);
+    let mut out: Vec<(usize, String)> = Vec::new();
+    let add = |idx: usize, name: &'static str, out: &mut Vec<(usize, String)>| {
+        if hits(name) && out.len() < TS_ZONE_LIMIT {
+            out.push((idx, name.to_string()));
+        }
+    };
+    let local = ui_kit::t!("Local", "本地");
+    add(0, local, &mut out);
+    if needle.is_empty() {
+        for (_, _, tz) in ts::zones() {
+            if let Some(i) = ts::all_zones().iter().position(|z| *z == tz) {
+                add(i + 1, ts::zone_name(tz), &mut out);
+            }
+        }
+    }
+    for (i, tz) in ts::all_zones().iter().enumerate() {
+        let name = ts::zone_name(*tz);
+        if out.iter().any(|(_, n)| n == name) {
+            continue;
+        }
+        add(i + 1, name, &mut out);
+    }
+    out
+}
+
+/// 时区选择器弹层里最多列多少条(全表近 600 个,逐帧排版太多;搜索框负责缩小范围)
+const TS_ZONE_LIMIT: usize = 80;
+
+/// 可搜索的时区选择器:闭合时与普通下拉同一张脸(theme::select 的画法),弹层里
+/// 先给搜索框,列表按子串过滤、不分大小写。档位:0=本机,其余见 ts_zone_candidates。
+/// 搜索词存在 egui 临时状态里(每个选择器各存各的),重新打开时清空并把焦点交给搜索框
+fn ts_zone_select(ui: &mut egui::Ui, id: &str, label: &str, selected: &mut usize, width: f32) {
+    tool_col(ui, label, width, |ui| {
+        let p = theme::c();
+        let width = ui.available_width();
+        let popup_id = egui::Id::new(id).with("popup");
+        let opened = ui.memory(|m| m.is_popup_open(popup_id));
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, theme::field_h()), egui::Sense::click());
+        let radius = egui::CornerRadius::same(theme::radius_ctrl() as u8);
+        let painter = ui.painter();
+        painter.rect_filled(rect, radius, p.input_bg);
+        let edge = if opened {
+            p.accent
+        } else if resp.hovered() {
+            theme::border_strong()
+        } else {
+            p.border
+        };
+        painter.rect_stroke(rect, radius, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        let shown = ts_zone_label(*selected);
+        painter.text(
+            egui::pos2(rect.left() + 12.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            &shown,
+            egui::FontId::proportional(theme::fs_px(13.0)),
+            p.text,
+        );
+        // 折线箭头(与 theme::select 同款)
+        let (cx, cy) = (rect.right() - 14.0, rect.center().y);
+        let dir = if opened { -1.0 } else { 1.0 };
+        let chev = egui::Stroke::new(1.5, p.text2);
+        painter.line_segment([egui::pos2(cx - 5.0, cy - dir * 3.0), egui::pos2(cx, cy + dir * 3.0)], chev);
+        painter.line_segment([egui::pos2(cx, cy + dir * 3.0), egui::pos2(cx + 5.0, cy - dir * 3.0)], chev);
+        if resp.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(popup_id));
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, shown.clone()));
+
+        let fresh_id = egui::Id::new(id).with("fresh");
+        let filter_id = egui::Id::new(id).with("filter");
+        let mut picked = None;
+        if opened {
+            // 这一帧刚打开:清掉上次的搜索词,焦点直接落在搜索框上(打开就能打字)
+            let fresh = ui.data(|d| d.get_temp::<bool>(fresh_id)) != Some(true);
+            ui.data_mut(|d| d.insert_temp(fresh_id, true));
+            let mut filter: String = if fresh {
+                String::new()
+            } else {
+                ui.data(|d| d.get_temp::<String>(filter_id)).unwrap_or_default()
+            };
+            let _ = egui::popup_below_widget(
+                ui,
+                popup_id,
+                &resp,
+                egui::PopupCloseBehavior::CloseOnClickOutside,
+                |ui| {
+                    ui.set_width(width.max(260.0));
+                    let search = theme::search_box(
+                        ui,
+                        "zone-search",
+                        &mut filter,
+                        ui_kit::t!("Search time zones", "搜索时区"),
+                        ui.available_width(),
+                    );
+                    if fresh {
+                        search.request_focus();
+                    }
+                    ui.add_space(4.0);
+                    let list = ts_zone_candidates(&filter);
+                    let (empty, capped) = (list.is_empty(), list.len() >= TS_ZONE_LIMIT);
+                    egui::ScrollArea::vertical()
+                        .id_salt(egui::Id::new(id).with("list"))
+                        .max_height(260.0)
+                        .show(ui, |ui| {
+                            for (idx, name) in &list {
+                                if theme::menu_item_rich_ex(ui, RichText::new(name.clone()), *idx == *selected, true).clicked() {
+                                    picked = Some(*idx);
+                                    ui.memory_mut(|m| m.close_popup());
+                                }
+                            }
+                        });
+                    if empty {
+                        tool_note(ui, ui_kit::t!("No matching time zone", "没有匹配的时区"));
+                    } else if capped {
+                        tool_note(ui, &ui_kit::tf!(
+                            "Showing the first {} matches — type to narrow down",
+                            "仅显示前 {} 个匹配,输入关键字缩小范围",
+                            TS_ZONE_LIMIT
+                        ));
+                    }
+                },
+            );
+            ui.data_mut(|d| d.insert_temp(filter_id, filter));
+        } else {
+            ui.data_mut(|d| d.insert_temp(fresh_id, false));
+        }
+        if let Some(i) = picked {
+            *selected = i;
+        }
+    });
+}
+
+/// 当前时间戳条(对照 tool.lu):大号等宽数字 + 单位徽标,右侧 切换单位 / 复制 / 暂停。
+/// 点数字 = 把它填进"时间戳转日期时间"的输入框(并切回单个转换页签)。
+/// 不暂停时每秒请求一次重绘,数字跟着走
+fn ts_now_bar(ui: &mut egui::Ui, t: &mut TsTool, now_ms: i64, actions: &mut Vec<TabAction>) {
+    let p = theme::c();
+    let secs_mode = t.now_unit == 0;
+    let shown_ms = if t.now_paused { t.now_frozen.unwrap_or(now_ms) } else { now_ms };
+    let value = if secs_mode { shown_ms.div_euclid(1000).to_string() } else { shown_ms.to_string() };
+    let unit_label = if secs_mode { ui_kit::t!("s", "秒") } else { ui_kit::t!("ms", "毫秒") };
+    let switch_label = ui_kit::t!("Switch unit", "切换单位");
+    let copy_label = ui_kit::t!("Copy", "复制");
+    let pause_label = if t.now_paused { ui_kit::t!("Resume", "继续") } else { ui_kit::t!("Pause", "暂停") };
+
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 76.0), egui::Sense::hover());
+    let radius = egui::CornerRadius::same(theme::radius_ctrl() as u8);
+    ui.painter().rect_filled(rect, radius, p.input_bg);
+    let painter = ui.painter_at(rect);
+    painter.text(
+        egui::pos2(rect.left() + 14.0, rect.top() + 12.0),
+        egui::Align2::LEFT_TOP,
+        ui_kit::t!("Current timestamp", "当前时间戳"),
+        egui::FontId::proportional(theme::fs_px(12.0)),
+        p.muted,
+    );
+    // 大号数字:可点(填入转换输入)
+    let g = painter.layout_no_wrap(value.clone(), theme::mono(24.0), p.text);
+    let num_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 14.0, rect.top() + 32.0),
+        g.size() + egui::vec2(4.0, 4.0),
+    );
+    let fill_tip = ui_kit::t!("Fill into the converter", "填入转换输入");
+    let resp = ui.interact(num_rect, egui::Id::new("ts-now-stamp"), egui::Sense::click());
+    let fill_clicked = resp.clicked();
+    if resp.hovered() {
+        ui.painter().rect_filled(num_rect, 4.0, p.hover);
+    }
+    painter.galley(num_rect.min + egui::vec2(2.0, 2.0), g, if resp.hovered() { p.accent } else { p.text });
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .tip(fill_tip)
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, value.clone()));
+    // 单位徽标
+    let badge_font = egui::FontId::proportional(theme::fs_px(11.5));
+    let bt = painter.layout_no_wrap(unit_label.to_string(), badge_font, p.accent);
+    let badge = egui::Rect::from_min_size(
+        egui::pos2(num_rect.right() + 8.0, num_rect.center().y - bt.size().y / 2.0 - 3.0),
+        bt.size() + egui::vec2(12.0, 6.0),
+    );
+    painter.rect_filled(badge, badge.height() / 2.0, theme::tint(p.accent, 24));
+    painter.galley(egui::pos2(badge.left() + 6.0, badge.top() + 3.0), bt, p.accent);
+
+    // 右侧三个按钮(右到左依次排,贴右缘)
+    let btn_rect = egui::Rect::from_min_max(
+        egui::pos2(badge.right() + 16.0, rect.center().y - 14.0),
+        egui::pos2(rect.right() - 12.0, rect.center().y + 14.0),
+    );
+    // new_child 不推进父光标:条的高度上面已经分配过了(用 allocate_new_ui 会把
+    // 光标拉回按钮行底部,下面的页签条压进条里——截图才看得出)
+    {
+        let mut bar = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(btn_rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        bar.spacing_mut().item_spacing.x = 8.0;
+        let kind = if t.now_paused { theme::BtnKind::Primary } else { theme::BtnKind::Secondary };
+        if theme::button(&mut bar, pause_label, kind).clicked() {
+            t.now_paused = !t.now_paused;
+            t.now_frozen = t.now_paused.then_some(now_ms);
+        }
+        if theme::button(&mut bar, copy_label, theme::BtnKind::Outline).clicked() {
+            actions.push(TabAction::CopyToClipboard { text: value.clone(), toast: copied().into() });
+        }
+        if theme::button(&mut bar, switch_label, theme::BtnKind::Outline).clicked() {
+            t.now_unit = 1 - t.now_unit;
+        }
+    }
+    if fill_clicked {
+        t.stamp_in = value;
+        t.tab = 0;
+    }
+    if !t.now_paused {
+        // 对齐到下一秒边界(+2ms 余量),数字每秒跳一次
+        let until_next = 1000 - now_ms.rem_euclid(1000) + 2;
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(until_next.max(1) as u64));
+    }
+}
+
+/// 卡片内的小节标题(13 粗体主文字色)
+fn ts_card_title(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(4.0);
+    ui.label(RichText::new(title.to_owned()).size(theme::fs_px(13.0)).strong().color(theme::c().text));
+}
+
+/// 卡片内两节之间的分隔线
+fn ts_divider(ui: &mut egui::Ui) {
+    let w = ui.available_width();
+    ui.add_space(10.0);
+    let (r, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
+    ui.painter().rect_filled(r, 0.0, theme::c().border);
+    ui.add_space(10.0);
+}
+
+/// 单个转换(对照 tool.lu):时间戳转日期时间 / 日期时间转时间戳,各带单位与时区下拉。
+/// 边输入边出结果(不做"转换"按钮——即时模式下按键反而多一步)
+fn ts_single(ui: &mut egui::Ui, t: &mut TsTool, now_ms: i64, actions: &mut Vec<TabAction>) {
     use shujing_core::ts_tool as ts;
     let p = theme::c();
+
+    // 时间戳 → 日期时间:精度可选(默认按数量级自动识别),结果按所选时区给出
+    ts_card_title(ui, ui_kit::t!("Timestamp → Date & time", "时间戳转日期时间"));
+    let unit_labels = ts_unit_labels();
+    tool_row(ui, |ui| {
+        let w = ui.available_width();
+        let unit_w = 110.0_f32.min(w * 0.3);
+        tool_field(
+            ui,
+            ui_kit::t!("Timestamp", "时间戳"),
+            "ts-in",
+            &mut t.stamp_in,
+            w - unit_w - 12.0,
+            ui_kit::t!("Unix timestamp", "输入时间戳"),
+        );
+        tool_select(ui, ui_kit::t!("Unit", "单位"), "ts-unit", &unit_labels, &mut t.stamp_unit, unit_w);
+    });
+    let mut fill_now = false;
+    tool_row(ui, |ui| {
+        let w = ui.available_width();
+        ts_zone_select(ui, "ts-zone", ui_kit::t!("Time zone", "时区"), &mut t.stamp_zone, (w * 0.6).max(180.0));
+        tool_ctl(ui, |ui| {
+            if theme::button(ui, ui_kit::t!("Insert current", "填入当前"), theme::BtnKind::Outline).clicked() {
+                fill_now = true;
+            }
+        });
+    });
+    if fill_now {
+        t.stamp_in = ts_now_in_unit(now_ms, t.stamp_unit);
+    }
+    let input = t.stamp_in.trim().to_string();
+    ui.add_space(8.0);
+    if input.is_empty() {
+        tool_note(ui, ui_kit::t!("Enter a timestamp — the result updates as you type", "输入时间戳,边输入边出结果"));
+    } else {
+        match ts::detect_in(&input, ts_unit_of(t.stamp_unit)) {
+            Err(e) => tool_error(ui, &e),
+            Ok(m) => {
+                if t.stamp_unit == 0 {
+                    let (zh, en) = m.unit.zh_en();
+                    ui.label(
+                        RichText::new(ui_kit::tf!("Detected: {}", "识别为:{}", ui_kit::t!(en, zh)))
+                            .size(theme::fs_px(12.0))
+                            .color(p.muted),
+                    );
+                    ui.add_space(4.0);
+                }
+                let rows = vec![
+                    (ts_zone_label(t.stamp_zone), ts::zone_string_opt(m.ms, ts::zone_pick(t.stamp_zone))),
+                    ("UTC".to_string(), ts::utc_string(m.ms)),
+                    ("ISO 8601".to_string(), ts::iso_string(m.ms)),
+                    (ui_kit::t!("Relative", "相对").to_string(), ts::relative(m.ms, now_ms)),
+                ];
+                kv_card(ui, "ts-out", &rows, actions);
+            }
+        }
+    }
+
+    ts_divider(ui);
+
+    // 日期时间 → 时间戳:无时区后缀的写法按所选时区解释(夏令时规则由 chrono-tz 处理)
+    ts_card_title(ui, ui_kit::t!("Date & time → Timestamp", "日期时间转时间戳"));
+    tool_row(ui, |ui| {
+        let w = ui.available_width();
+        let zone_w = (w * 0.45).max(180.0);
+        tool_field(
+            ui,
+            ui_kit::t!("Date & time", "日期时间"),
+            "date-in",
+            &mut t.date_in,
+            w - zone_w - 12.0,
+            "YYYY-MM-DD HH:mm:ss",
+        );
+        ts_zone_select(ui, "date-zone", ui_kit::t!("Time zone", "时区"), &mut t.date_zone, zone_w);
+    });
+    let input = t.date_in.trim().to_string();
+    ui.add_space(8.0);
+    if input.is_empty() {
+        tool_note(ui, ui_kit::t!("Enter a date — the result updates as you type", "输入日期时间,边输入边出结果"));
+    } else {
+        match ts::parse_in_zone(&input, ts::zone_pick(t.date_zone)) {
+            Err(e) => tool_error(ui, &e),
+            Ok(m) => {
+                let rows = vec![
+                    (ui_kit::t!("Seconds", "秒").to_string(), m.ms.div_euclid(1000).to_string()),
+                    (ui_kit::t!("Milliseconds", "毫秒").to_string(), m.ms.to_string()),
+                    (ui_kit::t!("Microseconds", "微秒").to_string(), (m.ms * 1000).to_string()),
+                    ("ISO 8601".to_string(), ts::iso_string(m.ms)),
+                ];
+                kv_card(ui, "date-out", &rows, actions);
+            }
+        }
+    }
+}
+
+/// 批量转换最多处理的行数(再多就是贴错东西了,输入框自己也不会更长)
+const TS_BATCH_LIMIT: usize = 200;
+
+/// 批量输入 → 结果行:(输入, 输出, 是否出错)。空行跳过;超过 TS_BATCH_LIMIT 的部分
+/// 不转换(返回 true 提示)
+fn ts_batch_rows(input: &str, convert: impl Fn(&str) -> Result<String, String>) -> (Vec<(String, String, bool)>, bool) {
+    let mut rows = Vec::new();
+    let mut truncated = false;
+    for line in input.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if rows.len() >= TS_BATCH_LIMIT {
+            truncated = true;
+            break;
+        }
+        rows.push(match convert(line) {
+            Ok(out) => (line.to_string(), out, false),
+            Err(e) => (line.to_string(), e, true),
+        });
+    }
+    (rows, truncated)
+}
+
+/// 批量转换的结果表:标题条(转换结果 + 右侧「复制输出列」)+「输入 | 输出」两列,
+/// 等宽字体;出错的行输出列画红字。点某一行复制该行的输出
+fn ts_result_table(ui: &mut egui::Ui, id: &str, rows: &[(String, String, bool)], actions: &mut Vec<TabAction>) {
+    let p = theme::c();
+    let mut copied_text: Option<String> = None;
+    tool_card(ui, |ui| {
+        let w = ui.available_width();
+        let in_w = (w * 0.4).max(160.0);
+        // 标题条
+        let (head, _) = ui.allocate_exact_size(egui::vec2(w, 30.0), egui::Sense::hover());
+        let radius = egui::CornerRadius::same(theme::radius_ctrl() as u8);
+        ui.painter().rect_filled(head, radius, p.hover);
+        ui.painter().text(
+            egui::pos2(head.left() + 10.0, head.center().y),
+            egui::Align2::LEFT_CENTER,
+            ui_kit::t!("Result", "转换结果"),
+            egui::FontId::proportional(theme::fs_px(12.0)),
+            p.text2,
+        );
+        let btn_rect = egui::Rect::from_min_max(
+            egui::pos2(head.center().x, head.top()),
+            egui::pos2(head.right() - 4.0, head.bottom()),
+        );
+        // new_child 不推进父光标(标题条的高度上面已经分配过了)
+        {
+            let mut head_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(btn_rect)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            head_ui.spacing_mut().item_spacing.x = 0.0;
+            if ghost_button(&mut head_ui, ui_kit::t!("Copy outputs", "复制输出列")) {
+                copied_text = Some(rows.iter().map(|(_, o, _)| o.clone()).collect::<Vec<_>>().join("\n"));
+            }
+        }
+        // 列头
+        let (cols, _) = ui.allocate_exact_size(egui::vec2(w, 26.0), egui::Sense::hover());
+        for (x, name) in [
+            (cols.left() + 10.0, ui_kit::t!("Input", "输入")),
+            (cols.left() + in_w + 10.0, ui_kit::t!("Output", "输出")),
+        ] {
+            ui.painter().text(
+                egui::pos2(x, cols.center().y),
+                egui::Align2::LEFT_CENTER,
+                name,
+                egui::FontId::proportional(theme::fs_px(12.0)),
+                p.text2,
+            );
+        }
+        // 数据行
+        tool_rows(ui, rows.len(), 28.0, |i, ui| {
+            let (input, output, err) = &rows[i];
+            let row = ui.max_rect();
+            let resp = ui.interact(row, egui::Id::new((id, "row", i)), egui::Sense::click());
+            if resp.hovered() {
+                ui.painter().rect_filled(row, 4.0, p.row_hover);
+            }
+            let out_x = row.left() + in_w + 10.0;
+            let paint = |ui: &egui::Ui, text: &str, x: f32, max_w: f32, color| {
+                let g = ui.painter().layout_job(clip_job(text, max_w, theme::mono(12.5)));
+                ui.painter().galley(egui::pos2(x, row.center().y - g.size().y / 2.0), g, color);
+            };
+            paint(ui, input, row.left() + 10.0, in_w - 20.0, p.text2);
+            paint(
+                ui,
+                output,
+                out_x,
+                row.right() - out_x - 10.0,
+                if *err { p.red } else { p.text },
+            );
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{input} {output}")));
+            if resp.clicked() {
+                copied_text = Some(output.clone());
+            }
+        });
+    });
+    if let Some(text) = copied_text {
+        actions.push(TabAction::CopyToClipboard { text, toast: copied().into() });
+    }
+}
+
+/// 批量转换(对照 tool.lu):两个方向各一个多行输入(每行一个),结果是"输入 | 输出"
+/// 两列表,坏行原样保留并在输出列标错
+fn ts_batch(ui: &mut egui::Ui, t: &mut TsTool, actions: &mut Vec<TabAction>) {
+    use shujing_core::ts_tool as ts;
+    let w = ui.available_width();
+
+    ts_card_title(ui, ui_kit::t!("Batch: timestamp → date & time", "批量时间戳转日期时间"));
+    tool_field_ml(
+        ui,
+        ui_kit::t!("Timestamps (one per line)", "时间戳列表(每行一个)"),
+        "ts-batch",
+        &mut t.batch_in,
+        w,
+        4,
+        ui_kit::t!("One timestamp per line", "每行一个时间戳"),
+    );
+    let unit_labels = ts_unit_labels();
+    tool_row(ui, |ui| {
+        let w = ui.available_width();
+        let unit_w = 110.0_f32.min(w * 0.3);
+        ts_zone_select(ui, "batch-zone", ui_kit::t!("Time zone", "时区"), &mut t.batch_zone, w - unit_w - 12.0);
+        tool_select(ui, ui_kit::t!("Unit", "单位"), "batch-unit", &unit_labels, &mut t.batch_unit, unit_w);
+    });
+    let (rows, truncated) = ts_batch_rows(&t.batch_in, |line| {
+        ts::detect_in(line, ts_unit_of(t.batch_unit))
+            .map(|m| ts::zone_string_opt(m.ms, ts::zone_pick(t.batch_zone)))
+    });
+    ts_batch_out(ui, "ts-batch-out", &rows, truncated, actions);
+
+    ts_divider(ui);
+
+    ts_card_title(ui, ui_kit::t!("Batch: date & time → timestamp", "批量日期时间转时间戳"));
+    tool_field_ml(
+        ui,
+        ui_kit::t!("Dates & times (one per line)", "日期时间列表(每行一个)"),
+        "ts-batch-date",
+        &mut t.batch_date_in,
+        w,
+        4,
+        "2024-01-01 12:00:00",
+    );
+    let out_labels = ts_out_labels();
+    tool_row(ui, |ui| {
+        let w = ui.available_width();
+        let unit_w = 110.0_f32.min(w * 0.3);
+        ts_zone_select(ui, "batch-date-zone", ui_kit::t!("Time zone", "时区"), &mut t.batch_date_zone, w - unit_w - 12.0);
+        tool_select(ui, ui_kit::t!("Unit", "单位"), "batch-out", &out_labels, &mut t.batch_out, unit_w);
+    });
+    let (rows, truncated) = ts_batch_rows(&t.batch_date_in, |line| {
+        ts::parse_in_zone(line, ts::zone_pick(t.batch_date_zone)).map(|m| ts_out_value(m.ms, t.batch_out).to_string())
+    });
+    ts_batch_out(ui, "ts-batch-date-out", &rows, truncated, actions);
+}
+
+/// 批量结果:有行才出表(空输入不留空表);超出上限给提示
+fn ts_batch_out(ui: &mut egui::Ui, id: &str, rows: &[(String, String, bool)], truncated: bool, actions: &mut Vec<TabAction>) {
+    if rows.is_empty() {
+        return;
+    }
+    ui.add_space(8.0);
+    ts_result_table(ui, id, rows, actions);
+    if truncated {
+        tool_note(ui, &ui_kit::tf!(
+            "Only the first {} lines are converted",
+            "只转换前 {} 行",
+            TS_BATCH_LIMIT
+        ));
+    }
+}
+
+/// 各语言取当前时间戳的写法(对照 tool.lu;单位秒)。点行即复制
+fn ts_snippets() -> Vec<(String, String)> {
+    [
+        ("Swift", "NSDate().timeIntervalSince1970"),
+        ("Go", "time.Now().Unix()"),
+        ("Java", "System.currentTimeMillis() / 1000"),
+        ("Java 8+", "Instant.now().getEpochSecond()"),
+        ("C", "gettimeofday(&tv, NULL); tv.tv_sec"),
+        ("JavaScript", "Math.round(new Date() / 1000)"),
+        ("Objective-C", "[[NSDate date] timeIntervalSince1970]"),
+        ("MySQL", "SELECT unix_timestamp(now())"),
+        ("SQLite", "SELECT strftime('%s', 'now')"),
+        ("Erlang", "os:system_time(second)"),
+        ("PHP", "time()"),
+        ("Python", "int(time.time())"),
+        ("Ruby", "Time.now().to_i"),
+        ("Rust", "SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()"),
+        ("Shell", "date +%s"),
+        ("Groovy", "(new Date().time / 1000).longValue()"),
+        ("Lua", "os.time()"),
+        (".NET / C#", "DateTimeOffset.UtcNow.ToUnixTimeSeconds()"),
+        ("Dart", "(DateTime.now().millisecondsSinceEpoch / 1000).truncate()"),
+    ]
+    .iter()
+    .map(|(lang, code)| (lang.to_string(), code.to_string()))
+    .collect()
+}
+
+fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool, actions: &mut Vec<TabAction>) {
+    use shujing_core::ts_tool as ts;
     tool_header(
         ui,
         &ui_kit::t!(
@@ -998,78 +1614,29 @@ fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool, actions: &mut Vec<TabAction
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
 
-    // 当前时间(实时):本地 / 秒 / 毫秒 / ISO,点行复制
-    tool_section(ui, &ui_kit::t!("Now", "当前时间"), |ui| {
-        let rows = vec![
-            (ui_kit::t!("Local", "本地").to_string(), ts::local_string(now_ms)),
-            (ui_kit::t!("Seconds", "秒").to_string(), now_ms.div_euclid(1000).to_string()),
-            (ui_kit::t!("Milliseconds", "毫秒").to_string(), now_ms.to_string()),
-            ("ISO 8601".to_string(), ts::iso_string(now_ms)),
-        ];
-        kv_card(ui, "ts-now", &rows, actions);
+    // 主卡片(对照 tool.lu 的结构):当前时间戳条 → 单个/批量页签 → 对应内容
+    ui.add_space(10.0);
+    tool_card(ui, |ui| {
+        ts_now_bar(ui, t, now_ms, actions);
+        ui.add_space(12.0);
+        let tabs = [ui_kit::t!("Single", "单个转换"), ui_kit::t!("Batch", "批量转换")];
+        tool_tabs(ui, &tabs, &mut t.tab);
+        ui.add_space(12.0);
+        if t.tab == 0 {
+            ts_single(ui, t, now_ms, actions);
+        } else {
+            ts_batch(ui, t, actions);
+        }
     });
 
-    // 时间戳 → 日期:秒/毫秒/微秒/纳秒自动识别;多格式 + 多时区
-    tool_section(ui, &ui_kit::t!("Timestamp → Date", "时间戳 → 日期"), |ui| {
-        let w = ui.available_width();
-        theme::field_hint(
-            ui,
-            "ts-in",
-            &mut t.stamp_in,
-            w,
-            false,
-            &ui_kit::t!(
-                "Seconds / milliseconds / microseconds / nanoseconds, auto-detected",
-                "秒 / 毫秒 / 微秒 / 纳秒,自动识别"
-            )
-            .to_string(),
-        );
-        let input = t.stamp_in.trim().to_string();
-        if input.is_empty() {
-            return;
-        }
-        match ts::detect(&input) {
-            Err(e) => {
-                ui.add_space(8.0);
-                tool_error(ui, &e);
-            }
-            Ok(m) => {
-                let (zh, en) = m.unit.zh_en();
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(ui_kit::tf!(
-                        "Detected: {}",
-                        "识别为:{}",
-                        ui_kit::t!(en, zh)
-                    ))
-                    .size(theme::fs_px(12.0))
-                    .color(p.muted),
-                );
-                ui.add_space(6.0);
-                let rows = vec![
-                    (ui_kit::t!("Local", "本地").to_string(), ts::local_string(m.ms)),
-                    ("UTC".to_string(), ts::utc_string(m.ms)),
-                    ("ISO 8601".to_string(), ts::iso_string(m.ms)),
-                    (
-                        ui_kit::t!("Relative", "相对").to_string(),
-                        ts::relative(m.ms, now_ms),
-                    ),
-                ];
-                kv_card(ui, "ts-out", &rows, actions);
-                ui.add_space(10.0);
-                let zone_rows: Vec<(String, String)> = ts::zones()
-                    .iter()
-                    .map(|(zh, en, tz)| (ui_kit::t!(en, zh).to_string(), ts::zone_string(m.ms, *tz)))
-                    .collect();
-                kv_card(ui, "ts-zones", &zone_rows, actions);
-            }
-        }
+    // 各语言取当前时间戳(对照 tool.lu 的码表)
+    tool_section(ui, ui_kit::t!("Get the current timestamp", "获取当前时间戳"), |ui| {
+        kv_card_w(ui, "ts-snippets", &ts_snippets(), 110.0, actions);
     });
 
     // 时区互转(批次137):某时区的墙上时间 → 全时区对照。输入带 Z/±偏移的
     // 优先按其自身;朴素写法按源时区解释(夏令时规则由 chrono-tz 处理)
     tool_section(ui, &ui_kit::t!("Zone ↔ Zone", "时区互转"), |ui| {
-        let w = ui.available_width();
         let zone_labels: Vec<&'static str> = ts::zone_options()
             .iter()
             .map(|(zh, en, _)| ui_kit::t!(en, zh))
@@ -1099,39 +1666,6 @@ fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool, actions: &mut Vec<TabAction
                     rows.push((ui_kit::t!(en, zh).to_string(), ts::zone_string(m.ms, tz)));
                 }
                 kv_card(ui, "ts-tz-out", &rows, actions);
-            }
-        }
-    });
-
-    // 日期 → 时间戳:宽松格式(RFC 3339 / RFC 2822 / 常见写法),多精度输出
-    tool_section(ui, &ui_kit::t!("Date → Timestamp", "日期 → 时间戳"), |ui| {
-        let w = ui.available_width();
-        theme::field_hint(
-            ui,
-            "date-in",
-            &mut t.date_in,
-            w,
-            false,
-            "2026-11-28 10:30:00",
-        );
-        let input = t.date_in.trim().to_string();
-        if input.is_empty() {
-            return;
-        }
-        match ts::parse_input(&input) {
-            Err(e) => {
-                ui.add_space(8.0);
-                tool_error(ui, &e);
-            }
-            Ok(ms) => {
-                ui.add_space(6.0);
-                let rows = vec![
-                    (ui_kit::t!("Seconds", "秒").to_string(), ms.div_euclid(1000).to_string()),
-                    (ui_kit::t!("Milliseconds", "毫秒").to_string(), ms.to_string()),
-                    (ui_kit::t!("Microseconds", "微秒").to_string(), (ms * 1000).to_string()),
-                    ("ISO 8601".to_string(), ts::iso_string(ms)),
-                ];
-                kv_card(ui, "date-out", &rows, actions);
             }
         }
     });
@@ -1210,11 +1744,10 @@ fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool, actions: &mut Vec<TabAction
 
     // 日期差:止 - 起,可负;人类可读拆解 + 总量
     tool_section(ui, &ui_kit::t!("Date Difference", "日期差"), |ui| {
-        let w = ui.available_width();
         tool_row(ui, |ui| {
             let cw = (ui.available_width() - 12.0) / 2.0;
-            theme::field_hint(ui, "diff-a", &mut t.diff_a, cw, false, &ui_kit::t!("From", "起").to_string());
-            theme::field_hint(ui, "diff-b", &mut t.diff_b, cw, false, &ui_kit::t!("To", "止").to_string());
+            theme::field_hint(ui, "diff-a", &mut t.diff_a, cw, false, ui_kit::t!("From", "起"));
+            theme::field_hint(ui, "diff-b", &mut t.diff_b, cw, false, ui_kit::t!("To", "止"));
         });
         let (a, b) = (t.diff_a.trim().to_string(), t.diff_b.trim().to_string());
         if a.is_empty() || b.is_empty() {
@@ -1241,36 +1774,6 @@ fn draw_timestamp(ui: &mut egui::Ui, t: &mut TsTool, actions: &mut Vec<TabAction
                 ];
                 kv_card(ui, "ts-diff", &rows, actions);
             }
-        }
-    });
-
-    // 批量转换(批次135):每行一个时间戳,逐行识别单位换本地时间;坏行如实标错
-    tool_section(ui, &ui_kit::t!("Batch Convert", "批量转换"), |ui| {
-        let w = ui.available_width();
-        theme::multiline_box_hinted(ui, "ts-batch", &mut t.batch_in, w, 3, "");
-        let input = t.batch_in.trim().to_string();
-        if input.is_empty() {
-            return;
-        }
-        ui.add_space(8.0);
-        let mut rows: Vec<(String, String)> = Vec::new();
-        let mut bad = 0;
-        for (i, line) in input.lines().filter(|l| !l.trim().is_empty()).enumerate() {
-            match ts::detect(line) {
-                Ok(m) => rows.push((format!("{}{}", ui_kit::t!("Line", "行"), i + 1), ts::local_string(m.ms))),
-                Err(_) => {
-                    bad += 1;
-                    rows.push((format!("{}{}", ui_kit::t!("Line", "行"), i + 1), format!("{} {}", line.trim(), ui_kit::t!("(invalid)", "(无效)"))));
-                }
-            }
-            if rows.len() >= 200 {
-                break;
-            }
-        }
-        kv_card(ui, "ts-batch-out", &rows, actions);
-        if bad > 0 {
-            ui.add_space(6.0);
-            tool_note(ui, &ui_kit::tf!("{} invalid line(s) kept in place", "有 {} 行无效,原样保留在对应行", bad));
         }
     });
 
@@ -5906,7 +6409,7 @@ pub fn toolbox_jwt_sample_for_shot() -> String {
 pub(crate) fn shot_tool(scene: &str) -> Option<Tool> {
     Some(match scene {
         "toolbox-codec" => Tool::Codec,
-        "toolbox-timestamp" => Tool::Timestamp,
+        "toolbox-timestamp" | "toolbox-timestamp-batch" => Tool::Timestamp,
         "toolbox-uuid" => Tool::Uuid,
         "toolbox-json" => Tool::Json,
         "toolbox-hash" => Tool::Hash,
@@ -5934,9 +6437,14 @@ pub(crate) fn shot_fill(tb: &mut ToolboxTab, scene: &str) {
             tb.ts.calc_h = "-8".into();
             tb.ts.diff_a = "2026-01-01 00:00:00".into();
             tb.ts.diff_b = "2026-12-31 23:59:59".into();
-            tb.ts.batch_in = "1796309100\nabc\n1796309100000".into();
             tb.ts.tz_zone = 5;
             tb.ts.tz_in = "2026-03-10 09:00".into();
+        }
+        // 批量页签:两个方向各带一条坏行(看红字与原样保留的输入)
+        "toolbox-timestamp-batch" => {
+            tb.ts.tab = 1;
+            tb.ts.batch_in = "1796309100\nabc\n1796309100000".into();
+            tb.ts.batch_date_in = "2026-01-15 08:00:00\nnot a date".into();
         }
         "toolbox-uuid" => {
             tb.uuid.count = "5".into();

@@ -12484,6 +12484,11 @@ fn toolbox_english_filled_and_error_states() {
             tb.codec.input = "!!! not base64 !!!".into();
         }),
         ("err_timestamp", Tool::Timestamp, |tb| tb.ts.stamp_in = "abc".into()),
+        ("fill_timestamp_batch", Tool::Timestamp, |tb| {
+            tb.ts.tab = 1;
+            tb.ts.batch_in = "1796309100\nabc".into();
+            tb.ts.batch_date_in = "2026-01-15 08:00:00\nnope".into();
+        }),
         ("err_uuid", Tool::Uuid, |tb| tb.uuid.count = "abc".into()),
         ("err_json", Tool::Json, |tb| tb.json.input = "{\"a\":".into()),
         ("err_jwt", Tool::Jwt, |tb| tb.jwt.token = "not.a.jwt".into()),
@@ -13093,6 +13098,12 @@ fn toolbox_pages_never_overflow_horizontally() {
             tb.ts.diff_a = "2026-01-01".into();
             tb.ts.diff_b = "2026-12-31".into();
         }),
+        // 批量页签:两张「输入 | 输出」结果表在最小窗口下最容易撑宽
+        (Tool::Timestamp, |tb| {
+            tb.ts.tab = 1;
+            tb.ts.batch_in = "1796309100\nabc\n1796309100000".into();
+            tb.ts.batch_date_in = "2026-01-15 08:00:00\nnot a date".into();
+        }),
         (Tool::Hash, |tb| {
             tb.hash.mode = 1;
             tb.hash.hmac_key = "secret".into();
@@ -13151,7 +13162,7 @@ fn toolbox_pages_never_overflow_horizontally() {
 }
 
 /// 诊断辅助(不进常规断言):把 15 个工具的默认态各渲染一张 PNG 到
-/// /tmp/shujing_toolbox/,UI 打磨批次用肉眼过一遍。#[ignore] 手动跑:
+/// /tmp/shujing_toolbox/(时间戳多一张批量页签),UI 打磨批次用肉眼过一遍。#[ignore] 手动跑:
 /// cargo test -p shujing-app -- --ignored --nocapture toolbox_dump_pngs
 ///
 /// 环境变量可改拍法(前后对比时用真实窗口尺寸):
@@ -13174,9 +13185,11 @@ fn toolbox_dump_pngs() {
     let dark = shot_env("SHOT_THEME").as_deref() != Some("light");
     let only: Option<Vec<String>> =
         shot_env("SHOT_ONLY").map(|v| v.split(',').map(|s| s.trim().to_owned()).collect());
-    let tools: [(crate::toolbox::Tool, &'static str); 15] = [
+    let tools: [(crate::toolbox::Tool, &'static str); 16] = [
         (crate::toolbox::Tool::Codec, "codec"),
         (crate::toolbox::Tool::Timestamp, "timestamp"),
+        // 同一件工具的第二个场景(SHOT_FILL=1 时才填得出批量数据)
+        (crate::toolbox::Tool::Timestamp, "timestamp-batch"),
         (crate::toolbox::Tool::Uuid, "uuid"),
         (crate::toolbox::Tool::Faker, "faker"),
         (crate::toolbox::Tool::Json, "json"),
@@ -13248,16 +13261,94 @@ fn toolbox_dump_pngs() {
 // 分段页签点不点得动、下拉弹层选完落不落值、复选框/小按钮有没有反应,全靠这里。
 // 一律真实指针事件(PointerMoved→按下→松开),与真机同一套命中逻辑。
 
+/// 第一个标签恰为 `label` 的节点中心(没有就 panic)
+fn label_pos<S>(h: &egui_kittest::Harness<'_, S>, label: &str) -> egui::Pos2 {
+    let n = h
+        .query_all_by(|n: &egui_kittest::kittest::Node| n.label().as_deref() == Some(label))
+        .next()
+        .unwrap_or_else(|| panic!("应有标签为 {label} 的节点"));
+    node_rect(&n).center()
+}
+
 /// 找到标签恰为 `label` 的节点,真实点击其中心
 fn click_by_label<S>(h: &mut egui_kittest::Harness<'_, S>, label: &str) {
+    click_at(h, label_pos(h, label));
+}
+
+/// 页面上标签以 `prefix` 开头的节点数(结果表的行 = "输入 输出")
+fn label_prefix_count<S>(h: &egui_kittest::Harness<'_, S>, prefix: &str) -> usize {
+    h.query_all_by(|n: &egui_kittest::kittest::Node| n.label().map_or(false, |l| l.starts_with(prefix)))
+        .count()
+}
+
+/// 页面上有节点标签恰为 `label`(结果行/下拉框的标签是整串,不能按子串找)
+fn has_label<S>(h: &egui_kittest::Harness<'_, S>, label: &str) -> bool {
+    h.query_all_by(|n: &egui_kittest::kittest::Node| n.label().as_deref() == Some(label))
+        .next()
+        .is_some()
+}
+
+/// 点开当前值为 `shown` 的下拉框(按 ComboBox 角色找:结果行等别的节点可能同名)
+fn open_combo<S>(h: &mut egui_kittest::Harness<'_, S>, shown: &str) -> egui::Rect {
+    let sel_rect = {
+        let n = h
+            .query_all_by(|n: &egui_kittest::kittest::Node| {
+                n.label().as_deref() == Some(shown) && n.role() == egui::accesskit::Role::ComboBox
+            })
+            .next()
+            .unwrap_or_else(|| panic!("应有显示为 {shown} 的下拉框"));
+        node_rect(&n)
+    };
+    click_at(h, sel_rect.center());
+    sel_rect
+}
+
+/// 时间戳页的下拉(含可搜索的时区选择器):点开当前值为 `shown` 的闭合框,再点弹层里
+/// 的 `option`。选项节点限定在闭合框正下方 260pt 内——页面上还有同名的别的节点
+/// (时刻加减的「秒」输入框),不能只按标签找
+fn pick_combo<S>(h: &mut egui_kittest::Harness<'_, S>, shown: &str, option: &str) {
+    let sel_rect = open_combo(h, shown);
     let pos = {
         let n = h
-            .query_all_by(|n: &egui_kittest::kittest::Node| n.label().as_deref() == Some(label))
-            .next()
-            .unwrap_or_else(|| panic!("应有标签为 {label} 的节点"));
+            .query_all_by(|n: &egui_kittest::kittest::Node| n.label().as_deref() == Some(option))
+            .find(|n| {
+                let r = node_rect(n);
+                r.top() >= sel_rect.bottom() - 1.0 && r.top() <= sel_rect.bottom() + 260.0
+            })
+            .unwrap_or_else(|| panic!("弹层里应有选项 {option}"));
         node_rect(&n).center()
     };
     click_at(h, pos);
+}
+
+/// 实时时间戳条的大号数字节点(页面上唯一的 ≥9 位纯数字标签)
+fn ts_now_node<'a, S>(h: &'a egui_kittest::Harness<'a, S>) -> Option<egui_kittest::kittest::Node<'a>> {
+    h.query_all_by(|n: &egui_kittest::kittest::Node| {
+        n.label().map_or(false, |l| l.len() >= 9 && l.chars().all(|c| c.is_ascii_digit()))
+    })
+    .next()
+}
+
+/// 实时条此刻显示的数字
+fn ts_now_shown<S>(h: &egui_kittest::Harness<'_, S>) -> i64 {
+    let label = ts_now_node(h).expect("实时条应有纯数字的大号时间戳").label().unwrap_or_default().to_string();
+    label.parse().unwrap_or_else(|_| panic!("实时条的数字应为整数: {label}"))
+}
+
+/// 实时条右侧某个按钮的中心:与数字同一行、标签恰为 `label` 的节点(结果卡的复制
+/// 图标也叫「复制」,只按标签找会点到别处)
+fn ts_bar_button_pos<S>(h: &egui_kittest::Harness<'_, S>, label: &str) -> egui::Pos2 {
+    let cy = node_rect(&ts_now_node(h).expect("实时条应有数字")).center().y;
+    h.query_all_by(|n: &egui_kittest::kittest::Node| n.label().as_deref() == Some(label))
+        .find(|n| (node_rect(n).center().y - cy).abs() <= 24.0)
+        .map(|n| node_rect(&n).center())
+        .unwrap_or_else(|| panic!("实时条右侧应有「{label}」按钮"))
+}
+
+/// 实时条请求了定时重绘(调用点在 toolbox.rs;工具页自己没有周期重绘,少了这一句
+/// 数字只在鼠标晃动时才跳)。repaint_causes 给的是上一帧的请求,状态变化后要再跑两帧
+fn ts_repaint_requested<S>(h: &egui_kittest::Harness<'_, S>) -> bool {
+    h.ctx.repaint_causes().iter().any(|c| c.file.ends_with("toolbox.rs"))
 }
 
 /// 下拉交互:真实点击闭合框(标签=当前值)→ 弹层里点选项。选项节点必须
@@ -13787,7 +13878,7 @@ fn app_drain(h: &mut egui_kittest::Harness<'static, std::cell::RefCell<ShujingAp
     h.run_steps(1);
 }
 
-/// 时间戳页升级(批次133):多精度识别提示、多格式/多时区结果卡、宽松解析、
+/// 时间戳页升级(批次133):多精度识别提示、结果卡(所选时区行 + UTC 行)、宽松解析、
 /// 时刻加减(月末钳制)、日期差、常用里程碑;kv 行真实点击复制
 #[test]
 fn toolbox_timestamp_rich_features() {
@@ -13795,7 +13886,8 @@ fn toolbox_timestamp_rich_features() {
     let _zh = ui_kit::i18n::english_scope(false); // 文案断言在中文语境下做
     let mut h = tool_fixture(crate::toolbox::Tool::Timestamp, egui::vec2(1360.0, 860.0));
 
-    // ① 多精度识别:13 位数字 → 毫秒,给出识别提示 + UTC 行 + 时区行
+    // ① 多精度识别:13 位数字 → 毫秒,给出识别提示;结果卡 = 所选时区行(默认本机)+ UTC 行
+    // (固定的六时区表已让位给可搜索时区下拉,换时区的路径见 toolbox_ts_zone_picker)
     {
         let mut b = h.state().borrow_mut();
         { let tb = &mut b.toolbox;
@@ -13804,12 +13896,10 @@ fn toolbox_timestamp_rich_features() {
     }
     h.run_steps(2);
     assert_text_contains(&h, "识别为:毫秒");
-    assert_text_contains(&h, "纽约");
-    {
-        let b = h.state().borrow();
-        let m = shujing_core::ts_tool::detect("1796309100000").unwrap();
-        assert_eq!(m.unit, shujing_core::ts_tool::Unit::Millis);
-    }
+    let ms = 1_796_309_100_000;
+    assert_eq!(shujing_core::ts_tool::detect("1796309100000").unwrap().unit, shujing_core::ts_tool::Unit::Millis);
+    assert!(has_label(&h, &format!("本地 {}", shujing_core::ts_tool::local_string(ms))), "应有本机时区行");
+    assert!(has_label(&h, &format!("UTC {}", shujing_core::ts_tool::utc_string(ms))), "应有 UTC 行");
 
     // ② 宽松解析:ISO 8601 带 Z,秒行给出精确值(与 UTC 换算一致,与时区无关)
     {
@@ -14178,26 +14268,263 @@ fn toolbox_hash_crc32_and_b64() {
     assert_text_contains(&h, "cbf43926");
 }
 
-/// 时间戳批量:逐行识别换本地时间,坏行原样保留并提示
+/// 批量页签(对照 tool.lu):「输入 | 输出」两列表,秒/毫秒识别到同一时刻;坏行
+/// 原样保留、输出列是解析错误;点行复制该行输出,「复制输出列」复制整列;批量
+/// 日期时间 → 时间戳按所选时区解释、按所选精度输出;超过 200 行只转换前 200 行。
+/// 窗口给高一点:第二个结果表的控件要在视口内才点得到
 #[test]
 fn toolbox_ts_batch_convert() {
+    use shujing_core::ts_tool as ts;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zh = ui_kit::i18n::english_scope(false);
+    let mut h = tool_fixture(crate::toolbox::Tool::Timestamp, egui::vec2(1360.0, 1400.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.ts.tab = 1;
+            tb.ts.batch_in = "1796309100\nabc\n1796309100000".into();
+        }
+    }
+    h.run_steps(3);
+    let want = ts::local_string(1_796_309_100_000);
+    let err = ts::detect("abc").unwrap_err();
+    assert!(has_label(&h, &format!("1796309100 {want}")), "秒级行应在");
+    assert!(has_label(&h, &format!("1796309100000 {want}")), "毫秒级行应在,且与秒级是同一时刻");
+    assert!(has_label(&h, &format!("abc {err}")), "坏行原样保留,输出列是解析错误");
+    // 点行复制该行输出;「复制输出列」复制整列(坏行给的是错误文案)
+    let row_pos = label_pos(&h, &format!("1796309100 {want}"));
+    assert_eq!(click_and_read(&mut h, row_pos), want);
+    let col_pos = label_pos(&h, "复制输出列");
+    assert_eq!(click_and_read(&mut h, col_pos), format!("{want}\n{err}\n{want}"));
+
+    // 反向:按加德满都时间解释(08:00 +05:45 = UTC 02:15 = 1768443300),输出精度默认秒。
+    // 故意挑一个非整点偏移的时区:「忽略所选时区、按本机算」的错误在本机(东八区)
+    // 和 CI(UTC)上都会算出别的数
+    let ktm = ts::all_zones().iter().position(|z| ts::zone_name(*z) == "Asia/Kathmandu").unwrap() + 1;
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.ts.batch_date_in = "2026-01-15 08:00:00\nnope".into();
+            tb.ts.batch_date_zone = ktm;
+        }
+    }
+    h.run_steps(2);
+    assert!(has_label(&h, "2026-01-15 08:00:00 1768443300"), "加德满都 08:00 应换算成 1768443300");
+    let derr = ts::parse_in_zone("nope", ts::zone_pick(ktm)).unwrap_err();
+    assert!(has_label(&h, &format!("nope {derr}")));
+    // 输出精度 秒 → 毫秒(真实点击;闭合框的标签就是当前值「秒」)
+    pick_combo(&mut h, "秒", "毫秒");
+    h.run_steps(2);
+    assert_eq!(h.state().borrow().toolbox.ts.batch_out, 1);
+    assert!(has_label(&h, "2026-01-15 08:00:00 1768443300000"));
+    assert!(!has_label(&h, "2026-01-15 08:00:00 1768443300"));
+
+    // 上限:201 行只转换前 200 行,并提示
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.ts.batch_in = (0..=200).map(|i| (1_700_000_000 + i).to_string()).collect::<Vec<_>>().join("\n");
+        }
+    }
+    h.run_steps(2);
+    assert_text_contains(&h, "只转换前 200 行");
+    assert_eq!(label_prefix_count(&h, "1700000199 "), 1, "第 200 行应已转换");
+    assert_eq!(label_prefix_count(&h, "1700000200 "), 0, "第 201 行不该转换");
+}
+
+/// 精度下拉(对照 tool.lu):选了具体档位就按它换算,不再按数量级猜。真实点击
+/// 自动 → 秒:13 位数字从此按秒算(公元五万多年),识别提示消失
+#[test]
+fn toolbox_ts_unit_dropdown_forces_unit() {
+    use shujing_core::ts_tool as ts;
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _zh = ui_kit::i18n::english_scope(false);
     let mut h = tool_fixture(crate::toolbox::Tool::Timestamp, egui::vec2(1360.0, 860.0));
     {
         let mut b = h.state().borrow_mut();
         { let tb = &mut b.toolbox;
-            tb.ts.batch_in = "1796309100\nabc\n1796309100000".into();
+            tb.ts.stamp_in = "1796309100000".into();
         }
     }
+    h.run_steps(2);
+    assert_text_contains(&h, "识别为:毫秒");
+    let auto = ts::detect("1796309100000").unwrap().ms;
+    assert!(has_label(&h, &format!("UTC {}", ts::utc_string(auto))));
+
+    pick_combo(&mut h, "自动", "秒");
+    h.run_steps(2);
+    assert_eq!(h.state().borrow().toolbox.ts.stamp_unit, 1, "下拉应落到「秒」");
+    assert!(!has_text(&h, "识别为"), "手动选了精度就不再给识别提示");
+    let forced = ts::detect_in("1796309100000", Some(ts::Unit::Secs)).unwrap().ms;
+    // 同一个数按秒算,得到的毫秒值 = 按毫秒算的 1000 倍(= 公元 58688 年)
+    assert_eq!(forced, auto * 1000, "按秒算应远大于按毫秒算: {forced} vs {auto}");
+    assert!(has_label(&h, &format!("UTC {}", ts::utc_string(forced))), "结果应按秒换算");
+    assert!(!has_label(&h, &format!("UTC {}", ts::utc_string(auto))), "按毫秒算的旧结果应消失");
+}
+
+/// 可搜索时区选择器(对照 tool.lu):打开后搜索框直接有焦点,输入即过滤;再点闭合框
+/// 关掉;重开后搜索词清空;选 Asia/Tokyo(+09:00)后结果按该时区给出(UTC 14:45 → 23:45)
+#[test]
+fn toolbox_ts_zone_picker_search_and_pick() {
+    use shujing_core::ts_tool as ts;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zh = ui_kit::i18n::english_scope(false);
+    let mut h = tool_fixture(crate::toolbox::Tool::Timestamp, egui::vec2(1360.0, 860.0));
+    {
+        let mut b = h.state().borrow_mut();
+        { let tb = &mut b.toolbox;
+            tb.ts.stamp_in = "1796309100000".into();
+        }
+    }
+    h.run_steps(2);
+    let ms = 1_796_309_100_000;
+    assert!(has_label(&h, &format!("本地 {}", ts::local_string(ms))), "默认按本机时区");
+
+    // 打开(第一个「本地」下拉框 = 时间戳转日期时间的时区):全表近 600 个,空搜索词只列前 80 条
+    open_combo(&mut h, "本地");
+    assert_text_contains(&h, "仅显示前 80 个匹配");
+    assert!(has_label(&h, "Africa/Abidjan"), "默认列表按字母序排到非洲");
+    // 打开就能打字:焦点已在搜索框
+    type_into(&mut h, "kathmandu");
+    assert!(!has_text(&h, "仅显示前 80 个匹配"), "有搜索词后列表不再封顶");
+    assert!(has_label(&h, "Asia/Kathmandu"), "过滤后应只剩匹配项");
+    assert!(!has_label(&h, "Africa/Abidjan"), "不匹配的项应被滤掉");
+
+    // 再点闭合框 = 关掉
+    open_combo(&mut h, "本地");
+    assert!(!has_label(&h, "Asia/Kathmandu"), "再点一下闭合框应收起弹层");
+    assert!(!has_text(&h, "仅显示前 80 个匹配"));
+    // 重点开:搜索词清空,回到封顶的默认列表(没清的话现在是 "kathmandutokyo",一条都匹配不上)
+    open_combo(&mut h, "本地");
+    assert_text_contains(&h, "仅显示前 80 个匹配");
+    type_into(&mut h, "tokyo");
+    assert!(has_label(&h, "Asia/Tokyo"), "重开后搜索词应已清空");
+    click_by_label(&mut h, "Asia/Tokyo");
+    h.run_steps(2);
+
+    let idx = ts::all_zones().iter().position(|z| ts::zone_name(*z) == "Asia/Tokyo").unwrap() + 1;
+    assert_eq!(h.state().borrow().toolbox.ts.stamp_zone, idx, "选中项应落进状态");
+    assert!(has_label(&h, "Asia/Tokyo 2026-12-03 23:45:00.000"), "结果应按东京时间(+09:00)给出");
+    assert!(!has_label(&h, &format!("本地 {}", ts::local_string(ms))), "旧的默认行应消失");
+    assert!(h.query_all_by(|n: &egui_kittest::kittest::Node| {
+        n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some("Asia/Tokyo")
+    })
+    .next()
+    .is_some(), "闭合框应显示选中的时区名");
+    assert!(!has_text(&h, "仅显示前 80 个匹配"), "选中后弹层应关闭");
+}
+
+/// 时区选择器弹层的英文态:占位、封顶提示、本机项全英文,IANA 名原样
+#[test]
+fn toolbox_ts_zone_picker_english() {
+    use egui_kittest::kittest::Queryable as _;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _en = ui_kit::i18n::english_scope(true);
+    let mut h = tool_fixture(crate::toolbox::Tool::Timestamp, egui::vec2(1360.0, 860.0));
+    // 打开 → 搜索 → 选中(全英文界面上走一遍)
+    open_combo(&mut h, "Local");
+    assert_text_contains(&h, "Showing the first 80 matches");
+    type_into(&mut h, "kathmandu");
+    click_by_label(&mut h, "Asia/Kathmandu");
+    h.run_steps(2);
+    // 重开(选中后弹层已收起,点一下即开):弹层里的所有文字都不该有中文
+    open_combo(&mut h, "Asia/Kathmandu");
+    assert!(has_label(&h, "Local"), "列表首项应是本机");
+    assert!(has_label(&h, "Africa/Abidjan"), "默认列表应在");
+    let is_cjk = |s: &str| s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+    let mut cjk = Vec::new();
+    for n in h.query_all(egui_kittest::kittest::by().recursive(true)) {
+        if let Some(l) = n.label() {
+            if is_cjk(&l) {
+                cjk.push(format!("label {}", l.chars().take(60).collect::<String>()));
+            }
+        }
+        if let Some(v) = n.value() {
+            if is_cjk(&v) {
+                cjk.push(format!("value {}", v.chars().take(60).collect::<String>()));
+            }
+        }
+    }
+    assert!(cjk.is_empty(), "英文模式下时区选择器有中文残留: {cjk:#?}");
+}
+
+/// 实时时间戳条(对照 tool.lu):默认秒,「切换单位」改毫秒;暂停后数字冻结
+/// (真实时钟照走)、继续后跟上;「复制」写剪贴板;点数字把它填进转换输入并切回
+/// 单个页签;页签条在条的下方(条里的按钮曾把光标拉回按钮行,页签压进条里)
+#[test]
+fn toolbox_ts_now_bar_controls() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zh = ui_kit::i18n::english_scope(false);
+    let mut h = tool_fixture(crate::toolbox::Tool::Timestamp, egui::vec2(1360.0, 860.0));
+    let now_ms = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    };
+    // 页签条在实时条下方且留有间距
+    let num_bottom = node_rect(&ts_now_node(&h).unwrap()).bottom();
+    let tab_top = {
+        let n = h.query_all_by(|n: &egui_kittest::kittest::Node| n.label().as_deref() == Some("单个转换")).next().unwrap();
+        node_rect(&n).top()
+    };
+    assert!(tab_top >= num_bottom + 20.0, "页签条压进了实时条:数字底 {num_bottom:.1} / 页签顶 {tab_top:.1}");
+
+    // 默认秒:与真实时钟对得上,且请求了定时重绘
+    let s = ts_now_shown(&h);
+    assert!((s * 1000 - now_ms()).abs() < 5000, "实时条秒值 {s} 与当前时刻差太多");
+    assert_eq!(h.state().borrow().toolbox.ts.now_unit, 0);
+    assert!(ts_repaint_requested(&h), "不暂停时每帧都该请求定时重绘");
+
+    // 切换单位 → 毫秒(13 位)
+    let pos = ts_bar_button_pos(&h, "切换单位");
+    click_at(&mut h, pos);
+    assert_eq!(h.state().borrow().toolbox.ts.now_unit, 1);
+    let m = ts_now_shown(&h);
+    assert!((m - now_ms()).abs() < 5000, "切到毫秒后应显示当前毫秒值: {m}");
+
+    // 复制:写进剪贴板的就是画面上的数字
+    let pos = ts_bar_button_pos(&h, "复制");
+    let got = click_and_read(&mut h, pos);
+    assert!(got.parse::<i64>().is_ok() && (got.parse::<i64>().unwrap() - now_ms()).abs() < 5000, "复制到的不是当前毫秒时间戳: {got}");
+
+    // 暂停:数字冻结,不再请求定时重绘
+    let pos = ts_bar_button_pos(&h, "暂停");
+    click_at(&mut h, pos);
+    assert!(h.state().borrow().toolbox.ts.now_paused);
+    let frozen = ts_now_shown(&h);
+    assert_eq!(h.state().borrow().toolbox.ts.now_frozen, Some(frozen));
+    assert_eq!(label_pos(&h, "继续"), ts_bar_button_pos(&h, "继续"), "暂停后按钮变「继续」");
     h.run_steps(3);
-    assert_text_contains(&h, "行1");
-    assert_text_contains(&h, "行3");
-    // 行1 与 行3 是同一时刻(秒/毫秒识别一致)
-    let want = shujing_core::ts_tool::local_string(1_796_309_100_000);
-    assert_text_contains(&h, &want);
-    assert_text_contains(&h, "(无效)");
-    assert_text_contains(&h, "1 行无效");
+    assert_eq!(ts_now_shown(&h), frozen, "暂停后数字应冻结");
+    assert!(!ts_repaint_requested(&h), "暂停后不该再请求定时重绘");
+
+    // 继续:数字跟上时钟,定时重绘恢复
+    let pos = ts_bar_button_pos(&h, "继续");
+    click_at(&mut h, pos);
+    assert!(!h.state().borrow().toolbox.ts.now_paused);
+    h.run_steps(2);
+    let resumed = ts_now_shown(&h);
+    assert!((resumed - now_ms()).abs() < 5000, "继续后应回到当前毫秒值: {resumed}");
+    assert!(ts_repaint_requested(&h));
+
+    // 点数字 = 填进「时间戳转日期时间」的输入框,并从批量页签切回单个。
+    // 先暂停:冻结的数字填进去后,输入框里就是画面上那个数(不冻结会差几毫秒)
+    let pos = ts_bar_button_pos(&h, "暂停");
+    click_at(&mut h, pos);
+    let frozen = ts_now_shown(&h);
+    click_by_label(&mut h, "批量转换");
+    assert_eq!(h.state().borrow().toolbox.ts.tab, 1, "页签应切到批量");
+    let num_pos = node_rect(&ts_now_node(&h).unwrap()).center();
+    click_at(&mut h, num_pos);
+    let (stamp_in, tab) = {
+        let b = h.state().borrow();
+        (b.toolbox.ts.stamp_in.clone(), b.toolbox.ts.tab)
+    };
+    assert_eq!(stamp_in, frozen.to_string(), "点数字应把它填进转换输入");
+    assert_eq!(tab, 0, "填入后应切回单个转换页签");
+    // 填进去的是毫秒值:自动识别给出识别提示
+    assert_text_contains(&h, "识别为:毫秒");
 }
 
 /// JSON↔YAML(批次136):转 YAML 出键值形式;YAML 转回 JSON 结构一致

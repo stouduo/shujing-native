@@ -25,6 +25,16 @@ impl Unit {
             Unit::Nanos => ("纳秒", "nanoseconds"),
         }
     }
+
+    /// 该精度的一个单位等于多少毫秒
+    fn ms_scale(self) -> f64 {
+        match self {
+            Unit::Secs => 1_000.0,
+            Unit::Millis => 1.0,
+            Unit::Micros => 1e-3,
+            Unit::Nanos => 1e-6,
+        }
+    }
 }
 
 /// 识别出的一个时刻:精度档 + 统一存成毫秒(展示精度 .3f;纳秒/微秒输入的
@@ -35,10 +45,16 @@ pub struct Moment {
     pub ms: i64,
 }
 
-/// 识别时间戳文本 → 精度档 + 毫秒时刻。
+/// 识别时间戳文本 → 精度档 + 毫秒时刻(按数量级自动识别)。
 /// 接受整数与带小数的秒("1796309100.512"),接受负数(1970 前)。
 /// 小数按所在精度换算成毫秒并就近取整。
 pub fn detect(input: &str) -> Result<Moment, String> {
+    detect_in(input, None)
+}
+
+/// 解析时间戳文本。`unit` 给定精度档时按它换算(单位下拉选了"秒 / 毫秒 / …":
+/// 13 位数选"秒"就是一个很远的时间,不替用户猜),None 则按数量级自动识别。
+pub fn detect_in(input: &str, unit: Option<Unit>) -> Result<Moment, String> {
     let s = input.trim();
     if s.is_empty() {
         return Err(t!("Enter a timestamp", "请输入时间戳").to_string());
@@ -50,14 +66,12 @@ pub fn detect(input: &str) -> Result<Moment, String> {
         return Err(t!("Cannot parse (a number is expected)", "无法解析(需为数字)").to_string());
     }
     let a = v.abs();
-    let (unit, scale) = if a < 1e11 {
-        (Unit::Secs, 1_000.0)
-    } else if a < 1e14 {
-        (Unit::Millis, 1.0)
-    } else if a < 1e17 {
-        (Unit::Micros, 1e-3)
-    } else {
-        (Unit::Nanos, 1e-6)
+    let (unit, scale) = match unit {
+        Some(u) => (u, u.ms_scale()),
+        None if a < 1e11 => (Unit::Secs, 1_000.0),
+        None if a < 1e14 => (Unit::Millis, 1.0),
+        None if a < 1e17 => (Unit::Micros, 1e-3),
+        None => (Unit::Nanos, 1e-6),
     };
     let ms = (v * scale).round();
     if !ms.is_finite() || ms.abs() > 9.0e15 {
@@ -170,6 +184,13 @@ pub fn parse_in_zone(s: &str, source: Option<Tz>) -> Result<Moment, String> {
             ms: dt.timestamp_millis(),
         });
     }
+    // RFC 2822(HTTP Date)自带偏移,与时区选择无关
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(s) {
+        return Ok(Moment {
+            unit: Unit::Millis,
+            ms: dt.timestamp_millis(),
+        });
+    }
     const NAIVE: [&str; 8] = [
         "%Y-%m-%d %H:%M:%S%.f",
         "%Y-%m-%d %H:%M:%S",
@@ -228,6 +249,31 @@ pub fn zone_string(ms: i64, tz: Tz) -> String {
         Some(d) => d.with_timezone(&tz).format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
         None => t!("Out of range", "超出范围").to_string(),
     }
+}
+
+/// 某时刻在某时区的墙上时间;None = 本机时区
+pub fn zone_string_opt(ms: i64, tz: Option<Tz>) -> String {
+    match tz {
+        Some(tz) => zone_string(ms, tz),
+        None => local_string(ms),
+    }
+}
+
+/// 全部 IANA 时区(chrono-tz 收录的规范名,按字母序):给可搜索的时区选择器用。
+/// "本机"档由调用方另加——本机时区没有可移植的 IANA 名
+pub fn all_zones() -> &'static [Tz] {
+    &chrono_tz::TZ_VARIANTS
+}
+
+/// IANA 时区名(选择器的显示与搜索用)
+pub fn zone_name(tz: Tz) -> &'static str {
+    tz.name()
+}
+
+/// 时区选择器的档位 → 时区:0 = 本机(None),其余 = `all_zones()` 的下标 + 1;
+/// 越界的档位按本机
+pub fn zone_pick(index: usize) -> Option<Tz> {
+    index.checked_sub(1).and_then(|i| all_zones().get(i).copied())
 }
 
 /// 宽松解析日期文本 → 毫秒时刻。支持:
@@ -482,5 +528,58 @@ mod tests {
         // 2038 问题的那个时刻
         let d = Utc.timestamp_opt(2_147_483_647, 0).single().unwrap();
         assert_eq!((d.year(), d.month(), d.day()), (2038, 1, 19));
+    }
+
+    #[test]
+    fn detect_in_honors_explicit_unit() {
+        // 13 位数:自动识别是毫秒;指定"秒"就按秒算(很远的时间),不替用户猜
+        let auto = detect_in("1700000000000", None).unwrap();
+        assert_eq!(auto.unit, Unit::Millis);
+        assert_eq!(auto.ms, 1_700_000_000_000);
+        let forced = detect_in("1700000000000", Some(Unit::Secs)).unwrap();
+        assert_eq!(forced.unit, Unit::Secs);
+        assert_eq!(forced.ms, 1_700_000_000_000_000);
+        // 10 位数指定"毫秒":1970-01-20,而不是 2023 年
+        let m = detect_in("1700000000", Some(Unit::Millis)).unwrap();
+        let d = Utc.timestamp_millis_opt(m.ms).single().unwrap();
+        assert_eq!((d.year(), d.month(), d.day()), (1970, 1, 20));
+        assert_eq!(detect_in("1700000000000000", Some(Unit::Micros)).unwrap().ms, 1_700_000_000_000);
+        assert_eq!(detect_in("1700000000000000000", Some(Unit::Nanos)).unwrap().ms, 1_700_000_000_000);
+        // 指定精度不放宽合法性;旧入口 = 自动识别
+        assert!(detect_in("abc", Some(Unit::Secs)).is_err());
+        assert_eq!(detect("1796309100").unwrap(), detect_in("1796309100", None).unwrap());
+    }
+
+    #[test]
+    fn zone_picker_tables_are_consistent() {
+        let all = all_zones();
+        assert!(all.len() > 400, "IANA 时区表应有数百个,实际 {}", all.len());
+        // 按字母序(选择器的搜索与"常用置顶"去重都依赖它有序)
+        for pair in all.windows(2) {
+            assert!(
+                zone_name(pair[0]) < zone_name(pair[1]),
+                "{} !< {}",
+                zone_name(pair[0]),
+                zone_name(pair[1])
+            );
+        }
+        // 档位映射:0=本机,1 起是时区表
+        assert!(zone_pick(0).is_none());
+        for (i, tz) in all.iter().enumerate() {
+            assert_eq!(zone_pick(i + 1), Some(*tz));
+        }
+        assert!(zone_pick(all.len() + 1).is_none());
+        let ms = 1_796_309_100_000;
+        assert_eq!(zone_string_opt(ms, None), local_string(ms));
+        assert_eq!(zone_string_opt(ms, Some(chrono_tz::UTC)), zone_string(ms, chrono_tz::UTC));
+    }
+
+    #[test]
+    fn parse_in_zone_accepts_rfc2822() {
+        // RFC 2822 自带偏移,不受源时区影响(与 parse_input 的口径一致)
+        let ny = zone_options()[5].2.unwrap();
+        let m = parse_in_zone("Sat, 28 Nov 2026 10:30:00 +0000", Some(ny)).unwrap();
+        let utc = Utc.timestamp_millis_opt(m.ms).single().unwrap();
+        assert_eq!(utc.hour(), 10);
     }
 }
