@@ -21,7 +21,7 @@ fn fail(name: &str, err: &str) -> ! {
 }
 
 fn first(r: &shujing_core::ExecResult, row: usize, col: usize) -> Option<String> {
-    r.rows.get(row)?.get(col)?.clone()
+    r.rows.cell(row, col).map(str::to_string)
 }
 
 /// 执行查询,取各行的第 0 列文本
@@ -34,7 +34,7 @@ async fn ids_of(service: &Service, sql: String) -> Result<Vec<String>, String> {
         .map(|r| {
             r.rows
                 .iter()
-                .map(|row| row[0].clone().unwrap_or_default())
+                .map(|row| row[0].unwrap_or_default().to_string())
                 .collect()
         })
 }
@@ -298,7 +298,7 @@ async fn main() {
                 "int", "nvarchar", "int", "float", "bit", "varchar", "datetime2", "date", "decimal",
                 "uniqueidentifier", "tinyint", "bigint",
             ];
-            let uid: Option<String> = r.rows[0][9].clone();
+            let uid: Option<String> = r.rows.cell(0, 9).map(str::to_string);
             let expect_row0: [Option<String>; 12] = [
                 Some("1".into()), Some("张三".into()), Some("28".into()), Some("91.5".into()),
                 Some("1".into()), Some("A".into()), Some("2026-11-24 12:34:56.789".into()),
@@ -309,12 +309,12 @@ async fn main() {
                 (r.columns.len() != 12, format!("cols={:?}", r.columns)),
                 (r.column_types != expect_types, format!("types={:?}", r.column_types)),
                 (r.rows.len() != 4, format!("rows={}", r.rows.len())),
-                (r.rows[0] != expect_row0, format!("row0={:?}", r.rows[0])),
-                (r.rows[1][4].as_deref() != Some("0"), format!("active1={:?}", r.rows[1][4])),
-                (r.rows[1][5].is_some(), format!("note1(null)={:?}", r.rows[1][5])),
-                (r.rows[2][2].is_some(), format!("age2(null)={:?}", r.rows[2][2])),
-                (r.rows[2][3].as_deref() != Some("72.0"), format!("score2={:?}", r.rows[2][3])),
-                (r.rows[1][9].is_some(), format!("uid1(null)={:?}", r.rows[1][9])),
+                (r.rows.row_to_vec(0) != expect_row0, format!("row0={:?}", r.rows.row_to_vec(0))),
+                (r.rows.cell(1, 4) != Some("0"), format!("active1={:?}", r.rows.cell(1, 4))),
+                (r.rows.cell(1, 5).is_some(), format!("note1(null)={:?}", r.rows.cell(1, 5))),
+                (r.rows.cell(2, 2).is_some(), format!("age2(null)={:?}", r.rows.cell(2, 2))),
+                (r.rows.cell(2, 3) != Some("72.0"), format!("score2={:?}", r.rows.cell(2, 3))),
+                (r.rows.cell(1, 9).is_some(), format!("uid1(null)={:?}", r.rows.cell(1, 9))),
                 (
                     uid.as_deref().map(|u| u.len() == 36 && u.chars().all(|c| c.is_ascii_hexdigit() || c == '-'))
                         != Some(true),
@@ -869,7 +869,7 @@ async fn main() {
             let service = service.clone();
             async move {
                 service.run_sql_db("e2e-mssql", sql, None, Some("e2e_mssql")).await?.pop()
-                    .map(|r| r.rows.iter().map(|row| row[0].clone().unwrap_or_default()).collect::<Vec<_>>())
+                    .map(|r| r.rows.iter().map(|row| row[0].unwrap_or_default().to_string()).collect::<Vec<_>>())
                     .ok_or_else(|| "无结果集".to_string())
             }
         };
@@ -877,7 +877,7 @@ async fn main() {
             let service = service.clone();
             async move {
                 service.run_sql("e2e-mssql2", sql, None).await?.pop()
-                    .map(|r| r.rows.iter().map(|row| row[0].clone().unwrap_or_default()).collect::<Vec<_>>())
+                    .map(|r| r.rows.iter().map(|row| row[0].unwrap_or_default().to_string()).collect::<Vec<_>>())
                     .ok_or_else(|| "无结果集".to_string())
             }
         };

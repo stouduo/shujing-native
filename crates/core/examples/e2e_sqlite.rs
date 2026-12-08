@@ -120,11 +120,11 @@ async fn main() {
     {
         Ok(rs) => {
             let r = rs.first().expect("结果集");
-            if r.rows[0][0].as_deref() != Some("张三") {
-                fail("run_sql", &format!("name={:?}", r.rows[0][0]));
+            if r.rows.cell(0, 0) != Some("张三") {
+                fail("run_sql", &format!("name={:?}", r.rows.cell(0, 0)));
             }
-            if r.rows[0][2].as_deref() != Some("99.5") {
-                fail("run_sql", &format!("amount={:?}", r.rows[0][2]));
+            if r.rows.cell(0, 2) != Some("99.5") {
+                fail("run_sql", &format!("amount={:?}", r.rows.cell(0, 2)));
             }
             pass("run_sql", "JOIN/中文/浮点 正确");
         }
@@ -155,7 +155,7 @@ async fn main() {
             let names: Vec<String> = r
                 .rows
                 .iter()
-                .map(|row| row[1].clone().unwrap_or_default())
+                .map(|row| row[1].unwrap_or_default().to_string())
                 .collect();
             if !names.contains(&"孙七".to_string())
                 || names.iter().any(|n| n == "李四")
@@ -241,7 +241,7 @@ async fn main() {
                     .await
                     .unwrap()
                     .pop()
-                    .and_then(|r| r.rows.first().and_then(|row| row[0].clone()));
+                    .and_then(|r| r.rows.first_cell(0).map(str::to_string));
                 match id {
                     Some(id) if id != "1" => pass("transfer_autoinc", &format!("目标表自增续号到 {id}")),
                     other => fail("transfer_autoinc", &format!("id={other:?}")),

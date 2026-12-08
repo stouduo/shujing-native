@@ -132,7 +132,7 @@ async fn main() {
     {
         Ok(rs) => {
             let r = rs.first().expect("结果集");
-            if r.rows.len() != 2 || r.rows[0][1].as_deref() != Some("张三") {
+            if r.rows.len() != 2 || r.rows.cell(0, 1) != Some("张三") {
                 fail("run_sql", &format!("{:?}", r.rows));
             }
             pass("run_sql", "查询 2 行,中文保真");
@@ -153,7 +153,7 @@ async fn main() {
     {
         Ok(rs) => {
             let r = rs.first().expect("结果集");
-            if r.rows.len() != 2 || r.rows[0][1].as_deref() != Some("张三") {
+            if r.rows.len() != 2 || r.rows.cell(0, 1) != Some("张三") {
                 fail("crash_autorestart", &format!("{:?}", r.rows));
             }
             pass("crash_autorestart", "agent 崩溃后自动重启+重放 connect,查询成功");

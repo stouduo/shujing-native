@@ -200,14 +200,14 @@ async fn main() {
     {
         Ok(rs) => {
             let r = rs.first().expect("结果集");
-            if r.rows[0][0].as_deref() != Some("张三") {
-                fail("run_sql", &format!("name0={:?}", r.rows[0][0]));
+            if r.rows.cell(0, 0) != Some("张三") {
+                fail("run_sql", &format!("name0={:?}", r.rows.cell(0, 0)));
             }
-            if r.rows[2][1].is_some() {
-                fail("run_sql", &format!("age2(null)={:?}", r.rows[2][1]));
+            if r.rows.cell(2, 1).is_some() {
+                fail("run_sql", &format!("age2(null)={:?}", r.rows.cell(2, 1)));
             }
-            if r.rows[1][3].is_some() {
-                fail("run_sql", &format!("note1(null)={:?}", r.rows[1][3]));
+            if r.rows.cell(1, 3).is_some() {
+                fail("run_sql", &format!("note1(null)={:?}", r.rows.cell(1, 3)));
             }
             pass("run_sql", "中文/数值/NULL 正确");
         }
@@ -222,9 +222,7 @@ async fn main() {
         Ok(rs) => {
             let v = rs
                 .first()
-                .and_then(|r| r.rows.first())
-                .and_then(|r| r.first())
-                .and_then(|v| v.clone());
+                .and_then(|r| r.rows.first_cell(0).map(str::to_string));
             if v.as_deref() != Some("跨库值") {
                 fail("cross_db_read", &format!("val={v:?}"));
             }
@@ -249,8 +247,8 @@ async fn main() {
                 .unwrap()
                 .pop()
                 .unwrap();
-            if v.rows[0][0].as_deref() != Some("35") {
-                fail("apply_changes", &format!("age={:?}", v.rows[0][0]));
+            if v.rows.cell(0, 0) != Some("35") {
+                fail("apply_changes", &format!("age={:?}", v.rows.cell(0, 0)));
             }
             pass("apply_changes", "回写后重读一致");
         }
@@ -319,10 +317,8 @@ async fn main() {
         Ok(rs) => {
             let v = rs
                 .first()
-                .and_then(|r| r.rows.first())
-                .and_then(|r| r.first())
-                .cloned()
-                .flatten();
+                .and_then(|r| r.rows.first_cell(0))
+                .map(str::to_string);
             if v.as_deref() != Some("42") {
                 fail("post_kill_query", &format!("值不符: {v:?}"));
             }
@@ -390,7 +386,7 @@ async fn main() {
                     &format!("rows={} truncated={}", r.rows.len(), r.truncated),
                 );
             }
-            if r.rows[0][0].as_deref() != Some("1") || r.rows[9][0].as_deref() != Some("10") {
+            if r.rows.cell(0, 0) != Some("1") || r.rows.cell(9, 0) != Some("10") {
                 fail("truncate_kill", "截断行内容错位");
             }
             pass("truncate_kill", "千行 10 截断,服务端已停");
@@ -401,10 +397,8 @@ async fn main() {
         Ok(rs) => {
             let v = rs
                 .first()
-                .and_then(|r| r.rows.first())
-                .and_then(|r| r.first())
-                .cloned()
-                .flatten();
+                .and_then(|r| r.rows.first_cell(0))
+                .map(str::to_string);
             if v.as_deref() != Some("43") {
                 fail("post_truncate_pool", &format!("池未自愈: {v:?}"));
             }

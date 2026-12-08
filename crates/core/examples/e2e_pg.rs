@@ -155,14 +155,14 @@ async fn main() {
     match service.run_sql("e2e-pg", "SELECT name, age, score FROM users ORDER BY id".into(), None).await {
         Ok(rs) => {
             let r = rs.first().expect("结果集");
-            if r.rows[0][0].as_deref() != Some("张三") {
-                fail("run_sql", &format!("name0={:?}", r.rows[0][0]));
+            if r.rows.cell(0, 0) != Some("张三") {
+                fail("run_sql", &format!("name0={:?}", r.rows.cell(0, 0)));
             }
-            if r.rows[1][1].as_deref() != Some("34") {
-                fail("run_sql", &format!("age1={:?}", r.rows[1][1]));
+            if r.rows.cell(1, 1) != Some("34") {
+                fail("run_sql", &format!("age1={:?}", r.rows.cell(1, 1)));
             }
-            if r.rows[2][1].is_some() {
-                fail("run_sql", &format!("age2(null)={:?}", r.rows[2][1]));
+            if r.rows.cell(2, 1).is_some() {
+                fail("run_sql", &format!("age2(null)={:?}", r.rows.cell(2, 1)));
             }
             pass("run_sql", "中文/数值/NULL 正确");
         }
@@ -182,8 +182,8 @@ async fn main() {
                 .unwrap()
                 .pop()
                 .unwrap();
-            if v.rows[0][0].as_deref() != Some("35") {
-                fail("apply_changes", &format!("age={:?}", v.rows[0][0]));
+            if v.rows.cell(0, 0) != Some("35") {
+                fail("apply_changes", &format!("age={:?}", v.rows.cell(0, 0)));
             }
             pass("apply_changes", "回写后重读一致");
         }
@@ -220,8 +220,7 @@ async fn main() {
     // 9) 取消后会话活性:同连接立刻再查(取消不应挂死会话/误杀后续)
     match service.run_sql("e2e-pg", "SELECT 42".into(), None).await {
         Ok(rs) => {
-            if rs.first().and_then(|r| r.rows.first()).and_then(|r| r.first())
-                != Some(&Some("42".to_string()))
+            if rs.first().and_then(|r| r.rows.first_cell(0)) != Some("42")
             {
                 fail("post_cancel_query", "值不符");
             }
@@ -257,7 +256,7 @@ async fn main() {
                     &format!("rows={} truncated={}", r.rows.len(), r.truncated),
                 );
             }
-            if r.rows[0][0].as_deref() != Some("1") || r.rows[199][0].as_deref() != Some("200") {
+            if r.rows.cell(0, 0) != Some("1") || r.rows.cell(199, 0) != Some("200") {
                 fail("stream_truncate", "截断行内容错位");
             }
             pass("stream_truncate", "十万行 200 截断,行内容连续");
@@ -268,10 +267,8 @@ async fn main() {
         Ok(rs) => {
             let v = rs
                 .first()
-                .and_then(|r| r.rows.first())
-                .and_then(|r| r.first())
-                .cloned()
-                .flatten();
+                .and_then(|r| r.rows.first_cell(0))
+                .map(str::to_string);
             if v.as_deref() != Some("43") {
                 fail("post_stream_conn", &format!("连接被残留消息毒化: {v:?}"));
             }

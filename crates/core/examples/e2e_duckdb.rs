@@ -129,17 +129,17 @@ async fn main() {
     let rs = svc.run_sql("duck", "SELECT id, item, amt, paid, due, at_time FROM orders ORDER BY id".into(), None).await.unwrap_or_else(|e| fail("query", &e));
     let r = &rs[0];
     assert_eq!(r.columns, ["id", "item", "amt", "paid", "due", "at_time"]);
-    assert_eq!(r.rows[0][1].as_deref(), Some("数镜订单"));
-    assert_eq!(r.rows[0][2].as_deref(), Some("12.5"));
-    assert_eq!(r.rows[0][3].as_deref(), Some("true"));
-    assert_eq!(r.rows[0][4].as_deref(), Some("2026-01-02"));
-    assert_eq!(r.rows[0][5].as_deref(), Some("2026-01-02 03:04:05"));
-    assert_eq!(r.rows[1][5].as_deref(), None, "NULL 时间戳");
+    assert_eq!(r.rows.cell(0, 1), Some("数镜订单"));
+    assert_eq!(r.rows.cell(0, 2), Some("12.5"));
+    assert_eq!(r.rows.cell(0, 3), Some("true"));
+    assert_eq!(r.rows.cell(0, 4), Some("2026-01-02"));
+    assert_eq!(r.rows.cell(0, 5), Some("2026-01-02 03:04:05"));
+    assert_eq!(r.rows.cell(1, 5), None, "NULL 时间戳");
     assert_eq!(r.column_types[0], "INTEGER", "{}", r.column_types[0]);
     assert_eq!(r.column_types[3], "BOOLEAN", "{}", r.column_types[3]);
     assert_eq!(r.column_types[4], "DATE", "{}", r.column_types[4]);
     let rs = svc.run_sql("duck", "SELECT 170141183460469231731687303715884105727::HUGEINT AS h".into(), None).await.unwrap();
-    assert_eq!(rs[0].rows[0][0].as_deref(), Some("170141183460469231731687303715884105727"));
+    assert_eq!(rs[0].rows.cell(0, 0), Some("170141183460469231731687303715884105727"));
     assert_eq!(rs[0].column_types[0], "HUGEINT");
     pass("query_types", "取值/NULL/类型名(HUGEINT 不被 arrow 压)");
 
@@ -158,7 +158,7 @@ async fn main() {
     // 6) 行数/分页/外键
     assert_eq!(svc.count_rows("duck", "orders").await.unwrap_or_else(|e| fail("count", &e)), 2);
     let rs = svc.run_sql("duck", "SELECT id FROM orders ORDER BY id LIMIT 1 OFFSET 1".into(), None).await.unwrap();
-    assert_eq!(rs[0].rows[0][0].as_deref(), Some("2"), "分页 OFFSET 1 应取第二行");
+    assert_eq!(rs[0].rows.cell(0, 0), Some("2"), "分页 OFFSET 1 应取第二行");
     svc.run_sql("duck", "CREATE TABLE citems(oid INTEGER REFERENCES orders(id), note VARCHAR)".into(), None).await.unwrap();
     let fks = svc.list_foreign_keys("duck", None).await.unwrap();
     assert!(fks.iter().any(|f| f.table == "citems" && f.ref_table.contains("orders")), "{fks:?}");
@@ -183,9 +183,9 @@ async fn main() {
     assert!(applied.affected >= 3, "affected={}", applied.affected);
     let rs = svc.run_sql("duck", "SELECT id, item, amt FROM orders ORDER BY id".into(), None).await.unwrap();
     assert_eq!(rs[0].rows.len(), 2, "删 2 加 3 后应剩 1、3");
-    assert_eq!(rs[0].rows[0][1].as_deref(), Some("改过的订单"));
-    assert_eq!(rs[0].rows[0][2].as_deref(), None, "amt 应为 NULL");
-    assert_eq!(rs[0].rows[1][1].as_deref(), Some("新行"));
+    assert_eq!(rs[0].rows.cell(0, 1), Some("改过的订单"));
+    assert_eq!(rs[0].rows.cell(0, 2), None, "amt 应为 NULL");
+    assert_eq!(rs[0].rows.cell(1, 1), Some("新行"));
     pass("apply_changes", "编辑回写 UPDATE/DELETE/INSERT");
 
     // 8) CSV 直读(DuckDB 招牌能力)
@@ -193,7 +193,7 @@ async fn main() {
     std::fs::write(&csv, "code,qty\nA,1\nB,2\n").unwrap();
     let rs = svc.run_sql("duck", format!("SELECT code, qty FROM read_csv('{}') ORDER BY code", csv.display()), None).await.unwrap();
     assert_eq!(rs[0].rows.len(), 2, "{:?}", rs[0].rows);
-    assert_eq!(rs[0].rows[1][0].as_deref(), Some("B"));
+    assert_eq!(rs[0].rows.cell(1, 0), Some("B"));
     pass("read_csv", "read_csv 直读");
 
     // 9) DuckDB→DuckDB 文件传输:序列搬运+自增续号(批次124 语义经插件通道保持;
@@ -221,12 +221,12 @@ async fn main() {
     .unwrap_or_else(|e| fail("transfer_duck", &e));
     assert_eq!(n, 2, "传了 {n} 条");
     let rows = svc.run_sql("duck-dst", "SELECT id, name FROM users ORDER BY id".into(), None).await.unwrap().pop().unwrap().rows;
-    let names: Vec<String> = rows.iter().map(|r| r[1].clone().unwrap_or_default()).collect();
+    let names: Vec<String> = rows.iter().map(|r| r[1].unwrap_or_default().to_string()).collect();
     assert_eq!(names, ["张三", "李四"]);
     // 序列续号:目标继续插入不指定 id,应取 last_value+1=3,不与已有冲突
     svc.run_sql("duck-dst", "INSERT INTO users (name) VALUES ('迁移后新行')".into(), None).await.unwrap_or_else(|e| fail("dst_insert", &e));
     let rows = svc.run_sql("duck-dst", "SELECT id FROM users WHERE name='迁移后新行'".into(), None).await.unwrap().pop().unwrap().rows;
-    assert_eq!(rows[0][0].as_deref(), Some("3"), "序列应续号到 3");
+    assert_eq!(rows.cell(0, 0), Some("3"), "序列应续号到 3");
     pass("transfer_duck", "DuckDB→DuckDB 2 条+序列续号 id=3");
 
     // 10) 断开:sidecar 进程随之回收
