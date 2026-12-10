@@ -6998,9 +6998,14 @@ pub fn export_rows_json<R: RowAccess + ?Sized>(columns: &[String], rows: &R) -> 
             if i > 0 {
                 out.push(',');
             }
-            // 旧实现对短行直接 r[i] 索引会 panic;cell_str 对缺格返回 None 落到 null
+            // 旧实现对短行直接 r[i] 索引会 panic;cell_str 对缺格返回 None 落到 null。
+            // 数值判定带 is_finite:"NaN"/"inf" 也能 parse 成 f64,裸输出会产出非法 JSON
             match rows.cell_str(r, i) {
-                Some(v) if v.parse::<f64>().is_ok() || v == "true" || v == "false" => {
+                Some(v)
+                    if v.parse::<f64>().map(|f| f.is_finite()).unwrap_or(false)
+                        || v == "true"
+                        || v == "false" =>
+                {
                     out.push_str(&format!("\n    \"{}\": {}", json_escape(c), v))
                 }
                 Some(v) => out.push_str(&format!(
@@ -7038,7 +7043,8 @@ pub fn export_rows_inserts<R: RowAccess + ?Sized>(
         let vals: Vec<String> = (0..columns.len())
             .map(|i| match rows.cell_str(r, i) {
                 None => "NULL".to_string(),
-                Some(s) if s.parse::<f64>().is_ok() => s.to_string(),
+                // is_finite:"NaN"/"inf" 也能 parse 成 f64,裸输出会让三大库都报错
+                Some(s) if s.parse::<f64>().map(|f| f.is_finite()).unwrap_or(false) => s.to_string(),
                 // 字面量走方言:SQL Server 带 N 前缀(否则中文回放成 ???),MySQL 反斜杠双写
                 Some(s) => shujing_core::edits::literal(s, dialect),
             })
@@ -7304,5 +7310,28 @@ mod export_rowaccess_tests {
         assert!(j.contains("\"flag\": null") && j.contains("\"note\": null"), "{j}");
         let c = csv_of(&|| export_rows_csv(&cols, &short));
         assert!(c.contains("only,,,"), "{c}");
+    }
+}
+
+/// 字符串列里的 "NaN"/"inf" 不能裸输出(json 非法 / SQL 三库报错),按字符串引起来
+#[cfg(test)]
+mod export_nonfinite_tests {
+    use super::*;
+    use shujing_core::RowStore;
+
+    #[test]
+    fn nonfinite_strings_export_as_strings() {
+        let mut store = RowStore::new();
+        for v in ["NaN", "inf", "1e999", "2.5"] {
+            store.push_cell(Some(v));
+            store.end_row();
+        }
+        let cols = vec!["v".to_string()];
+        let j = export_rows_json(&cols, &store);
+        assert!(j.contains("\"v\": \"NaN\"") && j.contains("\"v\": \"inf\"") && j.contains("\"v\": \"1e999\""), "{j}");
+        assert!(j.contains("\"v\": 2.5"), "{j}");
+        assert!(!j.contains(": NaN") && !j.contains(": inf"), "{j}");
+        let ins = export_rows_inserts("t", &cols, &store, shujing_core::edits::Dialect::Standard);
+        assert!(ins.contains("'NaN'") && ins.contains("'inf'"), "{ins}");
     }
 }

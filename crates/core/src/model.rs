@@ -585,7 +585,9 @@ pub struct TableStructure {
 /// - `buf`:一整块连续 UTF-8 文本,存所有非 NULL 单元格
 /// - `cells`:每格 `(start, len)`,`len == u32::MAX` 表示 NULL
 /// - `row_starts`:每行在 `cells` 中的起始下标(长度 = 行数 + 1,哨兵末尾 = cells.len())
-#[derive(Debug, Clone, PartialEq, Eq)]
+// 注意:不 derive PartialEq——set_cell 会把新值追加进 buf 尾部、旧值留成死空间,
+// 两个内容相同的 store 会因 buf/槽位不同而"假不等"。等价比较走手写实现(逐格比内容)
+#[derive(Debug, Clone)]
 pub struct RowStore {
     buf: String,
     cells: Vec<(u32, u32)>,
@@ -787,6 +789,20 @@ impl RowStore {
         }
     }
 }
+
+/// 按内容比较:逐格比 cell(),忽略 buf 里的死空间(set_cell 追加产生)与槽位起点的差异。
+/// derive 出来的相等会把"编辑过但值相同"的 store 误判为不等
+impl PartialEq for RowStore {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len()
+            && (0..self.len()).all(|r| {
+                self.row_len(r) == other.row_len(r)
+                    && (0..self.row_len(r)).all(|c| self.cell(r, c) == other.cell(r, c))
+            })
+    }
+}
+
+impl Eq for RowStore {}
 
 impl From<Vec<Vec<Option<String>>>> for RowStore {
     fn from(rows: Vec<Vec<Option<String>>>) -> Self {
@@ -1420,5 +1436,27 @@ mod caps_tests {
         rs.truncate(1);
         assert_eq!(rs.len(), 1);
         assert_eq!(rs.cell(1, 0), None);
+    }
+}
+
+#[cfg(test)]
+mod rowstore_eq_tests {
+    use super::*;
+
+    /// set_cell 会把新值追加进 buf 留死空间:内容相同的两个 store 必须判等(不能 derive)
+    #[test]
+    fn eq_ignores_dead_space_after_edit() {
+        let a = RowStore::from_vecs(vec![vec![Some("x".into()), Some("y".into())]]);
+        let mut b = RowStore::from_vecs(vec![vec![Some("orig".into()), Some("y".into())]]);
+        assert!(b.set_cell(0, 0, Some("x")));
+        assert_eq!(a, b, "编辑过但值相同的 store 应判等");
+        assert!(b.set_cell(0, 0, None));
+        let c = RowStore::from_vecs(vec![vec![None, Some("y".into())]]);
+        assert_eq!(b, c, "改成 NULL 后应与 NULL 行判等");
+        b.set_cell(0, 1, Some("z"));
+        assert_ne!(b, c);
+        // 行数/行长不同
+        let d = RowStore::from_vecs(vec![vec![Some("x".into())]]);
+        assert_ne!(a, d);
     }
 }
