@@ -6,7 +6,7 @@ use crate::app::{BgEvent, ConnModal, RedisOp, ShujingApp, TabKind, TableTab};
 use crate::net;
 use crate::query;
 use crate::structure;
-use crate::grid::{
+use crate::grid::{RowAccess,
     key_motion, move_cell, norm_range, parse_clipboard, range_tint, GridMotion,
     EDIT_FOCUS_KEYS, GRID_FOCUS_KEYS,
 };
@@ -5592,7 +5592,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
             else {
                 return;
             };
-            let json = export_rows_json(&r.columns, &r.rows.to_vecs());
+            let json = export_rows_json(&r.columns, &r.rows);
             match std::fs::write(&path, json) {
                 Ok(_) => {
                     let msg = ui_kit::tf!("Exported to {}", "已导出到 {}", path.display());
@@ -5616,7 +5616,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
             if r.columns.is_empty() {
                 return;
             }
-            match export_rows_csv(&r.columns, &r.rows.to_vecs()) {
+            match export_rows_csv(&r.columns, &r.rows) {
                 Ok(path) => {
                     let msg = ui_kit::tf!("Exported to {path}", "已导出到 {path}");
                     app.toast_error(msg);
@@ -5699,15 +5699,19 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
 }
 
 /// 导出任意结果集为 CSV,返回目标路径或错误
-pub fn export_rows_csv(columns: &[String], rows: &[Vec<Option<String>>]) -> Result<String, String> {
+/// 导出函数接受 RowAccess(查询页 RowStore / 表页 Vec 通吃):
+/// 大结果集直接从扁平池逐格读,不再 to_vecs 复制一份(5 万行会瞬时多出 ~57MB)
+pub fn export_rows_csv<R: RowAccess + ?Sized>(
+    columns: &[String],
+    rows: &R,
+) -> Result<String, String> {
     let mut out = String::from("\u{FEFF}");
     out.push_str(&columns.join(","));
     out.push('\n');
-    for row in rows {
-        let cells: Vec<String> = row
-            .iter()
-            .map(|v| {
-                let s = v.as_deref().unwrap_or("");
+    for r in 0..rows.row_count() {
+        let cells: Vec<String> = (0..columns.len())
+            .map(|i| {
+                let s = rows.cell_str(r, i).unwrap_or("");
                 if s.contains([',', '"', '\n']) {
                     format!("\"{}\"", s.replace('"', "\"\""))
                 } else {
@@ -6986,15 +6990,16 @@ fn json_escape(s: &str) -> String {
     out
 }
 
-pub fn export_rows_json(columns: &[String], rows: &[Vec<Option<String>>]) -> String {
+pub fn export_rows_json<R: RowAccess + ?Sized>(columns: &[String], rows: &R) -> String {
     let mut out = String::from("[\n");
-    for r in rows {
+    for r in 0..rows.row_count() {
         out.push_str("  {");
         for (i, c) in columns.iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
-            match &r[i] {
+            // 旧实现对短行直接 r[i] 索引会 panic;cell_str 对缺格返回 None 落到 null
+            match rows.cell_str(r, i) {
                 Some(v) if v.parse::<f64>().is_ok() || v == "true" || v == "false" => {
                     out.push_str(&format!("\n    \"{}\": {}", json_escape(c), v))
                 }
@@ -7016,10 +7021,10 @@ pub fn export_rows_json(columns: &[String], rows: &[Vec<Option<String>>]) -> Str
     out
 }
 
-pub fn export_rows_inserts(
+pub fn export_rows_inserts<R: RowAccess + ?Sized>(
     table: &str,
     columns: &[String],
-    rows: &[Vec<Option<String>>],
+    rows: &R,
     dialect: shujing_core::edits::Dialect,
 ) -> String {
     let mysql = dialect == shujing_core::edits::Dialect::Mysql;
@@ -7029,12 +7034,11 @@ pub fn export_rows_inserts(
         .map(|c| crate::app::quote_ident_by(c, mysql))
         .collect();
     let mut out = String::new();
-    for r in rows {
-        let vals: Vec<String> = r
-            .iter()
-            .map(|v| match v {
+    for r in 0..rows.row_count() {
+        let vals: Vec<String> = (0..columns.len())
+            .map(|i| match rows.cell_str(r, i) {
                 None => "NULL".to_string(),
-                Some(s) if s.parse::<f64>().is_ok() => s.clone(),
+                Some(s) if s.parse::<f64>().is_ok() => s.to_string(),
                 // 字面量走方言:SQL Server 带 N 前缀(否则中文回放成 ???),MySQL 反斜杠双写
                 Some(s) => shujing_core::edits::literal(s, dialect),
             })
@@ -7240,5 +7244,65 @@ mod grid_keys_tests {
         assert_eq!(rows[1][1].as_deref(), Some("y"));
         assert_eq!(rows[1][2].as_deref(), Some("z"));
         assert_eq!(changes.len(), 2);
+    }
+}
+
+/// 导出函数对 RowStore 与 Vec 两种输入产出必须字节一致(泛型化不改行为);
+/// 同时覆盖 NULL/数字/逗号引号转义/短行(短行旧行为是越界 panic,现落 null)
+#[cfg(test)]
+mod export_rowaccess_tests {
+    use super::*;
+    use shujing_core::RowStore;
+
+    fn sample_vecs() -> Vec<Vec<Option<String>>> {
+        vec![
+            vec![Some("1".into()), None, Some("a,b".into()), Some("2.5".into())],
+            vec![Some("2".into()), Some("中文值".into()), Some("含\"引号\"".into()), None],
+            vec![Some("3".into()), Some("true".into()), Some("x".into()), Some("y".into())],
+        ]
+    }
+
+    #[test]
+    fn exports_are_identical_for_rowstore_and_vecs() {
+        let vecs = sample_vecs();
+        let mut store = RowStore::from_vecs(vecs.clone());
+        let cols = vec!["id".to_string(), "flag".to_string(), "note".to_string(), "score".to_string()];
+
+        assert_eq!(export_rows_json(&cols, &store), export_rows_json(&cols, &vecs));
+        // golden 断言:等价性杀不死「两边一起错」的实现,正确性靠精确期望值守住
+        assert_eq!(
+            export_rows_json(&cols, &store),
+            "[\n  {\n    \"id\": 1,\n    \"flag\": null,\n    \"note\": \"a,b\",\n    \"score\": 2.5\n  },\n  {\n    \"id\": 2,\n    \"flag\": \"中文值\",\n    \"note\": \"含\\\"引号\\\"\",\n    \"score\": null\n  },\n  {\n    \"id\": 3,\n    \"flag\": true,\n    \"note\": \"x\",\n    \"score\": \"y\"\n  }\n]"
+        );
+        // csv 返回临时文件路径,等价性要读回文件内容比
+        let csv_of =
+            |rows: &dyn Fn() -> Result<String, String>| -> String { std::fs::read_to_string(rows().unwrap()).unwrap() };
+        let a = csv_of(&|| export_rows_csv(&cols, &store));
+        let b = csv_of(&|| export_rows_csv(&cols, &vecs));
+        assert_eq!(a, b, "csv 内容应一致");
+        let csv_golden = "\u{FEFF}id,flag,note,score\n1,,\"a,b\",2.5\n2,中文值,\"含\"\"引号\"\"\",\n3,true,x,y\n";
+        assert_eq!(a, csv_golden);
+        assert_eq!(
+            export_rows_inserts("t", &cols, &store, shujing_core::edits::Dialect::Standard),
+            "INSERT INTO \"t\" (\"id\", \"flag\", \"note\", \"score\") VALUES (1, NULL, 'a,b', 2.5);\n\
+             INSERT INTO \"t\" (\"id\", \"flag\", \"note\", \"score\") VALUES (2, '中文值', '含\"引号\"', NULL);\n\
+             INSERT INTO \"t\" (\"id\", \"flag\", \"note\", \"score\") VALUES (3, 'true', 'x', 'y');\n"
+        );
+        for d in [shujing_core::edits::Dialect::Mysql, shujing_core::edits::Dialect::Standard] {
+            assert_eq!(export_rows_inserts("t", &cols, &store, d), export_rows_inserts("t", &cols, &vecs, d));
+        }
+
+        // 截断后的 RowStore(truncate 掉尾行)与等量 Vec 也一致
+        store.truncate(2);
+        assert_eq!(export_rows_json(&cols, &store), export_rows_json(&cols, &vecs[..2]));
+
+        // 短行(行短于列数):旧行为越界 panic,新行为缺格落 NULL/null
+        let mut short = RowStore::new();
+        short.push_cell(Some("only"));
+        short.end_row();
+        let j = export_rows_json(&cols, &short);
+        assert!(j.contains("\"flag\": null") && j.contains("\"note\": null"), "{j}");
+        let c = csv_of(&|| export_rows_csv(&cols, &short));
+        assert!(c.contains("only,,,"), "{c}");
     }
 }
