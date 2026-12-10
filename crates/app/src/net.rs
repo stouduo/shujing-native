@@ -153,7 +153,14 @@ mod blocking_panic_tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_eq!(DONE.load(Ordering::SeqCst), 1, "闭包应已执行到 panic 点");
-        std::thread::sleep(std::time::Duration::from_millis(100)); // 给 catch_unwind+wake 留时间
+        // log_panic 在 wake 之前要做符号化(CI macos runner 上可达秒级),固定 sleep 会 flake,
+        // 轮询等 wake(上限 3s)
+        for _ in 0..150 {
+            if WAKE_COUNT.load(Ordering::SeqCst) > n0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         assert_eq!(DONE.load(Ordering::SeqCst), 1, "panic 后不应重复执行");
         assert!(
             WAKE_COUNT.load(Ordering::SeqCst) > n0,
