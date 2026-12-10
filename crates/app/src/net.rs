@@ -25,10 +25,14 @@ pub fn set_ui_ctx(ctx: egui::Context) {
 }
 
 fn wake_ui() {
+    // 计数器给测试用:断言 panic 路径也执行了唤醒(不能只靠 ctx flag,并行测试会互相污染)
+    WAKE_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     if let Some(ctx) = UI_CTX.get() {
         ctx.request_repaint();
     }
 }
+
+pub(crate) static WAKE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// 把 malloc 的空闲页立即还给系统(macOS 专有;其他平台空操作)。
 /// 进程空闲时零分配,malloc 不会主动回收刚释放的页——实测 600 个标签加载完静置时
@@ -52,6 +56,25 @@ pub(crate) fn trim_due(now_ms: i64, last_ms: i64, gap_ms: i64) -> bool {
     now_ms.saturating_sub(last_ms) >= gap_ms
 }
 
+/// panic 消息格式化 + 落 ~/shujing_panic.log(spawn 与 spawn_blocking 共用)
+fn log_panic(kind: &str, p: Box<dyn std::any::Any + Send>) {
+    let msg = p
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "未知 panic".into());
+    let line = format!(
+        "[{}] 后台任务({kind}) panic: {msg}\n",
+        std::backtrace::Backtrace::force_capture()
+    );
+    eprint!("{line}");
+    let path = std::env::var("HOME").unwrap_or_default() + "/shujing_panic.log";
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
 /// 在后台 tokio 线程上执行 future(不阻塞 UI 帧)。
 /// catch_unwind:tokio 把任务 panic 捕进 JoinHandle,句柄丢弃即被静默吞掉,
 /// 对应 tab 会永远停在"读取中…"且无任何报错——panic 至少要落日志文件
@@ -61,33 +84,24 @@ where
 {
     runtime().spawn(async move {
         if let Err(p) = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(future)).await {
-            let msg = p
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| p.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "未知 panic".into());
-            let line = format!(
-                "[{}] 后台任务 panic: {msg}\n",
-                std::backtrace::Backtrace::force_capture()
-            );
-            eprint!("{line}");
-            let path = std::env::var("HOME").unwrap_or_default() + "/shujing_panic.log";
-            use std::io::Write;
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-                let _ = f.write_all(line.as_bytes());
-            }
+            log_panic("async", p);
         }
         wake_ui();
     });
 }
 
 /// 阻塞型任务(大文件解析等):丢进 blocking 池,不占用仅有的 2 个 async worker
+/// catch_unwind 与 spawn 对称:blocking 任务 panic 同样会被静默吞掉,而调用方
+/// 全是文件解析等易 panic 操作;1Hz 空转帧时代靠空转兜底 UI 刷新,现在不兜了——
+/// 不捕获 = 永久卡"读取中"且零日志(wake_ui 在 catch_unwind 之后,成败都唤醒)
 pub fn spawn_blocking<F>(f: F)
 where
     F: FnOnce() + Send + 'static,
 {
     runtime().spawn_blocking(move || {
-        f();
+        if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+            log_panic("blocking", p);
+        }
         wake_ui();
     });
 }
@@ -111,5 +125,56 @@ mod tests {
         drop(big);
         trim_heap();
         trim_heap();
+    }
+}
+
+#[cfg(test)]
+mod blocking_panic_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static DONE: AtomicUsize = AtomicUsize::new(0);
+
+    /// blocking 任务 panic 不能外泄(带崩进程),且 wake_ui 仍要执行(否则 UI 永久卡"读取中")。
+    /// 两个路径合在一个测试里顺序跑:WAKE_COUNT 是全局计数,并行测试会互相污染基线
+    #[test]
+    fn spawn_blocking_paths_run_and_wake() {
+        // ── panic 路径 ──
+        let n0 = WAKE_COUNT.load(Ordering::SeqCst);
+        spawn_blocking(|| {
+            DONE.fetch_add(1, Ordering::SeqCst);
+            panic!("blocking 探针 panic");
+        });
+        // 轮询等任务跑完(spawn_blocking 在独立线程)
+        for _ in 0..50 {
+            if DONE.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(DONE.load(Ordering::SeqCst), 1, "闭包应已执行到 panic 点");
+        std::thread::sleep(std::time::Duration::from_millis(100)); // 给 catch_unwind+wake 留时间
+        assert_eq!(DONE.load(Ordering::SeqCst), 1, "panic 后不应重复执行");
+        assert!(
+            WAKE_COUNT.load(Ordering::SeqCst) > n0,
+            "panic 后 wake_ui 必须仍执行,否则 UI 永久卡\"读取中\""
+        );
+        // 走到这里 = 测试进程没被 panic 击穿,catch_unwind 生效
+
+        // ── 正常路径 ──
+        let n1 = WAKE_COUNT.load(Ordering::SeqCst);
+        let n = std::sync::Arc::new(AtomicUsize::new(0));
+        let n2 = n.clone();
+        spawn_blocking(move || {
+            n2.fetch_add(1, Ordering::SeqCst);
+        });
+        for _ in 0..50 {
+            if n.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(n.load(Ordering::SeqCst), 1);
+        assert!(WAKE_COUNT.load(Ordering::SeqCst) > n1, "正常完成后也要唤醒");
     }
 }
