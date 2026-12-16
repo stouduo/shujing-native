@@ -105,7 +105,7 @@ pub fn paint_db_monogram(
 /// 不用字体字形——SF 无 ↵(回退到 Apple Symbols,度量不齐,渲染出来又小又
 /// 下沉,看着像乱码);⌘⇧ 在 SF 里有但 11pt 下笔画过细
 pub mod key_caps {
-    use super::{paint_icon, theme, Color32, Pos2, Shape, Stroke};
+    use super::{paint_icon, Color32, Pos2, Shape, Stroke};
     use crate::lucide;
 
     const STROKE: f32 = 1.3;
@@ -628,6 +628,17 @@ pub fn text_galley(
     p.layout_job(job)
 }
 
+/// [`text_galley`] 是否真的截掉了内容:epaint 截断时把末字形换成省略号,
+/// 原文自己就以省略号结尾时再比字数(截断必然丢字形)。只读排版结果,不再排版一次
+pub fn text_galley_elided(g: &egui::Galley, text: &str) -> bool {
+    let Some(last) = g.rows.last().and_then(|r| r.glyphs.last()) else {
+        return false;
+    };
+    last.chr == '…'
+        && (text.chars().last() != Some('…')
+            || g.rows.iter().map(|r| r.glyphs.len()).sum::<usize>() < text.chars().count())
+}
+
 /// 在 32pt 行内按统一基线画文字(等宽/比例/中文混排时基线一致)
 pub fn paint_baseline_text(
     p: &egui::Painter,
@@ -784,4 +795,31 @@ pub fn icon_box(p: &egui::Painter, c: egui::Pos2, color: Color32) {
     p.rect_stroke(r, egui::CornerRadius::same(3), st, egui::StrokeKind::Inside);
     p.line_segment([r.left_center(), r.right_center()], st);
     p.line_segment([egui::pos2(c.x, r.top()), egui::pos2(c.x, r.bottom())], st);
+}
+
+#[cfg(test)]
+mod elide_tests {
+    use super::*;
+
+    /// 省略判定跟排版结果走:窄=截断、宽=没截、原文自带省略号且没截=不算
+    #[test]
+    fn elided_follows_real_truncation() {
+        let mut harness = egui_kittest::Harness::builder().build(|ctx| {
+            let p = ctx.debug_painter();
+            let font = egui::FontId::proportional(13.0);
+            let text = "a-very-very-very-long-connection-name";
+            let narrow = text_galley(&p, text, font.clone(), Color32::PLACEHOLDER, 40.0);
+            assert!(text_galley_elided(&narrow, text), "40pt 放不下:截断");
+            let wide = text_galley(&p, text, font.clone(), Color32::PLACEHOLDER, 400.0);
+            assert!(!text_galley_elided(&wide, text), "400pt 放得下:没截断");
+            // 原文自己以省略号结尾且完整显示:末字形本来就是 …,不算截断
+            let tail = text_galley(&p, "end…", font.clone(), Color32::PLACEHOLDER, 400.0);
+            assert!(!text_galley_elided(&tail, "end…"));
+            // 原文以省略号结尾又被截断:字数对不上,算截断
+            let tail_cut =
+                text_galley(&p, "a-very-very-long-name…", font, Color32::PLACEHOLDER, 40.0);
+            assert!(text_galley_elided(&tail_cut, "a-very-very-long-name…"));
+        });
+        harness.run();
+    }
 }

@@ -297,12 +297,19 @@ pub struct QueryTab {
     pub optimize: Option<OptimizeState>,
     /// 结果集回写:单表 SELECT 检测出的表名
     pub result_table: Option<String>,
+    /// 结果集来源连接:查询执行时的快照。执行后用户切换工具栏连接/库或改写 SQL,
+    /// 结果集的回写目标仍必须指向产生它的那次执行。
+    pub result_conn_id: Option<String>,
     /// 单表结果集的列注释(拉主键时顺带取回;JOIN/聚合查询没有可靠来源,留空)
     pub col_comments: std::collections::HashMap<String, String>,
     /// 回写目标库(SQL 内显式库优先,否则执行时选中的库)
     pub result_db: Option<String>,
     pub result_pk: Vec<String>,
     pub pk_checked: bool,
+    /// 结果代次:每次查询结果落地递增,迟到的 PK 元数据据此丢弃
+    pub result_gen: u64,
+    /// 结果集字段血缘:按实际执行的 SQL 计算一次,不再每帧解析当前编辑器文本
+    pub result_lineage: Option<Vec<shujing_core::lineage::ColLineage>>,
     /// 结果集未保存修改:(行号, 列名, 新值)
     pub q_changes: Vec<(usize, String, Option<String>)>,
     /// q_changes 所属的结果集下标:多语句多结果集时行号不可跨集复用,
@@ -429,7 +436,11 @@ pub struct QueryMeta {
     pub sql: String,
     /// 连接名(展示用)
     pub conn: String,
+    /// 执行时连接 id(结果元数据/PK 查询必须用它,不能读执行后可能被改掉的标签状态)
+    pub conn_id: String,
     pub db: String,
+    /// EXPLAIN 等辅助查询不进历史
+    pub record_history: bool,
 }
 
 /// 查询历史弹窗状态(持久化 jsonl,点击回填编辑器)
@@ -1142,4 +1153,3 @@ impl ConnModal {
         }
     }
 }
-

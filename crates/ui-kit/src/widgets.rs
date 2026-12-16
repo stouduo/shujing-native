@@ -5,7 +5,7 @@ use crate::theme::RespTip;
 
 use crate::icons::{tool_face, ICON_SIZE};
 use crate::lucide::Icon;
-use crate::theme::{chip_h, fs_px, radius_ctrl, radius_small};
+use crate::theme::{chip_h, fs_px, radius_ctrl};
 use egui::{Color32, RichText, Sense};
 
 
@@ -63,12 +63,12 @@ pub fn where_chip(ui: &mut egui::Ui, active: bool, open: bool) -> egui::Response
     let g = ui.painter().layout_no_wrap(
         "WHERE".to_owned(),
         crate::theme::mono(12.0),
-        crate::theme::where_color(),
+        col,
     );
     ui.painter().galley(
         egui::pos2(rect.left() + 25.0, cy - g.size().y / 2.0),
         g,
-        crate::theme::where_color(),
+        col,
     );
     resp
 }
@@ -363,7 +363,7 @@ pub fn paint_grid_row_bg(
 pub fn paint_grid_cell_text(
     painter: &egui::Painter,
     rect: egui::Rect,
-    col: &str,
+    _col: &str,
     shown: Option<&str>,
     changed: bool,
     numeric: bool,

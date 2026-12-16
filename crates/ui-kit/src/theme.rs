@@ -621,7 +621,6 @@ pub trait RespTip {
 impl RespTip for egui::Response {
     fn tip(self, text: impl Into<String>) -> egui::Response {
         self.on_hover_ui(|ui| {
-            let p = c();
             let margin = ui.style().spacing.menu_margin.left.max(1) as f32;
             let frame = ui.max_rect().expand(margin);
             ui.painter()
@@ -1878,19 +1877,27 @@ pub fn select(
         .find(|(val, _)| val == selected)
         .map(|(_, label)| label.as_str())
         .unwrap_or(selected);
-    // 值为空(尚未选择):显示占位提示,不留一个空框让人猜
+    // 值为空(尚未选择):显示占位提示,不留一个空框让人猜。
+    // 长连接名/库名不能画进右侧箭头:单行省略并留出箭头区(超宽时悬停看全名)。
     let placeholder = selected.is_empty();
-    painter.text(
-        egui::pos2(rect.left() + 12.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        if placeholder {
-            crate::t!("Select…", "请选择…")
-        } else {
-            shown
-        },
+    let max_text_w = (rect.width() - 12.0 - 26.0).max(12.0);
+    let text_g = crate::icons::text_galley(
+        painter,
+        if placeholder { crate::t!("Select…", "请选择…") } else { shown },
         egui::FontId::proportional(fs_px(13.0)),
+        Color32::PLACEHOLDER,
+        max_text_w,
+    );
+    // 真被省略号截掉才挂全名提示(按排版结果判定,不按字数估宽)
+    let elided = !placeholder && crate::icons::text_galley_elided(&text_g, shown);
+    painter.galley(
+        egui::pos2(rect.left() + 12.0, rect.center().y - text_g.size().y / 2.0),
+        text_g,
         if placeholder { p.muted } else { p.text },
     );
+    if elided {
+        resp.clone().tip(shown.to_owned());
+    }
     // CPUI 的折线箭头(≈10×6、1.5px),不是实心三角;颜色随次文字
     let cx = rect.right() - 14.0;
     let cy = rect.center().y;

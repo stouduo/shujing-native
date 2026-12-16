@@ -616,7 +616,9 @@ pub fn draw_query_view(
                     egui::Stroke::new(1.0, p.border),
                 );
                 for i in 0..nlines {
-                    let y = content_rect.top() + 12.0 + (i as f32 + 0.5) * lh - off_y;
+                    // content_rect 已在 editor_frame 的内边距之内(顶部 12pt 已扣掉),
+                    // 这里再加 12 会把行号整体下推一行。
+                    let y = content_rect.top() + (i as f32 + 0.5) * lh - off_y;
                     if y < clip.top() || y > clip.bottom() {
                         continue;
                     }
@@ -796,8 +798,10 @@ pub fn draw_query_view(
                     // 字段来源(完整版):解析 SELECT 清单,JOIN/别名消解/函数/星号全覆盖;
                     // CTE/子查询/UNION 诚实降级(core/lineage.rs 返回原因)。降级时没有可展示
                     // 的信息,不再常驻一行"未追踪"
-                    let lineage = match shujing_core::lineage::analyze(&q.sql) {
-                        Ok(cols) if !cols.is_empty() => {
+                    // 字段来源来自执行时快照(result_lineage),不随编辑器改动漂移,
+                    // 也不再每帧对当前 SQL 重新解析。
+                    let lineage = match q.result_lineage.as_deref() {
+                        Some(cols) if !cols.is_empty() => {
                             let pair = |c: &shujing_core::lineage::ColLineage| {
                                 format!("{} ← {}", c.output, c.source)
                             };

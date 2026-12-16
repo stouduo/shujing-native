@@ -419,6 +419,7 @@ pub enum BgEvent {
         tab_id: String,
         cols: Vec<String>,
         comments: Vec<(String, String)>,
+        gen: u64,
     },
     /// 自动补全:某表的列名(懒加载)
     AcColumnsDone {
@@ -1488,17 +1489,18 @@ impl ShujingApp {
             }),
         });
         self.active_tab = self.tabs.len() - 1;
-        self.open_sessions_refresh();
+        self.open_sessions_refresh(&id);
     }
 
-    /// 重拉会话列表
-    pub fn open_sessions_refresh(&mut self) {
-        let Some((tab_id, conn_id)) = self.tabs.iter().find_map(|t| match &t.kind {
-            TabKind::Session(s) => Some((t.id.clone(), s.conn_id.clone())),
+    /// 重拉指定会话标签的列表(多会话标签时不能去找第一个,否则刷新/终止会作用到别的连接)
+    pub fn open_sessions_refresh(&mut self, tab_id: &str) {
+        let Some(conn_id) = self.tabs.iter().find_map(|t| match (&t.kind, t.id == tab_id) {
+            (TabKind::Session(s), true) => Some(s.conn_id.clone()),
             _ => None,
         }) else {
             return;
         };
+        let tab_id = tab_id.to_string();
         self.session_loading(&tab_id, true);
         let tx = self.event_tx.clone();
         let service = self.service.clone();
@@ -1518,19 +1520,20 @@ impl ShujingApp {
     }
 
     /// 终止会话(query_only=仅中断当前查询)
-    pub fn session_kill(&mut self, sid: &str, query_only: bool) {
-        let Some(conn_id) = self.tabs.iter().find_map(|t| match &t.kind {
-            TabKind::Session(s) => Some(s.conn_id.clone()),
+    pub fn session_kill(&mut self, tab_id: &str, sid: &str, query_only: bool) {
+        let Some(conn_id) = self.tabs.iter().find_map(|t| match (&t.kind, t.id == tab_id) {
+            (TabKind::Session(s), true) => Some(s.conn_id.clone()),
             _ => None,
         }) else {
             return;
         };
+        let tab_id = tab_id.to_string();
         let sid = sid.to_string();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
         net::spawn(async move {
             let result = service.kill_session(&conn_id, &sid, query_only).await;
-            let _ = tx.send(BgEvent::SessionKilled { tab_id: String::new(), result });
+            let _ = tx.send(BgEvent::SessionKilled { tab_id, result });
         });
     }
 
@@ -3048,6 +3051,9 @@ impl ShujingApp {
         };
         let conn_id = rt.conn_id.clone();
         let db = rt.db;
+        // 先判定是否换了 key,再写 selected_key:写完之后再比较永远相等,
+        // 切 key 时 rename/ttl/值编辑草稿会残留并作用到新 key 上。
+        let key_changed = rt.selected_key.as_deref() != Some(key.as_str());
         rt.selected_key = Some(key.clone());
         rt.detail = None;
         rt.detail_loading = true;
@@ -3056,7 +3062,6 @@ impl ShujingApp {
         // 切 key 清掉内联编辑残留,否则草稿会作用到新 key 上。
         // 同 key 的刷新(写操作完成后的自动 Refresh)不清键级草稿(TTL/重命名/值编辑),
         // 否则正在输入的内容会被迟到刷新无声吞掉;行级草稿绑定行下标,刷新必清
-        let key_changed = rt.selected_key.as_deref() != Some(key.as_str());
         if key_changed {
             rt.rename_draft = None;
             rt.ttl_draft = None;
@@ -3221,9 +3226,12 @@ impl ShujingApp {
                 error: None,
                 optimize: None,
                 result_table: None,
+                result_conn_id: None,
                 result_db: None,
                 result_pk: vec![],
                 pk_checked: false,
+                result_gen: 0,
+                result_lineage: None,
                 q_changes: vec![],
                 q_changes_set: 0,
                 q_editing: None,
@@ -3573,7 +3581,13 @@ impl ShujingApp {
             .find(|c| c.id == conn_id)
             .map(|c| c.name.clone())
             .unwrap_or_default();
-        let meta = crate::app::QueryMeta { sql: sql.clone(), conn: conn_name, db: db.clone().unwrap_or_default() };
+        let meta = crate::app::QueryMeta {
+            sql: sql.clone(),
+            conn: conn_name,
+            conn_id: conn_id.clone(),
+            db: db.clone().unwrap_or_default(),
+            record_history: true,
+        };
         net::spawn(async move {
             let result = service.run_sql_db(&conn_id, sql, Some(max_rows), db.as_deref()).await;
             let _ = tx.send(BgEvent::QueryDone { tab_id, result, meta });
@@ -3588,6 +3602,9 @@ impl ShujingApp {
         let TabKind::Query(q) = &tab.kind else {
             return;
         };
+        if q.running {
+            return;
+        }
         let sql = q.sql.trim().to_string();
         let head = sql.get(..8).unwrap_or("").to_uppercase();
         if sql.is_empty() || (!head.starts_with("SELECT") && !head.starts_with("WITH")) {
@@ -3619,7 +3636,13 @@ impl ShujingApp {
             let _ = tx.send(BgEvent::QueryDone {
                 tab_id: tid,
                 result,
-                meta: crate::app::QueryMeta { sql: hist_sql, conn: conn_name, db: db.clone().unwrap_or_default() },
+                meta: crate::app::QueryMeta {
+                    sql: hist_sql,
+                    conn: conn_name,
+                    conn_id,
+                    db: db.clone().unwrap_or_default(),
+                    record_history: false,
+                },
             });
         });
     }
@@ -3652,7 +3675,13 @@ impl ShujingApp {
             .find(|c| c.id == conn_id)
             .map(|c| c.name.clone())
             .unwrap_or_default();
-        let meta = crate::app::QueryMeta { sql: sql.clone(), conn: conn_name, db: db.clone().unwrap_or_default() };
+        let meta = crate::app::QueryMeta {
+            sql: sql.clone(),
+            conn: conn_name,
+            conn_id: conn_id.clone(),
+            db: db.clone().unwrap_or_default(),
+            record_history: true,
+        };
         net::spawn(async move {
             let result = service.run_sql_db(&conn_id, sql, Some(max_rows), db.as_deref()).await;
             let _ = tx.send(BgEvent::QueryDone { tab_id, result, meta });
@@ -3694,7 +3723,13 @@ impl ShujingApp {
             .find(|c| c.id == conn_id)
             .map(|c| c.name.clone())
             .unwrap_or_default();
-        let meta = crate::app::QueryMeta { sql: cmd.clone(), conn: conn_name, db: q.database.clone().unwrap_or_default() };
+        let meta = crate::app::QueryMeta {
+            sql: cmd.clone(),
+            conn: conn_name,
+            conn_id: conn_id.clone(),
+            db: q.database.clone().unwrap_or_default(),
+            record_history: true,
+        };
         net::spawn(async move {
             let result = service.redis_run(&conn_id, &cmd).await.map(|lines| {
                 vec![shujing_core::ExecResult {
@@ -5084,7 +5119,11 @@ impl ShujingApp {
             return;
         }
         let mut tabs = Vec::new();
-        for t in &self.tabs {
+        // active 必须是"保存下来的标签列表"里的下标:原样存 self.active_tab 时,
+        // 排在活动标签之前的 Tool/Kafka/Rabbit 等不入会话的标签会让恢复后落到别的标签。
+        let mut active_saved = 0usize;
+        for (i, t) in self.tabs.iter().enumerate() {
+            let before = tabs.len();
             match &t.kind {
                 // 工具页不入会话(重启后从侧栏工具箱树重开)
                 TabKind::Tool(_) => {}
@@ -5133,10 +5172,14 @@ impl ShujingApp {
                     kind: d.kind.clone(),
                 }),
             }
+            // 活动标签本身不入会话(工具/Kafka/…):取它之前最近的一个入会话标签
+            if tabs.len() > before && i <= self.active_tab {
+                active_saved = tabs.len() - 1;
+            }
         }
         let data = SessionData {
             tabs,
-            active: self.active_tab,
+            active: active_saved,
             online: self
                 .trees
                 .iter()
@@ -5261,9 +5304,12 @@ impl ShujingApp {
                             error: None,
                             optimize: None,
                             result_table: None,
+                            result_conn_id: None,
                             result_db: None,
                             result_pk: vec![],
                             pk_checked: false,
+                            result_gen: 0,
+                            result_lineage: None,
                             q_changes: vec![],
                 q_changes_set: 0,
                             q_editing: None,
@@ -5878,8 +5924,10 @@ impl ShujingApp {
                         elapsed_ms: h_elapsed,
                         err: h_err,
                     };
-                    let hp = self.config_dir.join("query_history.jsonl");
-                    let _ = shujing_core::history::append(&hp, &entry, 500);
+                    if meta.record_history {
+                        let hp = self.config_dir.join("query_history.jsonl");
+                        let _ = shujing_core::history::append(&hp, &entry, 500);
+                    }
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                         if let TabKind::Query(q) = &mut tab.kind {
                             q.running = false;
@@ -5890,17 +5938,28 @@ impl ShujingApp {
                                     q.q_changes.clear();
                                     q.q_changes_set = 0;
                                     q.q_editing = None;
-                                    let det = detect_single_table(&q.sql);
+                                    // 用实际执行的那条 SQL(meta.sql),不是当前编辑器文本:
+                                    // 执行后改写编辑器会让结果集指向错误的表/库。
+                                    let det = detect_single_table(&meta.sql);
                                     q.result_table = det.as_ref().map(|(_, t)| t.clone());
-                                    // SQL 里显式写了库就用它,否则用执行时选中的库
+                                    // SQL 里显式写了库就用它,否则用执行时选中的库(不用当前标签值)
                                     q.result_db = det
                                         .and_then(|(d, _)| d)
-                                        .or_else(|| q.database.clone());
+                                        .or_else(|| {
+                                            (!meta.db.is_empty()).then(|| meta.db.clone())
+                                        });
+                                    q.result_conn_id = Some(meta.conn_id.clone());
+                                    q.result_lineage =
+                                        shujing_core::lineage::analyze(&meta.sql)
+                                            .ok()
+                                            .filter(|c| !c.is_empty());
+                                    q.result_gen = q.result_gen.wrapping_add(1);
                                     q.pk_checked = false;
                                     // 单表 SELECT:拉主键判断结果集可否回写
                                     if let Some(t) = q.result_table.clone() {
-                                        let conn_id = q.conn_id.clone();
+                                        let conn_id = meta.conn_id.clone();
                                         let db = q.result_db.clone();
+                                        let gen = q.result_gen;
                                         let tid = tab_id.clone();
                                         let tx = self.event_tx.clone();
                                         let service = self.service.clone();
@@ -5930,6 +5989,7 @@ impl ShujingApp {
                                                 tab_id: tid,
                                                 cols,
                                                 comments,
+                                                gen,
                                             });
                                         });
                                     }
@@ -6175,13 +6235,13 @@ impl ShujingApp {
                     }
                     continue;
                 }
-                BgEvent::SessionKilled { result, .. } => {
+                BgEvent::SessionKilled { tab_id, result } => {
                     match &result {
                         Ok(_) => self.toast_error(ui_kit::t!("Session terminated", "已终止会话").to_string()),
                         Err(e) => self.toast_error(e.clone()),
                     }
                     // 终止后自动刷新
-                    self.open_sessions_refresh();
+                    self.open_sessions_refresh(&tab_id);
                     continue;
                 }
                 BgEvent::TransferSrcCols { cols } => {
@@ -6380,6 +6440,7 @@ impl ShujingApp {
                 BgEvent::KafkaGroupsLoaded { tab_id, result } => {
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                         if let TabKind::Kafka(k) = &mut t.kind {
+                            k.loading = false;
                             match result {
                                 Ok(g) => {
                                     k.groups = Some(g);
@@ -6388,48 +6449,6 @@ impl ShujingApp {
                                 Err(e) => self.toast_error(e),
                             }
                         }
-                    }
-                    continue;
-                }
-                BgEvent::KafkaTopicCreated { tab_id, result } => {
-                    let _ = self.kafka_set(&tab_id, |k| {
-                        k.topic_busy = false;
-                        k.new_open = false;
-                        k.drop_arm = false;
-                    });
-                    match &result {
-                        Ok(_) => {
-                            self.toast_error(ui_kit::t!("Topic created", "已创建 topic").to_string());
-                            self.kafka_reload_topics(&tab_id);
-                        }
-                        Err(e) => self.toast_error(e.clone()),
-                    }
-                    continue;
-                }
-                BgEvent::KafkaTopicDeleted { tab_id, result } => {
-                    let keep = match self.kafka_state(&tab_id) {
-                        Some((_, sel, ..)) => sel.unwrap_or_default(),
-                        None => String::new(),
-                    };
-                    let _ = self.kafka_set(&tab_id, |k| {
-                        k.topic_busy = false;
-                        k.drop_arm = false;
-                    });
-                    match &result {
-                        Ok(_) => {
-                            self.toast_error(format!(
-                                "{} {keep}",
-                                ui_kit::t!("Topic deleted", "已删除 topic")
-                            ));
-                            let _ = self.kafka_set(&tab_id, |k| {
-                                if k.selected.as_deref() == Some(keep.as_str()) {
-                                    k.selected = None;
-                                    k.msgs.clear();
-                                }
-                            });
-                            self.kafka_reload_topics(&tab_id);
-                        }
-                        Err(e) => self.toast_error(e.clone()),
                     }
                     continue;
                 }
@@ -7015,9 +7034,13 @@ impl ShujingApp {
                     tab_id,
                     cols,
                     comments,
+                    gen,
                 } => {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                         if let TabKind::Query(q) = &mut tab.kind {
+                            if q.result_gen != gen {
+                                continue;
+                            }
                             q.result_pk = cols;
                             q.col_comments = comments.into_iter().collect();
                             q.pk_checked = true;

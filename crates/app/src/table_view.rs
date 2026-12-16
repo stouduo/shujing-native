@@ -1834,6 +1834,15 @@ pub(crate) fn draw_table_view(
             tab_id: tab_id_s.clone(),
         });
     }
+    if page_reload {
+        // 每页行数变化必须重新取数:此前只改 page_size/page,页脚显示新页数,
+        // 表格内容却还是旧页。
+        tab.page = 1;
+        actions.push(TabAction::SetPage {
+            tab_id: tab_id_s.clone(),
+            page: 1,
+        });
+    }
 
     // ---- 筛选栏(字段/自由两种模式)
     if tab.filter_bar_open {
@@ -2229,7 +2238,7 @@ pub(crate) fn draw_table_view(
                     .drag_to_scroll(false)
                     .auto_shrink([false, false])
                     // 常驻横向滚动条:即便没有溢出也显示,用户能明确知道表格可横向滚动
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width().max(desired_w));
                         // 注:数据网格的“按住拖动平移”手势已移除——按住数据格拖动现在是
@@ -4737,6 +4746,16 @@ pub(crate) fn run_delete_rows(app: &mut ShujingApp, tab_id: &str, gen: u64, ris:
         .iter()
         .filter_map(|p| t.columns.iter().position(|c| c == p))
         .collect();
+    if pk_idxs.len() != t.pk_cols.len() {
+        app.toast_error(
+            ui_kit::t!(
+                "Primary key columns are missing from the current page, cannot delete rows",
+                "当前页缺少完整主键列,无法删除行"
+            )
+            .to_string(),
+        );
+        return;
+    }
     let mut deletes: Vec<Vec<(String, String)>> = Vec::new();
     let mut skipped = 0usize;
     for ri in ris {
@@ -5023,12 +5042,12 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
         TabAction::RedisStreamAdd { tab_id, key } => app.redis_stream_add(&tab_id, &key),
         TabAction::RedisStreamGroups { tab_id, key } => app.redis_stream_groups(&tab_id, &key),
         TabAction::OpenSessions { conn_id } => app.open_sessions(&conn_id),
-        TabAction::SessionsRefresh { tab_id: _ } => app.open_sessions_refresh(),
+        TabAction::SessionsRefresh { tab_id } => app.open_sessions_refresh(&tab_id),
         TabAction::SessionKill {
-            tab_id: _,
+            tab_id,
             sid,
             query_only,
-        } => app.session_kill(&sid, query_only),
+        } => app.session_kill(&tab_id, &sid, query_only),
         TabAction::OpenRedisInfo { conn_id } => app.open_redis_info(&conn_id),
         TabAction::OpenKvConsole { conn_id } => app.open_kv(&conn_id),
         TabAction::KvLoad { tab_id } => app.kv_load(&tab_id),
@@ -5480,7 +5499,11 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
                 app.toast_error(ui_kit::t!("No changes to save", "没有可保存的修改").to_string());
                 return;
             }
-            let conn_id = q.conn_id.clone();
+            // 回写必须走产生该结果集的连接(执行时快照),不能读工具栏当前连接
+            let conn_id = q
+                .result_conn_id
+                .clone()
+                .unwrap_or_else(|| q.conn_id.clone());
             let tx = app.event_tx.clone();
             let service = app.service.clone();
             let tid = tab_id.clone();
