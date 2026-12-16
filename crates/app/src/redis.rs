@@ -183,33 +183,26 @@ pub fn draw_redis_view(
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             let filter = rt.pattern.trim().to_lowercase();
-                            // 下标列表免整列表 clone;lowercase 每 key 只算一次
-                            // (此前 contains + glob 各算一次,万 key 每帧 2 万次分配)
-                            let mut shown: Vec<usize> = (0..rt.keys.len())
-                                .filter(|&i| {
-                                    let k = &rt.keys[i];
-                                    if filter.is_empty() {
-                                        return true;
-                                    }
-                                    let kl = k.to_lowercase();
-                                    kl.contains(&filter) || glob_match(&filter, &kl)
-                                })
-                                .collect();
-                            // 扫描在途(含游标未归零的续扫窗口)冻结排序:分批到达
-                            // 每批都整列表重排的话,按压中的行会被换成隔壁 key
-                            // (行是位置型 id,点击会确认在"当前位置的行"上)→ 点错 key
+                            // 过滤+排序的缓存:pattern/sort/keys_rev 都没变就直接用上次
+                            // 结果(万 key 的每帧过滤+O(n log n) 排序是最大头)。shown 是
+                            // 下标列表,免整列表 clone;lowercase 每 key 只算一次
                             let sorting_frozen = rt.scanning || rt.cursor != 0;
-                            match rt.sort {
-                                // shown 是下标:按 key 名排序(索引比较走 rt.keys)
-                                1 if !sorting_frozen => {
-                                    shown.sort_by(|a, b| rt.keys[*a].cmp(&rt.keys[*b]))
+                            let shown = match rt.shown_cache.as_ref() {
+                                Some((p, s, rev, list))
+                                    if p == &filter && *s == rt.sort && *rev == rt.keys_rev =>
+                                {
+                                    list.clone()
                                 }
-                                2 if !sorting_frozen => {
-                                    shown.sort_by(|a, b| rt.keys[*a].cmp(&rt.keys[*b]));
-                                    shown.reverse();
+                                _ => {
+                                    let v = compute_shown(&rt.keys, &filter, rt.sort);
+                                    // 扫描在途时不缓存(列表还会变;冻结语义本来就不排序)
+                                    if !sorting_frozen {
+                                        rt.shown_cache =
+                                            Some((filter.clone(), rt.sort, rt.keys_rev, v.clone()));
+                                    }
+                                    v
                                 }
-                                _ => {}
-                            }
+                            };
                             if shown.is_empty() && !rt.scanning {
                                 ui.centered_and_justified(|ui| {
                                     ui.label(RichText::new(ui_kit::t!("No matching keys", "无匹配 key")).size(theme::fs_px(12.0)).color(p.muted));
@@ -325,6 +318,31 @@ fn type_color(t: &str) -> Color32 {
         _ => K::Other,
     };
     theme::type_color(kind)
+}
+
+/// 键列表的过滤+排序(返回 keys 的下标):sort 1=升序 2=降序,0=扫描序。
+/// 过滤大小写无关(包含或 glob);lowercase 每 key 只算一次
+fn compute_shown(keys: &[String], filter: &str, sort: u8) -> Vec<usize> {
+    let filter = filter.to_lowercase(); // 契约自足:调用方传原文也行
+    let mut shown: Vec<usize> = (0..keys.len())
+        .filter(|&i| {
+            let k = &keys[i];
+            if filter.is_empty() {
+                return true;
+            }
+            let kl = k.to_lowercase();
+            kl.contains(&filter) || glob_match(&filter, &kl)
+        })
+        .collect();
+    match sort {
+        1 => shown.sort_by(|a, b| keys[*a].cmp(&keys[*b])),
+        2 => {
+            shown.sort_by(|a, b| keys[*a].cmp(&keys[*b]));
+            shown.reverse();
+        }
+        _ => {}
+    }
+    shown
 }
 
 fn draw_key_row(
@@ -1556,5 +1574,21 @@ mod type_color_tests {
                 assert_ne!(cs[i], cs[j], "{} 与 {} 同色", ["string","hash","zset","stream","set","list"][i], ["string","hash","zset","stream","set","list"][j]);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod redis_tests {
+    use super::compute_shown;
+
+    /// 过滤+排序纯函数的语义(缓存层的键=pattern/sort/keys_rev)
+    #[test]
+    fn compute_shown_filters_sorts_reverses() {
+        let keys = vec!["b:2".into(), "a:1".into(), "c:3".into(), "user:9".into()];
+        assert_eq!(compute_shown(&keys, "", 0), vec![0, 1, 2, 3], "无过滤:扫描序");
+        assert_eq!(compute_shown(&keys, "", 1), vec![1, 0, 2, 3], "升序");
+        assert_eq!(compute_shown(&keys, "", 2), vec![3, 2, 0, 1], "降序");
+        assert_eq!(compute_shown(&keys, "a:*", 0), vec![1], "glob 过滤");
+        assert_eq!(compute_shown(&keys, "C", 0), vec![2], "大小写无关包含");
     }
 }

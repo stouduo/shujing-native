@@ -1643,7 +1643,23 @@ impl ShujingApp {
         let tx = self.event_tx.clone();
         let tid = tab_id.to_string();
         net::spawn(async move {
-            let result = shujing_core::http_tool::send(&req, timeout, follow).await;
+            // panic 也必须回填事件:spawn 层的 catch_unwind 只记日志,
+            // 不回填的话工具页会永远停在「运行中」
+            let result = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+                async { shujing_core::http_tool::send(&req, timeout, follow).await },
+            ))
+            .await
+            .unwrap_or_else(|p| {
+                let msg = p
+                    .downcast_ref::<&str>()
+                    .map(|s| s.to_string())
+                    .or_else(|| p.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "未知 panic".into());
+                Err(format!(
+                    "{}: {msg}",
+                    ui_kit::t!("Internal error", "内部错误")
+                ))
+            });
             let _ = tx.send(BgEvent::ToolboxHttpDone {
                 tab_id: tid,
                 gen,
@@ -2959,6 +2975,8 @@ impl ShujingApp {
             kind: TabKind::Redis(RedisTab {
                 conn_id: conn_id.to_string(),
                 db,
+                shown_cache: None,
+                keys_rev: 0,
                 pattern: "*".to_string(),
                 cursor: 0,
                 keys: vec![],
@@ -5545,6 +5563,8 @@ impl ShujingApp {
                             stream_add_text: String::new(),
                             stream_groups: None,
                             stream_busy: false,
+                            shown_cache: None,
+                            keys_rev: 0,
                             conn_id: conn.clone(),
                             db: *db,
                             pattern: "*".to_string(),
@@ -7180,6 +7200,7 @@ impl ShujingApp {
                             rt.cursor = cursor;
                             if reset {
                                 rt.keys = keys;
+                                rt.keys_rev = rt.keys_rev.wrapping_add(1);
                                 // 换 pattern 重扫:旧 key 的徽标映射清掉(新 key 同名时类型可能不同)
                                 rt.key_types.clear();
                                 rt.key_ttls.clear();
@@ -7192,6 +7213,7 @@ impl ShujingApp {
                                     .filter(|k| !known.contains(k))
                                     .collect();
                                 rt.keys.extend(fresh);
+                                rt.keys_rev = rt.keys_rev.wrapping_add(1);
                             }
                             self.redis_fetch_badges(&tab_id);
                         }
@@ -7228,6 +7250,7 @@ impl ShujingApp {
                             // key 已不存在(过期/他端删除):从列表摘掉而不是永远"加载失败"
                             if e.contains(&ui_kit::t!("does not exist or has expired", "不存在或已过期")) {
                                 rt.keys.retain(|k| k != &key);
+                                rt.keys_rev = rt.keys_rev.wrapping_add(1);
                                 rt.key_types.remove(&key);
                                 rt.key_ttls.remove(&key);
                                 if rt.selected_key.as_deref() == Some(key.as_str()) {
@@ -7311,6 +7334,7 @@ impl ShujingApp {
                     match op {
                         RedisOp::Del { key } => {
                             rt.keys.retain(|k| *k != key);
+                            rt.keys_rev = rt.keys_rev.wrapping_add(1);
                             rt.key_types.remove(&key);
                             rt.key_ttls.remove(&key);
                             // 只清掉被删 key 自己的选中态:用户已切到别的 key 时不顶掉
@@ -7328,6 +7352,7 @@ impl ShujingApp {
                                 let p = p.min(rt.keys.len());
                                 rt.keys.insert(p, to.clone());
                             }
+                            rt.keys_rev = rt.keys_rev.wrapping_add(1);
                             if let Some(t) = rt.key_types.remove(&from) {
                                 rt.key_types.insert(to.clone(), t);
                             }

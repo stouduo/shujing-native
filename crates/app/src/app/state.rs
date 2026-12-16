@@ -956,6 +956,10 @@ pub struct RedisAnalyzeState {
 pub struct RedisTab {
     pub conn_id: String,
     pub db: u8,
+    /// 键列表缓存:已过滤+排序的下标(pattern/sort/keys_rev 命中才用)
+    pub shown_cache: Option<(String, u8, u64, Vec<usize>)>,
+    /// keys 代次:扫描/删除/改名都会推,shown_cache 据此失效
+    pub keys_rev: u64,
     pub pattern: String,
     pub cursor: u64,
     pub keys: Vec<String>,

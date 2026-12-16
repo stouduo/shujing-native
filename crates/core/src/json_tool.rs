@@ -62,6 +62,19 @@ pub fn validate(s: &str) -> Result<Value, JsonErr> {
 
 #[cfg(test)]
 mod tests {
+    /// arbitrary_precision:超过 u64 的整数不能丢精度(此前 f64 化,
+    /// 20 位数字被舍入成科学计数法)
+    #[test]
+    fn format_keeps_big_integers() {
+        let v = crate::json_tool::validate(r#"{"id": 123456789012345678901234}"#).unwrap();
+        let out = serde_json::to_string_pretty(&v).unwrap();
+        assert!(
+            out.contains("123456789012345678901234"),
+            "大整数应原样保留: {out}"
+        );
+    }
+
+
     use super::*;
 
     #[test]

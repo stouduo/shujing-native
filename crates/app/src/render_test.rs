@@ -11737,6 +11737,8 @@ fn render_redis_detail_inline() {
         kind: TabKind::Redis(crate::app::RedisTab {
             conn_id: "c1".into(),
             db: 0,
+            shown_cache: None,
+            keys_rev: 0,
             pattern: "*".into(),
             cursor: 0,
             keys: vec!["user:1001".into()],
