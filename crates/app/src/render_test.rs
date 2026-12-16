@@ -794,6 +794,7 @@ fn render_mongo_v2_modals() {
             new_repl: "1".into(),
             drop_arm: false,
             topic_busy: false,
+                msgs_loading: false,
         }),
     }];
     let app2 = test_app(tabs, 0);
@@ -941,6 +942,7 @@ fn render_kafka_console_msgs() {
         new_repl: "1".into(),
         drop_arm: false,
         topic_busy: false,
+                msgs_loading: false,
     };
     let tabs = vec![Tab {
         id: "k1".into(),
@@ -3266,6 +3268,7 @@ fn console_tab(kind: &str, conn_id: &str) -> TabKind {
             new_repl: "1".into(),
             drop_arm: false,
             topic_busy: false,
+                msgs_loading: false,
         }),
         "kv" => TabKind::Kv(crate::app::KvTab {
             conn_id: cid(),
@@ -8791,6 +8794,7 @@ fn redis_batch_confirm_gates_delete() {
     let setup_done = std::cell::Cell::new(false);
     let app = std::cell::RefCell::new(test_app(vec![], 0));
     let st = crate::app::RedisBatchDeleteState {
+        tab_id: "r1".into(),
         conn_id: "c1".into(),
         db: 0,
         pattern: "cache:*".into(),
@@ -8853,6 +8857,7 @@ fn redis_batch_confirm_gates_delete() {
 fn render_redis_batchdel() {
     let mut app = test_app(vec![], 0);
     app.redis_batch_del = Some(crate::app::RedisBatchDeleteState {
+        tab_id: "r1".into(),
         conn_id: "c1".into(),
         db: 0,
         pattern: "cache:*".into(),
@@ -8931,6 +8936,7 @@ fn zz_tmp_gap() {
     // 2) redis 批量删除 armed(输入框+红按钮)
     let app2 = std::cell::RefCell::new(test_app(vec![], 0));
     app2.borrow_mut().redis_batch_del = Some(crate::app::RedisBatchDeleteState {
+        tab_id: "r1".into(),
         conn_id: "c1".into(),
         db: 0,
         pattern: "cache:*".into(),

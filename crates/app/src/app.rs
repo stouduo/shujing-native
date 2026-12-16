@@ -93,6 +93,9 @@ pub enum BgEvent {
     DriverInstalled(Result<String, String>),
     UpdateAvailable { tag: String, url: String },
     RedisBatchDone {
+        /// 发起批量操作的标签与 pattern:旧任务的事件不落进新开的弹窗
+        tab_id: String,
+        pattern: String,
         is_delete: bool,
         count: Option<u64>,
         error: Option<String>,
@@ -101,11 +104,13 @@ pub enum BgEvent {
         result: Result<(u64, u64), String>,
     },
     BackupProgress {
+        conn_id: String,
         done: usize,
         total: usize,
         table: String,
     },
     BackupDone {
+        conn_id: String,
         result: Result<(usize, u64, String, u64), String>,
     },
     AutoBackupDone {
@@ -113,6 +118,7 @@ pub enum BgEvent {
         result: Result<(usize, u64, String, u64), String>,
     },
     PluginDone {
+        tab_id: String,
         result: Result<String, String>,
     },
     DataDiffDone {
@@ -120,7 +126,9 @@ pub enum BgEvent {
         result: Result<shujing_core::data_diff::DataDiff, String>,
     },
     MongoDocDone {
-        op: u8, // 0 插入 1 替换 3 批量导入
+        op: u8, // 0 插入 1 替换 3 批量导入 9 取回文档
+        /// 目标文档 id:弹窗换对象后迟到的旧结果按它丢弃(op=3 导入恒 None)
+        doc_id: Option<String>,
         result: Result<String, String>,
     },
     KafkaTopicCreated {
@@ -132,9 +140,12 @@ pub enum BgEvent {
         result: Result<(), String>,
     },
     RedisInfoLoaded {
+        /// 发起时的连接:弹窗换连接后迟到的旧结果丢弃
+        conn_id: String,
         result: Result<Vec<shujing_core::redis_ops::InfoSection>, String>,
     },
     RedisSlowlogLoaded {
+        conn_id: String,
         result: Result<Vec<shujing_core::redis_ops::SlowEntry>, String>,
     },
     SessionsLoaded {
@@ -146,6 +157,10 @@ pub enum BgEvent {
         result: Result<(), String>,
     },
     TransferSrcCols {
+        /// 发起时的 (连接, 库, 表):传输弹窗换目标后迟到的旧列清单丢弃
+        conn_id: String,
+        db: Option<String>,
+        table: String,
         cols: Option<Vec<String>>,
     },
     KvLoaded {
@@ -170,6 +185,9 @@ pub enum BgEvent {
     },
     RabbitMsgsLoaded {
         tab_id: String,
+        /// 发起时的 (vhost, 队列):切队列后旧消息不串台
+        vhost: String,
+        queue: String,
         result: Result<Vec<shujing_core::rabbit::StreamMsg>, String>,
     },
     RabbitSendDone {
@@ -187,6 +205,8 @@ pub enum BgEvent {
     },
     KafkaMsgsLoaded {
         tab_id: String,
+        /// 发起时的 topic:切 topic 后旧消息不冒充新 topic 的内容
+        topic: String,
         result: Result<Vec<shujing_core::kafka::StreamMsg>, String>,
     },
     KafkaSendDone {
@@ -204,6 +224,8 @@ pub enum BgEvent {
     },
     RedisStreamGroupsDone {
         tab_id: String,
+        /// 发起时的 key:切 key 后旧流的消费者组不写进新 key
+        key: String,
         result: Result<Vec<shujing_core::redis_ops::StreamGroup>, String>,
     },
     MongoIndexListDone {
@@ -334,6 +356,8 @@ pub enum BgEvent {
     },
     /// 导入预览:文件头解析完成(后台,防大文件卡 UI)
     ImportParsed {
+        /// 发起时的文件路径:快速换文件重开弹窗后旧解析结果丢弃
+        path: String,
         result: Result<Vec<String>, String>,
     },
     /// CSV 导入:目标表列回填(带身份,快速换表打开导入窗时迟到结果不串表)
@@ -362,6 +386,8 @@ pub enum BgEvent {
     /// Redis SCAN 一页完成(reset=true 覆盖列表,否则追加)
     RedisScanDone {
         tab_id: String,
+        /// 发起时的 pattern:扫描在途期间改了筛选,旧结果按它丢弃
+        pattern: String,
         reset: bool,
         result: Result<(u64, Vec<String>), String>,
     },
@@ -1442,7 +1468,10 @@ impl ShujingApp {
         let cid = conn_id.to_string();
         net::spawn(async move {
             let result = service.redis_server_info(&cid).await;
-            let _ = tx.send(BgEvent::RedisInfoLoaded { result });
+            let _ = tx.send(BgEvent::RedisInfoLoaded {
+                conn_id: cid,
+                result,
+            });
         });
     }
 
@@ -1456,7 +1485,7 @@ impl ShujingApp {
         let service = self.service.clone();
         net::spawn(async move {
             let result = service.redis_slowlog(&conn_id, 20).await;
-            let _ = tx.send(BgEvent::RedisSlowlogLoaded { result });
+            let _ = tx.send(BgEvent::RedisSlowlogLoaded { conn_id, result });
         });
     }
 
@@ -1970,6 +1999,7 @@ impl ShujingApp {
                 new_repl: "1".into(),
                 drop_arm: false,
                 topic_busy: false,
+                msgs_loading: false,
             }),
         });
         self.active_tab = self.tabs.len() - 1;
@@ -2290,7 +2320,7 @@ impl ShujingApp {
             let result = service
                 .rabbit_get_messages(&conn_id, &vhost, &queue, 20)
                 .await;
-            let _ = tx.send(BgEvent::RabbitMsgsLoaded { tab_id, result });
+            let _ = tx.send(BgEvent::RabbitMsgsLoaded { tab_id, vhost, queue, result });
         });
     }
 
@@ -2485,12 +2515,16 @@ impl ShujingApp {
         });
     }
 
-    /// Kafka:从头读取选中 topic 的 200 条消息
+    /// Kafka:从头读取选中 topic 的 200 条消息(防抖看 msgs_loading,
+    /// 不再与消费组/topic 列表共用一个 loading 互相顶掉)
     pub fn kafka_load_msgs(&mut self, tab_id: &str) {
-        let Some((conn_id, selected, _, _, loading, _, _)) = self.kafka_state(tab_id) else {
+        let Some((conn_id, selected, ..)) = self.kafka_state(tab_id) else {
             return;
         };
-        if loading {
+        let in_flight = self.tabs.iter().any(|t| {
+            t.id == tab_id && matches!(&t.kind, TabKind::Kafka(k) if k.msgs_loading)
+        });
+        if in_flight {
             return;
         }
         let Some(topic) = selected else {
@@ -2498,11 +2532,14 @@ impl ShujingApp {
         };
         let tx = self.event_tx.clone();
         let service = self.service.clone();
-        let _ = self.kafka_set(tab_id, |k| k.loading = true);
+        let _ = self.kafka_set(tab_id, |k| {
+            k.loading = true;
+            k.msgs_loading = true;
+        });
         let tab_id = tab_id.to_string();
         net::spawn(async move {
             let result = service.kafka_consume_recent(&conn_id, &topic, 200, 5).await;
-            let _ = tx.send(BgEvent::KafkaMsgsLoaded { tab_id, result });
+            let _ = tx.send(BgEvent::KafkaMsgsLoaded { tab_id, topic, result });
         });
     }
 
@@ -2572,7 +2609,7 @@ impl ShujingApp {
         self.redis_tab_mut(tab_id).unwrap().stream_busy = true;
         net::spawn(async move {
             let result = service.redis_stream_groups(&conn_id, db, &key).await;
-            let _ = tx.send(BgEvent::RedisStreamGroupsDone { tab_id: tid, result });
+            let _ = tx.send(BgEvent::RedisStreamGroupsDone { tab_id: tid, key, result });
         });
     }
 
@@ -2977,6 +3014,10 @@ impl ShujingApp {
             rt.pattern.clone()
         };
         let cursor = if reset { 0 } else { rt.cursor };
+        // 在途防抖:并发 SCAN 后到者会用旧 pattern 的 keys/cursor 覆盖新列表
+        if rt.scanning {
+            return;
+        }
         rt.scanning = true;
         rt.error = None;
         let tid = tab_id.clone();
@@ -2986,6 +3027,7 @@ impl ShujingApp {
                 .await;
             let _ = tx.send(BgEvent::RedisScanDone {
                 tab_id: tid,
+                pattern,
                 reset,
                 result,
             });
@@ -3066,6 +3108,10 @@ impl ShujingApp {
             rt.rename_draft = None;
             rt.ttl_draft = None;
             rt.edit_value = None;
+            // stream 草稿/消费者组绑定旧 key,同样随切换清掉
+            // (此前 XADD 草稿会作用到新 key 上一键发出)
+            rt.stream_add_text.clear();
+            rt.stream_groups = None;
         }
         rt.member_add = None;
         rt.member_set_hash = false;
@@ -3562,6 +3608,16 @@ impl ShujingApp {
             q.error = Some(ui_kit::t!("Select a target connection in the toolbar first", "请先在工具栏选择目标连接").into());
             return;
         }
+        // 结果集有未保存回写:重跑会静默清掉修改,先挡住(表页同类场景有确认框,
+        // 查询页改动小,给一条明确报错即可)
+        if !q.q_changes.is_empty() {
+            q.error = Some(ui_kit::t!(
+                "Unsaved write-back changes; save (⌘S) or discard them before running",
+                "有未保存的回写修改,请先保存(⌘S)或放弃后再运行"
+            )
+            .into());
+            return;
+        }
         let sql = q.sql.trim().to_string();
         if sql.is_empty() {
             q.error = Some(ui_kit::t!("SQL is empty", "SQL 为空").into());
@@ -3661,6 +3717,14 @@ impl ShujingApp {
         if q.running || sql.trim().is_empty() {
             return;
         }
+        if !q.q_changes.is_empty() {
+            q.error = Some(ui_kit::t!(
+                "Unsaved write-back changes; save (⌘S) or discard them before running",
+                "有未保存的回写修改,请先保存(⌘S)或放弃后再运行"
+            )
+            .into());
+            return;
+        }
         q.running = true;
         q.error = None;
         q.history.retain(|h| h != &sql);
@@ -3709,6 +3773,14 @@ impl ShujingApp {
         let cmd = q.sql.trim().to_string();
         if cmd.is_empty() {
             q.error = Some(ui_kit::t!("Command is empty", "命令为空").into());
+            return;
+        }
+        if !q.q_changes.is_empty() {
+            q.error = Some(ui_kit::t!(
+                "Unsaved write-back changes; save (⌘S) or discard them before running",
+                "有未保存的回写修改,请先保存(⌘S)或放弃后再运行"
+            )
+            .into());
             return;
         }
         q.running = true;
@@ -3889,6 +3961,7 @@ impl ShujingApp {
         if let Some(t) = self.tabs.iter().find(|t| t.id == tab_id) {
             if let TabKind::Redis(rt) = &t.kind {
                 self.redis_batch_del = Some(RedisBatchDeleteState {
+                    tab_id: tab_id.to_string(),
                     conn_id: rt.conn_id.clone(),
                     db: rt.db,
                     pattern: rt.pattern.clone(),
@@ -3907,9 +3980,8 @@ impl ShujingApp {
         if st.pattern.trim().is_empty() {
             return;
         }
-        let conn_id = st.conn_id.clone();
-        let db = st.db;
-        let pattern = st.pattern.clone();
+        let (tid, conn_id, db, pattern) =
+            (st.tab_id.clone(), st.conn_id.clone(), st.db, st.pattern.clone());
         let tx = self.event_tx.clone();
         let service = self.service.clone();
         self.redis_batch_del.as_mut().unwrap().error = None;
@@ -3920,6 +3992,8 @@ impl ShujingApp {
                 Err(e) => (None, Some(e)),
             };
             let _ = tx.send(BgEvent::RedisBatchDone {
+                tab_id: tid,
+                pattern,
                 is_delete: false,
                 count,
                 error,
@@ -3930,9 +4004,8 @@ impl ShujingApp {
     /// 执行批量删除
     pub fn run_redis_batch_delete(&mut self) {
         let Some(st) = self.redis_batch_del.as_ref() else { return };
-        let conn_id = st.conn_id.clone();
-        let db = st.db;
-        let pattern = st.pattern.clone();
+        let (tid, conn_id, db, pattern) =
+            (st.tab_id.clone(), st.conn_id.clone(), st.db, st.pattern.clone());
         self.redis_batch_del.as_mut().unwrap().deleting = true;
         let tx = self.event_tx.clone();
         let service = self.service.clone();
@@ -3945,6 +4018,8 @@ impl ShujingApp {
                 Err(e) => (None, Some(e)),
             };
             let _ = tx.send(BgEvent::RedisBatchDone {
+                tab_id: tid,
+                pattern,
                 is_delete: true,
                 count,
                 error,
@@ -3993,7 +4068,7 @@ impl ShujingApp {
             let tbl2 = table.to_string();
             net::spawn(async move {
                 let cols = svc2
-                    .get_table_structure(&cid2, &tbl2, db2)
+                    .get_table_structure(&cid2, &tbl2, db2.clone())
                     .await
                     .ok()
                     .map(|s| {
@@ -4002,7 +4077,12 @@ impl ShujingApp {
                             .map(|c| c.name.clone())
                             .collect::<Vec<_>>()
                     });
-                let _ = tx2.send(BgEvent::TransferSrcCols { cols });
+                let _ = tx2.send(BgEvent::TransferSrcCols {
+                    conn_id: cid2,
+                    db: db2,
+                    table: tbl2,
+                    cols,
+                });
             });
         }
     }
@@ -4113,15 +4193,19 @@ impl ShujingApp {
                 &path,
                 &|done, total, table| {
                     let _ = txp.send(BgEvent::BackupProgress {
-                done,
-                total,
-                table: table.to_string(),
-            });
+                        conn_id: state.conn_id.clone(),
+                        done,
+                        total,
+                        table: table.to_string(),
+                    });
                 },
             )
             .await;
             let result = result.map(|s| (s.tables, s.rows, s.path, s.bytes));
-            let _ = tx.send(BgEvent::BackupDone { result });
+            let _ = tx.send(BgEvent::BackupDone {
+                conn_id: state.conn_id.clone(),
+                result,
+            });
         });
     }
     /// 打开「用插件处理」弹窗:快照当前结果集为行集 JSON
@@ -4305,6 +4389,7 @@ impl ShujingApp {
         let mgr = self.plugins.clone();
         let idx = pr.sel;
         let input = pr.input.clone();
+        let tid = pr.tab_id.clone();
         self.plugin_run.as_mut().unwrap().running = true;
         self.plugin_run.as_mut().unwrap().error = None;
         let tx = self.event_tx.clone();
@@ -4314,7 +4399,7 @@ impl ShujingApp {
             })
             .await
             .unwrap_or_else(|e| Err(ui_kit::tf!("Plugin thread failed: {e}", "插件线程失败: {e}")));
-            let _ = tx.send(BgEvent::PluginDone { result });
+            let _ = tx.send(BgEvent::PluginDone { tab_id: tid, result });
         });
     }
 
@@ -4440,7 +4525,11 @@ impl ShujingApp {
         });
         net::spawn(async move {
             let result = service.mongo_get_doc(&conn_id, db.as_deref(), &coll, &id2).await;
-            let _ = tx.send(BgEvent::MongoDocDone { op: 9, result });
+            let _ = tx.send(BgEvent::MongoDocDone {
+                op: 9,
+                doc_id: Some(id2),
+                result,
+            });
         });
     }
 
@@ -4458,7 +4547,11 @@ impl ShujingApp {
                 .mongo_delete_doc(&conn_id, db.as_deref(), &coll, &id)
                 .await
                 .map(|_| format!("{} {id}", ui_kit::t!("Deleted document", "已删除文档")));
-            let _ = tx.send(BgEvent::MongoDocDone { op: 2, result });
+            let _ = tx.send(BgEvent::MongoDocDone {
+                op: 2,
+                doc_id: Some(id),
+                result,
+            });
         });
     }
 
@@ -4480,7 +4573,7 @@ impl ShujingApp {
         let service = self.service.clone();
         net::spawn(async move {
             let op = if doc_id.is_some() { 1u8 } else { 0u8 };
-            let result = if let Some(id) = doc_id {
+            let result = if let Some(id) = doc_id.clone() {
                 service
                     .mongo_replace_doc(&conn_id, db.as_deref(), &coll, &id, &json)
                     .await
@@ -4490,7 +4583,7 @@ impl ShujingApp {
                     .mongo_insert_doc(&conn_id, db.as_deref(), &coll, &json)
                     .await
             };
-            let _ = tx.send(BgEvent::MongoDocDone { op, result });
+            let _ = tx.send(BgEvent::MongoDocDone { op, doc_id, result });
         });
     }
 
@@ -4653,7 +4746,7 @@ impl ShujingApp {
                     ui_kit::t!("documents", "条文档")
                 )
             });
-            let _ = tx.send(BgEvent::MongoDocDone { op: 3, result });
+            let _ = tx.send(BgEvent::MongoDocDone { op: 3, doc_id: None, result });
         });
     }
 
@@ -5938,60 +6031,66 @@ impl ShujingApp {
                                     q.q_changes.clear();
                                     q.q_changes_set = 0;
                                     q.q_editing = None;
-                                    // 用实际执行的那条 SQL(meta.sql),不是当前编辑器文本:
-                                    // 执行后改写编辑器会让结果集指向错误的表/库。
-                                    let det = detect_single_table(&meta.sql);
-                                    q.result_table = det.as_ref().map(|(_, t)| t.clone());
-                                    // SQL 里显式写了库就用它,否则用执行时选中的库(不用当前标签值)
-                                    q.result_db = det
-                                        .and_then(|(d, _)| d)
-                                        .or_else(|| {
-                                            (!meta.db.is_empty()).then(|| meta.db.clone())
-                                        });
-                                    q.result_conn_id = Some(meta.conn_id.clone());
-                                    q.result_lineage =
-                                        shujing_core::lineage::analyze(&meta.sql)
-                                            .ok()
-                                            .filter(|c| !c.is_empty());
-                                    q.result_gen = q.result_gen.wrapping_add(1);
-                                    q.pk_checked = false;
-                                    // 单表 SELECT:拉主键判断结果集可否回写
-                                    if let Some(t) = q.result_table.clone() {
-                                        let conn_id = meta.conn_id.clone();
-                                        let db = q.result_db.clone();
-                                        let gen = q.result_gen;
-                                        let tid = tab_id.clone();
-                                        let tx = self.event_tx.clone();
-                                        let service = self.service.clone();
-                                        net::spawn(async move {
-                                            // 主键与注释同一次结构拉取(列名 hover 提示用)
-                                            let (cols, comments) = service
-                                                .get_table_structure(&conn_id, &t, db)
-                                                .await
-                                                .map(|st| {
-                                                    (
-                                                        st.columns
-                                                            .iter()
-                                                            .filter(|c| c.key == "PRI")
-                                                            .map(|c| c.name.clone())
-                                                            .collect::<Vec<_>>(),
-                                                        st.columns
-                                                            .iter()
-                                                            .filter(|c| !c.comment.trim().is_empty())
-                                                            .map(|c| {
-                                                                (c.name.clone(), c.comment.trim().to_string())
-                                                            })
-                                                            .collect::<Vec<_>>(),
-                                                    )
-                                                })
-                                                .unwrap_or_default();
-                                            let _ = tx.send(BgEvent::QueryPkDone {
-                                                tab_id: tid,
-                                                cols,
-                                                comments,
-                                                gen,
+                                    // 结果集元数据(回写表/库/连接/血缘/主键)只对普通执行快照。
+                                    // EXPLAIN 的计划列(id/type/rows/key…)不是表数据,此前也会被
+                                    // detect_single_table 认成"单表结果集"——列名撞上真实表后,
+                                    // 在计划里改一格保存就是打向真实表的 UPDATE
+                                    if meta.record_history {
+                                        // 用实际执行的那条 SQL(meta.sql),不是当前编辑器文本:
+                                        // 执行后改写编辑器会让结果集指向错误的表/库。
+                                        let det = detect_single_table(&meta.sql);
+                                        q.result_table = det.as_ref().map(|(_, t)| t.clone());
+                                        // SQL 里显式写了库就用它,否则用执行时选中的库(不用当前标签值)
+                                        q.result_db = det
+                                            .and_then(|(d, _)| d)
+                                            .or_else(|| {
+                                                (!meta.db.is_empty()).then(|| meta.db.clone())
                                             });
-                                        });
+                                        q.result_conn_id = Some(meta.conn_id.clone());
+                                        q.result_lineage =
+                                            shujing_core::lineage::analyze(&meta.sql)
+                                                .ok()
+                                                .filter(|c| !c.is_empty());
+                                        q.result_gen = q.result_gen.wrapping_add(1);
+                                        q.pk_checked = false;
+                                        // 单表 SELECT:拉主键判断结果集可否回写
+                                        if let Some(t) = q.result_table.clone() {
+                                            let conn_id = meta.conn_id.clone();
+                                            let db = q.result_db.clone();
+                                            let gen = q.result_gen;
+                                            let tid = tab_id.clone();
+                                            let tx = self.event_tx.clone();
+                                            let service = self.service.clone();
+                                            net::spawn(async move {
+                                                // 主键与注释同一次结构拉取(列名 hover 提示用)
+                                                let (cols, comments) = service
+                                                    .get_table_structure(&conn_id, &t, db)
+                                                    .await
+                                                    .map(|st| {
+                                                        (
+                                                            st.columns
+                                                                .iter()
+                                                                .filter(|c| c.key == "PRI")
+                                                                .map(|c| c.name.clone())
+                                                                .collect::<Vec<_>>(),
+                                                            st.columns
+                                                                .iter()
+                                                                .filter(|c| !c.comment.trim().is_empty())
+                                                                .map(|c| {
+                                                                    (c.name.clone(), c.comment.trim().to_string())
+                                                                })
+                                                                .collect::<Vec<_>>(),
+                                                        )
+                                                    })
+                                                    .unwrap_or_default();
+                                                let _ = tx.send(BgEvent::QueryPkDone {
+                                                    tab_id: tid,
+                                                    cols,
+                                                    comments,
+                                                    gen,
+                                                });
+                                            });
+                                        }
                                     }
                                 }
                                 Err(e) => {
@@ -6058,27 +6157,51 @@ impl ShujingApp {
                     continue;
                 }
                 BgEvent::RedisBatchDone {
+                    tab_id,
+                    pattern,
                     is_delete,
                     count,
                     error,
                 } => {
-                    let Some(st) = self.redis_batch_del.as_mut() else { continue };
-                    if let Some(e) = error {
-                        st.deleting = false;
-                        st.error = Some(e);
+                    // 不可恢复操作的完成/失败必须让用户看到:弹窗已关也弹 toast
+                    if let Some(e) = &error {
+                        match self.redis_batch_del.as_mut() {
+                            Some(st) if st.pattern == pattern => {
+                                st.deleting = false;
+                                st.error = Some(e.clone());
+                            }
+                            _ => self.toast_error(format!("{}: {e}", ui_kit::t!("Operation failed", "操作失败"))),
+                        }
                         continue;
                     }
+                    let n = count.unwrap_or(0);
                     if is_delete {
-                        let n = count.unwrap_or(0);
-                        self.redis_batch_del = None;
-                        self.toast_error(ui_kit::tf!("Batch delete completed: {n} keys total", "批量删除完成: 共 {n} 个 key"));
-                        if let Some(tid) = self.tabs.get(self.active_tab).map(|t| t.id.clone()) {
-                            if self.tabs.get(self.active_tab).map(|t| matches!(&t.kind, TabKind::Redis(_))).unwrap_or(false) {
-                                self.redis_scan(&tid, true);
-                            }
+                        self.toast_error(ui_kit::tf!(
+                            "Batch delete completed: {n} keys total",
+                            "批量删除完成: 共 {n} 个 key"
+                        ));
+                        // pattern 不符 = 旧任务的事件:不关新弹窗、不重扫
+                        let own = self
+                            .redis_batch_del
+                            .as_ref()
+                            .map(|st| st.pattern == pattern)
+                            .unwrap_or(false);
+                        if own {
+                            self.redis_batch_del = None;
                         }
-                    } else {
-                        st.counted = Some(count.unwrap_or(0));
+                        // 重扫落回发起弹窗的标签(此前按"当前激活标签",可能扫到
+                        // 另一个连接的 Redis 页)
+                        let is_redis_tab = self
+                            .tabs
+                            .iter()
+                            .any(|t| t.id == tab_id && matches!(&t.kind, TabKind::Redis(_)));
+                        if is_redis_tab {
+                            self.redis_scan(&tab_id, true);
+                        }
+                    } else if let Some(st) = self.redis_batch_del.as_mut() {
+                        if st.pattern == pattern {
+                            st.counted = Some(n);
+                        }
                     }
                     continue;
                 }
@@ -6092,16 +6215,21 @@ impl ShujingApp {
                     self.transfer = None;
                     continue;
                 }
-                BgEvent::BackupProgress { done, total, table } => {
-                    if let Some(b) = self.backup.as_mut() {
+                BgEvent::BackupProgress {
+                    conn_id,
+                    done,
+                    total,
+                    table,
+                } => {
+                    if let Some(b) = self.backup.as_mut().filter(|b| b.conn_id == conn_id) {
                         b.done = done;
                         b.total = total;
                         b.cur_table = table;
                     }
                     continue;
                 }
-                BgEvent::BackupDone { result } => {
-                    if let Some(b) = self.backup.as_mut() {
+                BgEvent::BackupDone { conn_id, result } => {
+                    if let Some(b) = self.backup.as_mut().filter(|b| b.conn_id == conn_id) {
                         b.running = false;
                         b.result = Some(result);
                     }
@@ -6132,8 +6260,12 @@ impl ShujingApp {
                     self.run_auto_backup_next();
                     continue;
                 }
-                BgEvent::PluginDone { result } => {
-                    if let Some(pr) = self.plugin_run.as_mut() {
+                BgEvent::PluginDone { tab_id, result } => {
+                    if let Some(pr) = self
+                        .plugin_run
+                        .as_mut()
+                        .filter(|pr| pr.tab_id == tab_id)
+                    {
                         pr.running = false;
                         match result {
                             Ok(out) => pr.output = Some(out),
@@ -6143,16 +6275,40 @@ impl ShujingApp {
                     continue;
                 }
                 BgEvent::DataDiffDone { state, result } => {
-                    let (ok_res, err_res) = match result {
-                        Ok(d) => (Some(d), None),
-                        Err(e) => (None, Some(e)),
-                    };
-                    self.data_diff = Some(DataDiffState {
-                        running: false,
-                        result: ok_res,
-                        error: err_res,
-                        ..state
-                    });
+                    // 弹窗已关:不复活(此前无条件重建,运行中关掉的弹窗会带着结果
+                    // 自己弹回来),只给一条提示;表单在运行中被改过也不回滚
+                    let same = self
+                        .data_diff
+                        .as_ref()
+                        .map(|cur| {
+                            cur.src_conn == state.src_conn
+                                && cur.src_db == state.src_db
+                                && cur.src_table == state.src_table
+                                && cur.dst_conn == state.dst_conn
+                                && cur.dst_db == state.dst_db
+                                && cur.dst_table == state.dst_table
+                        })
+                        .unwrap_or(false);
+                    if self.data_diff.is_none() {
+                        match &result {
+                            Ok(_) => self.toast_error(ui_kit::t!("Data diff finished", "数据对比完成")),
+                            Err(e) => self.toast_error(format!("{}: {e}", ui_kit::t!("Data diff failed", "数据对比失败"))),
+                        }
+                    } else if !same {
+                        continue;
+                    } else if let Some(cur) = self.data_diff.as_mut() {
+                        cur.running = false;
+                        match &result {
+                            Ok(d) => {
+                                cur.result = Some(d.clone());
+                                cur.error = None;
+                            }
+                            Err(e) => {
+                                cur.error = Some(e.clone());
+                                cur.result = None;
+                            }
+                        }
+                    }
                     continue;
                 }
                 BgEvent::KafkaTopicCreated { tab_id, result } => {
@@ -6197,24 +6353,29 @@ impl ShujingApp {
                     }
                     continue;
                 }
-                BgEvent::RedisInfoLoaded { result } => {
+                BgEvent::RedisInfoLoaded { conn_id, result } => {
                     if let Some(st) = self.redis_info.as_mut() {
-                        st.loading = false;
-                        match result {
-                            Ok(sections) => st.sections = sections,
-                            Err(e) => st.error = Some(e),
+                        // 弹窗已换连接:旧连接的 INFO 不写进来
+                        if st.conn_id == conn_id {
+                            st.loading = false;
+                            match result {
+                                Ok(sections) => st.sections = sections,
+                                Err(e) => st.error = Some(e),
+                            }
                         }
                     }
                     continue;
                 }
-                BgEvent::RedisSlowlogLoaded { result } => {
+                BgEvent::RedisSlowlogLoaded { conn_id, result } => {
                     if let Some(st) = self.redis_info.as_mut() {
-                        match result {
-                            Ok(rows) => {
-                                st.slowlog = rows;
-                                st.slowlog_loaded = true;
+                        if st.conn_id == conn_id {
+                            match result {
+                                Ok(rows) => {
+                                    st.slowlog = rows;
+                                    st.slowlog_loaded = true;
+                                }
+                                Err(e) => st.error = Some(e),
                             }
-                            Err(e) => st.error = Some(e),
                         }
                     }
                     continue;
@@ -6224,6 +6385,9 @@ impl ShujingApp {
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                         if let TabKind::Session(s) = &mut t.kind {
                             s.loading = false;
+                            // 刷新后清武装态:MySQL processlist 的 Id 会被新连接复用,
+                            // 残留的 armed 会让下一次点击直接终止(误杀整个会话)
+                            s.armed = None;
                             match result {
                                 Ok(rows) => {
                                     s.error = None;
@@ -6244,9 +6408,19 @@ impl ShujingApp {
                     self.open_sessions_refresh(&tab_id);
                     continue;
                 }
-                BgEvent::TransferSrcCols { cols } => {
+                BgEvent::TransferSrcCols {
+                    conn_id,
+                    db,
+                    table,
+                    cols,
+                } => {
                     if let Some(st) = self.transfer.as_mut() {
-                        st.map_srcs = cols;
+                        let same = st.src_conn == conn_id
+                            && st.src_db.as_deref() == db.as_deref()
+                            && st.src_table == table;
+                        if same {
+                            st.map_srcs = cols;
+                        }
                     }
                     continue;
                 }
@@ -6291,7 +6465,16 @@ impl ShujingApp {
                             Ok(topics) => {
                                 m.topics = topics;
                                 m.error = None;
-                                m.selected = m.topics.first().map(|t| t.topic.clone());
+                                // 用户选中的主题还在采样里就保留:采样完成不再把
+                                // 查看位置强制跳回第一个主题
+                                let keep = m
+                                    .selected
+                                    .as_ref()
+                                    .map(|s| m.topics.iter().any(|t| &t.topic == s))
+                                    .unwrap_or(false);
+                                if !keep {
+                                    m.selected = m.topics.first().map(|t| t.topic.clone());
+                                }
                             }
                             Err(e) => m.error = Some(e),
                         }
@@ -6308,8 +6491,10 @@ impl ShujingApp {
                         )),
                         Err(e) => self.toast_error(e.clone()),
                     }
-                    // 发布后重拉主题采样
-                    self.mqtt_browse(&tab_id);
+                    // 发布成功才重拉主题采样(失败再等 3s 订阅纯属浪费)
+                    if result.is_ok() {
+                        self.mqtt_browse(&tab_id);
+                    }
                     continue;
                 }
                 BgEvent::RabbitQueuesLoaded { tab_id, result } => {
@@ -6329,16 +6514,19 @@ impl ShujingApp {
                     }
                     continue;
                 }
-                BgEvent::RabbitMsgsLoaded { tab_id, result } => {
+                BgEvent::RabbitMsgsLoaded { tab_id, vhost, queue, result } => {
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                         if let TabKind::Rabbit(r) = &mut t.kind {
                             r.loading = false;
-                            match result {
-                                Ok(msgs) => {
-                                    r.error = None;
-                                    r.msgs = msgs;
+                            // 切了队列:旧队列的迟到结果丢弃(标题显示的是新队列)
+                            if r.selected.as_ref().map(|s| s.0 == vhost && s.1 == queue).unwrap_or(false) {
+                                match result {
+                                    Ok(msgs) => {
+                                        r.error = None;
+                                        r.msgs = msgs;
+                                    }
+                                    Err(e) => r.error = Some(e),
                                 }
-                                Err(e) => r.error = Some(e),
                             }
                         }
                     }
@@ -6355,7 +6543,11 @@ impl ShujingApp {
                 }
                 BgEvent::RabbitPurgeDone { tab_id, result } => {
                     match &result {
-                        Ok(_) => self.toast_error(ui_kit::t!("Queue purged", "已清空队列").to_string()),
+                        Ok(_) => {
+                            self.toast_error(ui_kit::t!("Queue purged", "已清空队列").to_string());
+                            // 队列已清空:旧取回消息列表同步清掉(否则还显示已删的消息)
+                            let _ = self.rabbit_set(&tab_id, |r| r.msgs.clear());
+                        }
                         Err(e) => self.toast_error(e.clone()),
                     }
                     self.rabbit_load_queues(&tab_id);
@@ -6368,15 +6560,30 @@ impl ShujingApp {
                             let names: Vec<String> =
                                 topics.into_iter().map(|t| t.name).collect();
                             let first = names.first().cloned();
+                            let mut selection_changed = false;
                             if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                                 if let TabKind::Kafka(k) = &mut t.kind {
-                                    k.selected = first;
+                                    // 选中还在列表里就保留:建/删 topic 后的重载不再把
+                                    // 选中弹回第一个、不再自动改读第一个 topic 的消息
+                                    let keep = k
+                                        .selected
+                                        .as_deref()
+                                        .map(|s| names.iter().any(|n| n == s))
+                                        .unwrap_or(false);
+                                    if !keep {
+                                        if k.selected != first {
+                                            selection_changed = true;
+                                        }
+                                        k.selected = first;
+                                    }
                                     k.topics = names;
                                     k.loading = false;
                                 }
                             }
-                            // topics 到位后自动读首个 topic
-                            self.kafka_load_msgs(&tab_id);
+                            // topics 到位后自动读首个 topic(仅当选中真的变了)
+                            if selection_changed {
+                                self.kafka_load_msgs(&tab_id);
+                            }
                         }
                         Err(e) => {
                             self.toast_error(e.clone());
@@ -6388,16 +6595,21 @@ impl ShujingApp {
                     }
                     continue;
                 }
-                BgEvent::KafkaMsgsLoaded { tab_id, result } => {
+                BgEvent::KafkaMsgsLoaded { tab_id, topic, result } => {
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                         if let TabKind::Kafka(k) = &mut t.kind {
-                            k.loading = false;
-                            match result {
-                                Ok(msgs) => {
-                                    k.error = None;
-                                    k.msgs = msgs;
+                            k.msgs_loading = false;
+                            // 切了 topic:旧 topic 的迟到结果丢弃(标题显示的是
+                            // 新 topic,内容串台会让用户把 A 的消息当 B 的看)
+                            if k.selected.as_deref() == Some(topic.as_str()) {
+                                k.loading = false;
+                                match result {
+                                    Ok(msgs) => {
+                                        k.error = None;
+                                        k.msgs = msgs;
+                                    }
+                                    Err(e) => k.error = Some(e),
                                 }
-                                Err(e) => k.error = Some(e),
                             }
                         }
                     }
@@ -6417,17 +6629,19 @@ impl ShujingApp {
                                 p,
                                 o
                             ));
-                            // 发送后自动刷新消息列表
+                            // 发送后自动刷新消息列表(仍选中同一 topic 才刷)
                             if !topic.is_empty() {
                                 let tx2 = self.event_tx.clone();
                                 let svc2 = self.service.clone();
                                 let tid2 = tab_id.clone();
+                                let topic2 = topic.clone();
                                 net::spawn(async move {
                                     let r2 = svc2
                                         .kafka_consume_recent(&conn_id, &topic, 200, 5)
                                         .await;
                                     let _ = tx2.send(BgEvent::KafkaMsgsLoaded {
                                         tab_id: tid2,
+                                        topic: topic2,
                                         result: r2,
                                     });
                                 });
@@ -6462,23 +6676,37 @@ impl ShujingApp {
                                 "{} {id}",
                                 ui_kit::t!("Message added", "已发送消息")
                             ));
-                            // 刷新详情(XLEN/消息列表同步更新)
-                            self.redis_fetch_detail(&tab_id, &key);
+                            // 只刷新仍是当前选中的 key:用户切走后把旧 key 的详情
+                            // 拉回来会顶掉新选择、清掉新 key 的编辑草稿
+                            let selected = self.tabs.iter().any(|t| {
+                                matches!(&t.kind, TabKind::Redis(rt)
+                                    if t.id == tab_id && rt.selected_key.as_deref() == Some(key.as_str()))
+                            });
+                            if selected {
+                                self.redis_fetch_detail(&tab_id, &key);
+                            }
                         }
                         Err(e) => self.toast_error(e.clone()),
                     }
                     continue;
                 }
-                BgEvent::RedisStreamGroupsDone { tab_id, result } => {
+                BgEvent::RedisStreamGroupsDone { tab_id, key, result } => {
+                    let mut toast: Option<String> = None;
                     if let Some(rt) = self.redis_tab_mut(&tab_id) {
                         rt.stream_busy = false;
-                        match result {
-                            Ok(groups) => rt.stream_groups = Some(groups),
-                            Err(e) => {
-                                rt.stream_groups = Some(Vec::new());
-                                self.toast_error(e);
+                        // 切了 key:旧流的消费者组不写进新 key 的详情
+                        if rt.selected_key.as_deref() == Some(key.as_str()) {
+                            match result {
+                                Ok(groups) => rt.stream_groups = Some(groups),
+                                Err(e) => {
+                                    rt.stream_groups = Some(Vec::new());
+                                    toast = Some(e);
+                                }
                             }
                         }
+                    }
+                    if let Some(e) = toast {
+                        self.toast_error(e);
                     }
                     continue;
                 }
@@ -6506,7 +6734,11 @@ impl ShujingApp {
                     let _ = op;
                     continue;
                 }
-                BgEvent::MongoDocDone { op, result } => {
+                BgEvent::MongoDocDone {
+                    op,
+                    doc_id,
+                    result,
+                } => {
                     // op=3 批量导入:关导入弹窗 + 重载数据页
                     if op == 3 {
                         match &result {
@@ -6517,14 +6749,23 @@ impl ShujingApp {
                         self.reload_active_mongo_rows();
                         continue;
                     }
+                    // doc_id 不匹配 = 弹窗已换文档(旧结果会把内容写进新弹窗、
+                    // 甚至把用户正在编辑的文档关掉):丢弃
+                    let own = match (&self.mongo_doc, &doc_id) {
+                        (Some(st), Some(id)) => st.doc_id.as_deref() == Some(id.as_str()),
+                        (Some(st), None) => st.doc_id.is_none(),
+                        _ => false,
+                    };
                     match op {
                         // op=9:get_doc 回填编辑器(不关弹窗)
                         9 => {
-                            if let Some(st) = self.mongo_doc.as_mut() {
-                                st.running = false;
-                                match result {
-                                    Ok(json) => st.json = json,
-                                    Err(e) => st.error = Some(e),
+                            if own {
+                                if let Some(st) = self.mongo_doc.as_mut() {
+                                    st.running = false;
+                                    match result {
+                                        Ok(json) => st.json = json,
+                                        Err(e) => st.error = Some(e),
+                                    }
                                 }
                             }
                         }
@@ -6533,19 +6774,23 @@ impl ShujingApp {
                                 Ok(msg) => self.toast_error(msg.clone()),
                                 Err(e) => self.toast_error(format!("{}: {e}", ui_kit::t!("Failed", "失败"))),
                             }
-                            self.mongo_doc = None;
-                            // 重载当前 Mongo 数据页
-                            self.reload_active_mongo_rows();
+                            if own {
+                                self.mongo_doc = None;
+                                // 重载当前 Mongo 数据页
+                                self.reload_active_mongo_rows();
+                            }
                         }
                     }
                     continue;
                 }
-                BgEvent::AiDone {
-                    tab_id: _,
-                    mode,
-                    result,
-                } => {
-                    if let Some(st) = self.ai_assist.as_mut() {
+                BgEvent::AiDone { tab_id, mode, result } => {
+                    // 事件带发起标签:弹窗已换标签(旧 AI 弹窗关掉给别的标签开了新的)
+                    // 旧回答不写进新弹窗的历史
+                    if let Some(st) = self
+                        .ai_assist
+                        .as_mut()
+                        .filter(|st| st.tab_id == tab_id)
+                    {
                         st.running = false;
                         match result {
                             Ok(text) => {
@@ -6563,16 +6808,39 @@ impl ShujingApp {
                     continue;
                 }
                 BgEvent::SchemaDiffDone { state, result } => {
-                    let (ok_res, err_res) = match result {
-                        Ok(d) => (Some(d), None),
-                        Err(e) => (None, Some(e)),
-                    };
-                    self.schema_diff = Some(SchemaDiffState {
-                        running: false,
-                        result: ok_res,
-                        error: err_res,
-                        ..state
-                    });
+                    // 同 DataDiffDone:弹窗已关不复活;表单不回滚
+                    let same = self
+                        .schema_diff
+                        .as_ref()
+                        .map(|cur| {
+                            cur.src_conn == state.src_conn
+                                && cur.src_db == state.src_db
+                                && cur.src_table == state.src_table
+                                && cur.dst_conn == state.dst_conn
+                                && cur.dst_db == state.dst_db
+                                && cur.dst_table == state.dst_table
+                        })
+                        .unwrap_or(false);
+                    if self.schema_diff.is_none() {
+                        match &result {
+                            Ok(_) => self.toast_error(ui_kit::t!("Structure diff finished", "结构对比完成")),
+                            Err(e) => self.toast_error(format!("{}: {e}", ui_kit::t!("Structure diff failed", "结构对比失败"))),
+                        }
+                    } else if !same {
+                        continue;
+                    } else if let Some(cur) = self.schema_diff.as_mut() {
+                        cur.running = false;
+                        match &result {
+                            Ok(d) => {
+                                cur.result = Some(d.clone());
+                                cur.error = None;
+                            }
+                            Err(e) => {
+                                cur.error = Some(e.clone());
+                                cur.result = None;
+                            }
+                        }
+                    }
                     continue;
                 }
                 BgEvent::ParquetPreviewDone { path, result } => {
@@ -6624,8 +6892,12 @@ impl ShujingApp {
                         }
                     }
                 }
-                BgEvent::ImportParsed { result } => {
-                    if let Some(im) = self.import.as_mut() {
+                BgEvent::ImportParsed { path, result } => {
+                    if let Some(im) = self
+                        .import
+                        .as_mut()
+                        .filter(|im| im.path == path)
+                    {
                         im.parsing = false;
                         match result {
                             Ok(headers) => {
@@ -6646,17 +6918,27 @@ impl ShujingApp {
                     }
                     match result {
                     Ok(n) => {
-                        self.import = None;
+                        // 只重载导入目标表的标签,且跳过有未保存修改的——
+                        // load_rows 会清空 changes,此前"全部表标签都重载"会把
+                        // 用户在别的表里正在编辑的内容静默清掉
+                        let target = self.import.take();
                         self.toast_error(ui_kit::tf!("Imported {n} rows", "已导入 {n} 行"));
-                        // 刷新当前表标签(若是导入目标)——简单起见全部刷新
-                        let ids: Vec<String> = self
-                            .tabs
-                            .iter()
-                            .filter(|t| matches!(t.kind, TabKind::Table(_)))
-                            .map(|t| t.id.clone())
-                            .collect();
-                        for id in ids {
-                            self.load_rows(&id);
+                        if let Some(im) = target {
+                            let ids: Vec<String> = self
+                                .tabs
+                                .iter()
+                                .filter(|t| {
+                                    matches!(&t.kind, TabKind::Table(tt)
+                                        if tt.conn_id == im.conn_id
+                                            && tt.table == im.table
+                                            && tt.database.as_deref() == im.database.as_deref()
+                                            && tt.changes.is_empty())
+                                })
+                                .map(|t| t.id.clone())
+                                .collect();
+                            for id in ids {
+                                self.load_rows(&id);
+                            }
                         }
                     }
                     Err(e) => {
@@ -6787,6 +7069,7 @@ impl ShujingApp {
                 }
                 BgEvent::RedisScanDone {
                     tab_id,
+                    pattern,
                     reset,
                     result,
                 } => {
@@ -6797,6 +7080,11 @@ impl ShujingApp {
                         continue;
                     };
                     rt.scanning = false;
+                    // pattern 变了(扫描在途期间改了筛选):旧结果丢弃,不再用旧
+                    // 筛选的 keys/cursor 覆盖新列表
+                    if rt.pattern != pattern {
+                        continue;
+                    }
                     match result {
                         Ok((cursor, keys)) => {
                             rt.cursor = cursor;
@@ -6831,12 +7119,14 @@ impl ShujingApp {
                     let TabKind::Redis(rt) = &mut tab.kind else {
                         continue;
                     };
-                    rt.detail_loading = false;
-                    rt.detail_more_loading = false;
-                    // 期间切换了选中 key:丢弃过期结果
+                    // 期间切换了选中 key:丢弃过期结果。复位放在校验之后——提前复位
+                    // 会把新 key 在途请求的 spinner 关掉,闪现"加载失败"
+                    // (与 RedisDetailMoreDone 同一策略)
                     if rt.selected_key.as_deref() != Some(key.as_str()) {
                         continue;
                     }
+                    rt.detail_loading = false;
+                    rt.detail_more_loading = false;
                     match result {
                         Ok(d) => {
                             // 回写徽标:改 TTL/类型后列表徽标不再停留旧值,直到重扫
@@ -6933,8 +7223,11 @@ impl ShujingApp {
                             rt.keys.retain(|k| *k != key);
                             rt.key_types.remove(&key);
                             rt.key_ttls.remove(&key);
-                            rt.selected_key = None;
-                            rt.detail = None;
+                            // 只清掉被删 key 自己的选中态:用户已切到别的 key 时不顶掉
+                            if rt.selected_key.as_deref() == Some(key.as_str()) {
+                                rt.selected_key = None;
+                                rt.detail = None;
+                            }
                             self.toast_error(format!("{} {key}", ui_kit::t!("Deleted", "已删除")));
                         }
                         RedisOp::Rename { from, to } => {
@@ -6951,16 +7244,21 @@ impl ShujingApp {
                             if let Some(t) = rt.key_ttls.remove(&from) {
                                 rt.key_ttls.insert(to.clone(), t);
                             }
+                            // 选中的还是 from 才跟进重命名并拉详情(此前无条件拉取,
+                            // 会把用户切走的选择弹回旧 key)
                             if rt.selected_key.as_deref() == Some(from.as_str()) {
                                 rt.selected_key = Some(to.clone());
+                                let tid = tab_id.clone();
+                                self.redis_fetch_detail(&tid, &to);
+                                self.toast_error(format!("{} {to}", ui_kit::t!("Renamed to", "已重命名为")));
                             }
-                            let tid = tab_id.clone();
-                            self.redis_fetch_detail(&tid, &to);
-                            self.toast_error(format!("{} {to}", ui_kit::t!("Renamed to", "已重命名为")));
                         }
                         RedisOp::Refresh { key } => {
-                            let tid = tab_id.clone();
-                            self.redis_fetch_detail(&tid, &key);
+                            // 同上:只刷新仍是当前选中的 key
+                            if rt.selected_key.as_deref() == Some(key.as_str()) {
+                                let tid = tab_id.clone();
+                                self.redis_fetch_detail(&tid, &key);
+                            }
                         }
                         RedisOp::NewKey { key } => {
                             self.redis_scan(&tab_id, true);

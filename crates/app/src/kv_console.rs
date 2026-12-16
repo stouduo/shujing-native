@@ -71,6 +71,23 @@ pub fn draw_kv_view(
                     );
                 });
                 ui.add_space(4.0);
+                // 二进制条目只读:编辑器里显示的只是 hex 预览,写回会毁数据
+                let sel_is_binary = k
+                    .entries
+                    .iter()
+                    .find(|e| e.key == *sel)
+                    .map(|e| e.binary)
+                    .unwrap_or(false);
+                if sel_is_binary {
+                    ui.label(
+                        RichText::new(ui_kit::t!(
+                            "Binary value — shown as hex preview, read-only here",
+                            "二进制值——此处仅显示 hex 预览,只读"
+                        ))
+                        .size(theme::fs_px(11.0))
+                        .color(theme::c().orange),
+                    );
+                }
                 let mut value = k.edit_value.clone().unwrap_or_default();
                 theme::form_field_multiline(
                     ui,
@@ -80,7 +97,9 @@ pub fn draw_kv_view(
                     640.0,
                     8,
                 );
-                k.edit_value = Some(value);
+                if !sel_is_binary {
+                    k.edit_value = Some(value);
+                }
                 ui.horizontal(|ui| {
                     let save = theme::button(
                         ui,
@@ -91,7 +110,13 @@ pub fn draw_kv_view(
                         },
                         theme::BtnKind::Primary,
                     );
-                    if save.clicked() && !k.busy {
+                    if sel_is_binary {
+                        save.clone().on_disabled_hover_text(ui_kit::t!(
+                            "Binary value is read-only (saving would overwrite the original bytes with this hex preview)",
+                            "二进制值只读(保存会把原始字节覆盖成这份 hex 预览)"
+                        ));
+                    }
+                    if save.clicked() && !k.busy && !sel_is_binary {
                         actions.push(TabAction::KvSave {
                             tab_id: tab_id.to_string(),
                             key: sel.clone(),
@@ -201,7 +226,10 @@ pub fn draw_kv_view(
                                 .clicked()
                             {
                                 k.selected = Some(e.key.clone());
-                                k.edit_value = Some(e.value.clone());
+                                // 二进制条目的 value 是 hex 预览(前 24 字节),不是原文:
+                                // 编辑器不预填,保存按钮也禁用——否则一次误点就把
+                                // 原始二进制永久覆盖成 48 字符的 hex 文本
+                                k.edit_value = (!e.binary).then(|| e.value.clone());
                                 k.drop_arm = false;
                             }
                             if e.binary {

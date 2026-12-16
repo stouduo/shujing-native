@@ -89,6 +89,29 @@ pub enum TabAction {
         tab_id: String,
         page: usize,
     },
+    /// 应用快速筛选(含清除):排序/筛选/每页行数这类"绘制层顺手改状态"的动作
+    /// 全部改为经动作落地——有未保存修改被拦截后取消时,状态零改动(此前箭头
+    /// 已换向/筛选标签已消失但数据还是旧的)
+    ApplyTableFilter {
+        tab_id: String,
+        filter: Option<String>,
+    },
+    /// 设置排序(含清除)
+    SetSort {
+        tab_id: String,
+        sort: Option<(String, bool)>,
+    },
+    /// 应用筛选栏条件(列头漏斗写入)
+    ApplyConds {
+        tab_id: String,
+        conds: Vec<(String, String, String)>,
+        free_where: String,
+    },
+    /// 设置每页行数
+    SetPageSize {
+        tab_id: String,
+        size: usize,
+    },
     ExportCsv {
         tab_id: String,
     },
@@ -1101,8 +1124,11 @@ fn draw_one_tab(
 /// 查询栏 WHERE 芯片(漏斗 + 等宽 WHERE,DBX 蓝);有生效条件时点亮,筛选栏打开时带淡底
 
 /// 查询栏 ORDER BY 芯片(DBX 橙等宽):显示当前排序列;菜单里选列与方向,或清除。
-/// 返回是否改了排序(调用方据此重载)
-fn order_chip(ui: &mut egui::Ui, tab: &mut TableTab) -> bool {
+/// 返回排序请求(Some(None)=清除):经 SetSort 动作落地,不在这里改状态
+fn order_chip(
+    ui: &mut egui::Ui,
+    tab: &mut TableTab,
+) -> Option<Option<(String, bool)>> {
     let label = match &tab.sort {
         Some((col, asc)) => {
             format!("ORDER BY {} {}", icons::clip(col, 16), if *asc { "↑" } else { "↓" })
@@ -1159,16 +1185,13 @@ fn order_chip(ui: &mut egui::Ui, tab: &mut TableTab) -> bool {
     );
     if let Some((c, asc)) = pick {
         if tab.sort != Some((c.clone(), asc)) {
-            tab.sort = Some((c, asc));
-            tab.page = 1;
-            return true;
+            return Some(Some((c, asc)));
         }
     }
-    if clear && tab.sort.take().is_some() {
-        tab.page = 1;
-        return true;
+    if clear && tab.sort.is_some() {
+        return Some(None);
     }
-    false
+    None
 }
 
 // ---------------------------------------------------------------- 表数据视图
@@ -1226,9 +1249,10 @@ pub(crate) fn draw_table_view(
                 }
 
                 // ORDER BY 芯片:菜单里直接选排序列与方向
-                if order_chip(ui, tab) {
-                    actions.push(TabAction::Reload {
+                if let Some(sort) = order_chip(ui, tab) {
+                    actions.push(TabAction::SetSort {
                         tab_id: tab_id_s.clone(),
+                        sort,
                     });
                 }
 
@@ -1249,10 +1273,9 @@ pub(crate) fn draw_table_view(
                     let new_filter =
                         (!tab.filter.trim().is_empty()).then(|| tab.filter.trim().to_string());
                     if new_filter != tab.active_filter {
-                        tab.active_filter = new_filter;
-                        tab.page = 1;
-                        actions.push(TabAction::Reload {
+                        actions.push(TabAction::ApplyTableFilter {
                             tab_id: tab_id_s.clone(),
+                            filter: new_filter,
                         });
                     }
                 }
@@ -1555,7 +1578,7 @@ pub(crate) fn draw_table_view(
 
     // ---- 底部状态栏(34pt):共 N 行 | 已筛选 | 耗时;右侧翻页
     let mut clear_filter = false;
-    let mut page_reload = false;
+    let mut page_size_req: Option<usize> = None;
     egui::TopBottomPanel::bottom("table_pager")
         .show_separator_line(false)
         .exact_height(theme::footer_h())
@@ -1800,9 +1823,7 @@ pub(crate) fn draw_table_view(
                                 .clicked()
                             {
                                 if tab.page_size != n {
-                                    tab.page_size = n;
-                                    tab.page = 1;
-                                    page_reload = true;
+                                    page_size_req = Some(n);
                                 }
                                 ui.close_menu();
                             }
@@ -1827,20 +1848,15 @@ pub(crate) fn draw_table_view(
         _ => {}
     }
     if clear_filter {
-        tab.active_filter = None;
-        tab.filter.clear();
-        tab.page = 1;
-        actions.push(TabAction::Reload {
+        actions.push(TabAction::ApplyTableFilter {
             tab_id: tab_id_s.clone(),
+            filter: None,
         });
     }
-    if page_reload {
-        // 每页行数变化必须重新取数:此前只改 page_size/page,页脚显示新页数,
-        // 表格内容却还是旧页。
-        tab.page = 1;
-        actions.push(TabAction::SetPage {
+    if let Some(size) = page_size_req {
+        actions.push(TabAction::SetPageSize {
             tab_id: tab_id_s.clone(),
-            page: 1,
+            size,
         });
     }
 
@@ -2513,28 +2529,27 @@ pub(crate) fn draw_table_view(
             }
             // 列头右键动作落地
             if let Some((c2, asc)) = col_set_sort {
-                *sort = Some((c2, asc));
-                tab.page = 1;
-                actions.push(TabAction::Reload {
+                actions.push(TabAction::SetSort {
                     tab_id: tab_id_s.clone(),
+                    sort: Some((c2, asc)),
                 });
             }
             if col_clear_sort {
-                *sort = None;
-                actions.push(TabAction::Reload {
+                actions.push(TabAction::SetSort {
                     tab_id: tab_id_s.clone(),
+                    sort: None,
                 });
             }
             if let Some((fc, fop, fval)) = col_where_out {
-                // 进字段条件列表:筛选栏可见可改(回显)
-                tab.conds.push((fc, fop, fval));
+                // 进字段条件列表:筛选栏可见可改(回显)。应用经 ApplyConds 动作落地
+                let mut conds = tab.conds.clone();
+                conds.push((fc, fop, fval));
                 tab.filter_bar_open = true;
                 tab.filter_mode = 0;
-                let free = tab.free_where.clone();
-                tab.applied_where = crate::app::build_cond_where(&tab.conds, &free, dialect_flag);
-                tab.page = 1;
-                actions.push(TabAction::Reload {
+                actions.push(TabAction::ApplyConds {
                     tab_id: tab_id_s.clone(),
+                    conds,
+                    free_where: tab.free_where.clone(),
                 });
             }
             if let Some(col) = col_stat_col {
@@ -2819,14 +2834,14 @@ pub(crate) fn draw_table_view(
             }
 
             if let Some(c) = sort_click {
-                *sort = match &*sort {
+                let next = match &*sort {
                     Some((sc, true)) if sc == &c => Some((c.clone(), false)),
                     Some((sc, false)) if sc == &c => None,
                     _ => Some((c, true)),
                 };
-                actions.push(TabAction::SetPage {
+                actions.push(TabAction::SetSort {
                     tab_id: tab_id_s.clone(),
-                    page: 1,
+                    sort: next,
                 });
             }
             // 网格内 ci 是可视列下标:映射回全量列,否则隐藏列存在时写错列(数据损坏级)
@@ -4811,6 +4826,10 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
     let tab_id_for_gate = match &action {
         TabAction::Reload { tab_id }
         | TabAction::SetPage { tab_id, .. }
+        | TabAction::ApplyTableFilter { tab_id, .. }
+        | TabAction::SetSort { tab_id, .. }
+        | TabAction::ApplyConds { tab_id, .. }
+        | TabAction::SetPageSize { tab_id, .. }
         | TabAction::ApplyFilterBar { tab_id }
         | TabAction::ClearFilterBar { tab_id } => Some(tab_id.clone()),
         _ => None,
@@ -4840,6 +4859,50 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
         TabAction::SetPage { tab_id, page } => {
             if let Some(t) = app.table_tab_mut(&tab_id) {
                 t.page = page;
+            }
+            app.load_rows(&tab_id);
+        }
+        TabAction::ApplyTableFilter { tab_id, filter } => {
+            if let Some(t) = app.table_tab_mut(&tab_id) {
+                t.active_filter = filter.clone();
+                if filter.is_none() {
+                    t.filter.clear();
+                }
+                t.page = 1;
+            }
+            app.load_rows(&tab_id);
+        }
+        TabAction::SetSort { tab_id, sort } => {
+            if let Some(t) = app.table_tab_mut(&tab_id) {
+                t.sort = sort;
+                t.page = 1;
+            }
+            app.load_rows(&tab_id);
+        }
+        TabAction::ApplyConds {
+            tab_id,
+            conds,
+            free_where,
+        } => {
+            let dialect = app
+                .table_tab(&tab_id)
+                .map(|t| crate::app::sql_dialect(&app.conns, &t.conn_id))
+                .unwrap_or(shujing_core::edits::Dialect::Mysql);
+            let built =
+                crate::app::build_cond_where(&conds, &free_where, dialect);
+            if let Some(t) = app.table_tab_mut(&tab_id) {
+                t.filter_error = None;
+                t.conds = conds;
+                t.free_where = free_where;
+                t.applied_where = built;
+                t.page = 1;
+            }
+            app.load_rows(&tab_id);
+        }
+        TabAction::SetPageSize { tab_id, size } => {
+            if let Some(t) = app.table_tab_mut(&tab_id) {
+                t.page_size = size;
+                t.page = 1;
             }
             app.load_rows(&tab_id);
         }
@@ -6439,9 +6502,6 @@ impl eframe::App for ShujingApp {
             crate::app::BACKUP_DUE_MS.store(0, std::sync::atomic::Ordering::Relaxed);
         }
 
-        if ui_input_new_query(ctx) {
-            self.open_query_tab(None);
-        }
         // 弹窗打开时屏蔽全局快捷键(输入框打字时 ⌘W/⌘S/⌘F 不应作用于底层界面)
         let modal_open = self.confirm.is_some()
             || self.pending.is_some()
@@ -6461,7 +6521,13 @@ impl eframe::App for ShujingApp {
             || self.mongo_indexes.is_some()
             || self.mongo_import.is_some()
             || self.save_result_modal.is_some()
-            || self.save_result_modal.is_some()
+            || self.query_history.is_some()
+            || self.redis_info.is_some()
+            || self.redis_batch_del.is_some()
+            || self.backup.is_some()
+            || self.plugin_run.is_some()
+            || self.plugin_manager_open
+            || self.conn_crypto.is_some()
             || self.transfer.is_some()
             || self.data_diff.is_some()
             || self
@@ -6480,6 +6546,11 @@ impl eframe::App for ShujingApp {
                 .is_some_and(|t| {
                     matches!(&t.kind, TabKind::Table(tb) if tb.col_stats.is_some())
                 });
+        // ⌘T 新建查询:弹窗打开时不穿透(此前完全没门控,开着查询历史按 ⌘T
+        // 会在底下静默开标签)
+        if !modal_open && ui_input_new_query(ctx) {
+            self.open_query_tab(None);
+        }
         if !modal_open && ctx.input(|i| i.key_pressed(egui::Key::N) && i.modifiers.command) {
             if self.conn_modal.is_none() {
                 self.conn_modal = Some(ConnModal::new());

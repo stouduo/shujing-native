@@ -168,7 +168,9 @@ pub async fn diff_data(
             }
             Some(dr) => {
                 seen_dst.insert(key.clone());
-                // 逐列比(源列序,目标列名映射)
+                // 逐列比(源列序,目标列名映射)。cells 保留 Option:SET 子句靠它
+                // 区分真 NULL 与文本 "NULL"(此前拿哨兵字符串 "NULL" 判空,列里
+                // 存着字面文本 NULL 的行会被同步写成 SQL NULL)
                 let mut cells = Vec::new();
                 for (i, sc_name) in src_cols.iter().enumerate() {
                     let dci = match dst_cols.iter().position(|c| c == sc_name) {
@@ -176,27 +178,13 @@ pub async fn diff_data(
                         None => continue, // 结构差异由 schema diff 管
                     };
                     if r[i] != dr[dci] {
-                        cells.push((
-                            sc_name.clone(),
-                            r[i].clone().unwrap_or_else(|| "NULL".into()),
-                            dr[dci].clone().unwrap_or_else(|| "NULL".into()),
-                        ));
+                        cells.push((sc_name.clone(), r[i].clone(), dr[dci].clone()));
                     }
                 }
                 if !cells.is_empty() {
                     let sets: Vec<String> = cells
                         .iter()
-                        .map(|(c, s, _)| {
-                            format!(
-                                "{} = {}",
-                                crate::edits::quote(c, mysql),
-                                if s == "NULL" {
-                                    "NULL".into()
-                                } else {
-                                    sync_literal(s, mysql)
-                                }
-                            )
-                        })
+                        .map(|(c, s, _)| sync_set_expr(c, s.as_deref(), mysql))
                         .collect();
                     let wheres: Vec<String> = pk_cols
                         .iter()
@@ -215,7 +203,19 @@ pub async fn diff_data(
                         sets.join(", "),
                         wheres.join(" AND ")
                     ));
-                    out.changed.push(RowChange { pk: key.replace('\u{1}', " & "), columns: cells });
+                    out.changed.push(RowChange {
+                        pk: key.replace('\u{1}', " & "),
+                        columns: cells
+                            .into_iter()
+                            .map(|(c, s, d)| {
+                                (
+                                    c,
+                                    s.unwrap_or_else(|| "NULL".into()),
+                                    d.unwrap_or_else(|| "NULL".into()),
+                                )
+                            })
+                            .collect(),
+                    });
                 }
             }
         }
@@ -242,6 +242,17 @@ pub async fn diff_data(
     out.truncated = src_rows.len() >= max || dst_rows.len() >= max;
     let _ = (src_full, dst_full, &map_dst);
     Ok(out)
+}
+
+/// 同步 SQL 的 SET 表达式:真 NULL(Option::None)输出 NULL,文本值一律按字面量引起。
+/// 不能拿单元格文本是否等于 "NULL" 来判空——列里存着字面文本 "NULL" 的行会被
+/// 同步成 SQL NULL,目标数据被静默改写
+pub fn sync_set_expr(col: &str, new: Option<&str>, mysql: bool) -> String {
+    let value = match new {
+        None => "NULL".to_string(),
+        Some(v) => sync_literal(v, mysql),
+    };
+    format!("{} = {}", crate::edits::quote(col, mysql), value)
 }
 
 #[cfg(test)]
@@ -309,5 +320,18 @@ mod tests {
         let d2 = diff_data(&svc, ("a", None, "t"), ("b", None, "t"), 5000).await.unwrap();
         assert!(d2.changed.is_empty() && d2.only_src.is_empty() && d2.only_dst.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 文本值 "NULL" 与真 NULL 必须区分:同步 SQL 把前者当字面量引起,
+    /// 后者才是 SQL NULL(此前按哨兵字符串判空,文本 NULL 会被同步成 SQL NULL,
+    /// 目标数据被静默改写)
+    #[test]
+    fn sync_set_expr_distinguishes_null_from_literal() {
+        assert_eq!(sync_set_expr("note", None, false), "\"note\" = NULL");
+        assert_eq!(sync_set_expr("note", Some("NULL"), false), "\"note\" = 'NULL'");
+        assert_eq!(
+            sync_set_expr("n", Some("it's"), true),
+            "`n` = 'it''s'"
+        );
     }
 }

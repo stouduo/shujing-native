@@ -145,9 +145,12 @@ pub fn draw_sessions_view(
                                             .color(p.text2)
                                             .strong(),
                                     );
-                                    // 操作列:终止查询(有此语义的库)/ 终止会话(armed 二次确认)
-                                    let armed = s.armed.as_deref() == Some(row.id.as_str());
-                                    let qlabel = if armed {
+                                    // 操作列:终止查询(有此语义的库)/ 终止会话(armed 二次确认)。
+                                    // 武装态含"是否仅终止查询":两个按钮各认各的,共用会把
+                                    // 「终止查询」的确认落到「终止会话」上(未提交事务直接回滚)
+                                    let armed_q = matches!(&s.armed, Some((id, true)) if id == &row.id);
+                                    let armed_s = matches!(&s.armed, Some((id, false)) if id == &row.id);
+                                    let qlabel = if armed_q {
                                         ui_kit::t!("Sure?", "确认?")
                                     } else {
                                         ui_kit::t!("Kill Query", "终止查询")
@@ -156,7 +159,7 @@ pub fn draw_sessions_view(
                                         && theme::button(ui, qlabel, theme::BtnKind::Secondary).clicked()
                                         && !s.loading
                                     {
-                                        if armed {
+                                        if armed_q {
                                             actions.push(TabAction::SessionKill {
                                                 tab_id: tab_id.to_string(),
                                                 sid: row.id.clone(),
@@ -164,10 +167,10 @@ pub fn draw_sessions_view(
                                             });
                                             s.armed = None;
                                         } else {
-                                            s.armed = Some(row.id.clone());
+                                            s.armed = Some((row.id.clone(), true));
                                         }
                                     }
-                                    let slabel = if armed {
+                                    let slabel = if armed_s {
                                         ui_kit::t!("Sure?", "确认?")
                                     } else {
                                         ui_kit::t!("Kill Session", "终止会话")
@@ -175,7 +178,7 @@ pub fn draw_sessions_view(
                                     if theme::button(ui, slabel, theme::BtnKind::Secondary).clicked()
                                         && !s.loading
                                     {
-                                        if armed {
+                                        if armed_s {
                                             actions.push(TabAction::SessionKill {
                                                 tab_id: tab_id.to_string(),
                                                 sid: row.id.clone(),
@@ -183,7 +186,7 @@ pub fn draw_sessions_view(
                                             });
                                             s.armed = None;
                                         } else {
-                                            s.armed = Some(row.id.clone());
+                                            s.armed = Some((row.id.clone(), false));
                                         }
                                     }
                                     ui.end_row();

@@ -255,7 +255,10 @@ fn glob_match(pattern: &str, text: &str) -> bool {
             return text[pos..].ends_with(part);
         }
         match text[pos..].find(part) {
-            Some(idx) if i == 0 || idx == 0 => pos += idx + part.len(),
+            Some(0) => pos += part.len(),
+            // 首段必须锚定开头(其余段顺序推进):此前 i==0 也接受任意 idx,
+            // `set:*` 会把 `offset:1` 也匹配上
+            Some(_) if i == 0 => return false,
             Some(idx) => pos += idx + part.len(),
             None => return false,
         }

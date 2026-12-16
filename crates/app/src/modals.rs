@@ -794,7 +794,7 @@ pub fn draw_import_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                     } else {
                         shujing_core::composite::parse_csv(&path).map(|(h, _)| h)
                     };
-                    let _ = tx.send(crate::app::BgEvent::ImportParsed { result });
+                    let _ = tx.send(crate::app::BgEvent::ImportParsed { path, result });
                 });
             }
         }
@@ -1338,6 +1338,25 @@ pub fn draw_confirm_modal(app: &mut ShujingApp, ctx: &egui::Context) {
             theme::modal_title(ui, &c.title);
             ui.spacing_mut().item_spacing.y = 10.0;
             ui.label(RichText::new(&c.message).size(theme::fs_px(12.5)).color(p.text));
+            // 保存前 SQL 预览:把将执行的语句画出来(此前状态里存了 SQL 却从未渲染,
+            // 表页 ⌘S 的确认一直是盲确认)
+            if let Some(sql) = &c.preview_sql {
+                ui.add_space(2.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("confirm-preview-sql")
+                    .max_height(180.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(sql)
+                                    .font(theme::mono(11.0))
+                                    .color(p.text2),
+                            )
+                            .wrap(),
+                        );
+                    });
+            }
             // 输入框渲染条件:expect 匹配确认(删表)或 {v} 占位需替换(重命名/复制表)。
             // 此前只看 expect,重命名/复制表的输入框根本不渲染 → 确认按钮永久禁用死锁
             let need_input = c.expect.is_some() || c.sql.contains("{v}");

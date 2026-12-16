@@ -252,6 +252,8 @@ pub fn draw_rabbit_view(
                                 {
                                     r.selected = Some((q.vhost.clone(), q.name.clone()));
                                     r.msgs.clear();
+                                    // 切队列清掉清空确认:armed 残留会让下一次点击直接清空新队列
+                                    r.drop_arm = false;
                                 }
                                 ui.label(RichText::new(q.messages.to_string()).size(theme::fs_px(11.5)).color(if q.messages > 0 { p.accent } else { p.muted }));
                                 ui.label(RichText::new(q.messages_ready.to_string()).size(theme::fs_px(11.5)).color(p.text2));

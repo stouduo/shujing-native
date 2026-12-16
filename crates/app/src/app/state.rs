@@ -527,6 +527,8 @@ pub struct ConnCryptoState {
 
 /// Redis 批量删除状态(pattern + 计数确认)
 pub struct RedisBatchDeleteState {
+    /// 发起弹窗的 Redis 标签(删除完成后的重扫落回这个标签)
+    pub tab_id: String,
     pub conn_id: String,
     pub db: u8,
     pub pattern: String,
@@ -730,8 +732,10 @@ pub struct SessionsTab {
     pub rows: Vec<shujing_core::SessionInfo>,
     pub loading: bool,
     pub error: Option<String>,
-    /// 终止按钮 armed:已点过一次的会话 id
-    pub armed: Option<String>,
+    /// 终止按钮 armed:(会话 id, 是否仅终止当前查询)。
+    /// 两个按钮各管各的武装态——共用一个会把「终止查询」的确认落到「终止会话」
+    /// 上(未提交事务直接回滚);刷新后清空,防 processlist id 复用导致一次点击直杀
+    pub armed: Option<(String, bool)>,
 }
 
 impl SessionsTab {
@@ -760,6 +764,9 @@ pub struct KafkaTab {
     pub drop_arm: bool,
     /// topic 操作在途
     pub topic_busy: bool,
+    /// 消息读取在途(与 loading 分开:loading 被 topic 列表/消费组共用,
+    /// 混用会让「读取中切 topic」的请求被静默丢弃)
+    pub msgs_loading: bool,
 }
 
 impl KafkaTab {
@@ -785,6 +792,7 @@ impl KafkaTab {
             new_repl: "1".into(),
             drop_arm: false,
             topic_busy: false,
+            msgs_loading: false,
         }
     }
 }

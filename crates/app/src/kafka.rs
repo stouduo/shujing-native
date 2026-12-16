@@ -27,6 +27,8 @@ pub fn draw_kafka_view(
                     240.0,
                 ) {
                     k.selected = Some(new_t);
+                    // 切 topic 清掉删除确认:armed 残留会让下一次点击直接删掉新 topic
+                    k.drop_arm = false;
                 }
                 if k.selected != before && k.selected.is_some() {
                     k.msgs.clear();
@@ -36,14 +38,14 @@ pub fn draw_kafka_view(
                 }
                 let load = theme::button(
                     ui,
-                    if k.loading {
+                    if k.msgs_loading {
                         ui_kit::t!("Loading…", "读取中…")
                     } else {
                         ui_kit::t!("Read Earliest 200", "从头读取 200 条")
                     },
                     theme::BtnKind::Primary,
                 );
-                if load.clicked() && !k.loading && k.selected.is_some() {
+                if load.clicked() && !k.msgs_loading && k.selected.is_some() {
                     actions.push(TabAction::KafkaLoadMsgs {
                         tab_id: tab_id.to_string(),
                     });
