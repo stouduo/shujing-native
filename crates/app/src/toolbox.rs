@@ -1976,6 +1976,10 @@ pub struct JsonTool {
     pub error: Option<String>,
     /// JSONPath 查询(批次134 子集语法:$.a.b[0] $..key [*] [0,1])
     pub path_in: String,
+    /// JSONPath 结果缓存:(输入+路径哈希, 命中文本列表或错误)。
+    /// 此前只要 path/input 非空就每帧全量 parse + 查询 + 序列化(1MB JSON
+    /// 在输入框打字期间每帧解析一次);缓存存命中原文,显示标签每帧现拼(语言可切)
+    path_cache: Option<(u64, Result<Vec<String>, String>)>,
 }
 
 fn draw_json(ui: &mut egui::Ui, t: &mut JsonTool, wide: f32, actions: &mut Vec<TabAction>) {
@@ -2089,12 +2093,37 @@ fn draw_json(ui: &mut egui::Ui, t: &mut JsonTool, wide: f32, actions: &mut Vec<T
         );
         let path = t.path_in.trim().to_string();
         if path.is_empty() || t.input.trim().is_empty() {
+            t.path_cache = None;
             return;
         }
-        match serde_json::from_str::<serde_json::Value>(&t.input) {
-            Err(e) => tool_error(ui, &e.to_string()),
-            Ok(v) => match shujing_core::json_tool::jsonpath(&v, &path) {
-                Err(e) => tool_error(ui, &e),
+        // 输入+路径哈希做缓存键:命中即不再每帧 parse/查询/序列化
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        t.input.hash(&mut h);
+        path.hash(&mut h);
+        let key = h.finish();
+        let stale = t
+            .path_cache
+            .as_ref()
+            .map(|(k, _)| *k != key)
+            .unwrap_or(true);
+        if stale {
+            let val = match serde_json::from_str::<serde_json::Value>(&t.input) {
+                Err(e) => Err(e.to_string()),
+                Ok(v) => match shujing_core::json_tool::jsonpath(&v, &path) {
+                    Err(e) => Err(e),
+                    // 缓存命中文本原文(语言无关);「命中 N」标签每帧现拼
+                    Ok(hits) => Ok(hits
+                        .iter()
+                        .map(|hit| serde_json::to_string(hit).unwrap_or_default())
+                        .collect()),
+                },
+            };
+            t.path_cache = Some((key, val));
+        }
+        if let Some((_, val)) = t.path_cache.as_ref() {
+            match val {
+                Err(e) => tool_error(ui, e),
                 Ok(hits) => {
                     if hits.is_empty() {
                         ui.add_space(6.0);
@@ -2104,20 +2133,19 @@ fn draw_json(ui: &mut egui::Ui, t: &mut JsonTool, wide: f32, actions: &mut Vec<T
                         let rows: Vec<(String, String)> = hits
                             .iter()
                             .enumerate()
-                            .map(|(i, hit)| {
-                                let text = serde_json::to_string(hit).unwrap_or_default();
+                            .map(|(i, text)| {
                                 (
                                     format!("{}{}",
                                         ui_kit::t!("Hit", "命中"),
                                         i + 1),
-                                    text,
+                                    text.clone(),
                                 )
                             })
                             .collect();
                         kv_card(ui, "json-path-out", &rows, actions);
                     }
                 }
-            },
+            }
         }
     });
 
@@ -2171,6 +2199,9 @@ pub struct HashTool {
     pub input: String,
     pub text_out: shujing_core::hashing::Digests,
     last_input: String,
+    /// CRC32 随 last_input 一起缓存(此前每帧无条件全量重算,
+    /// 粘贴 10MB 文本后任何重绘都全量 CRC 一遍)
+    crc_out: String,
     pub hmac_algo: usize,
     pub hmac_key: String,
     pub hmac_fmt: usize,
@@ -2192,6 +2223,7 @@ impl Default for HashTool {
             input: String::new(),
             text_out: Default::default(),
             last_input: String::new(),
+            crc_out: String::new(),
             // 默认 SHA-256:HMAC-MD5/SHA-1 只在校验旧数据时才用
             hmac_algo: 2,
             hmac_key: String::new(),
@@ -2444,6 +2476,7 @@ fn draw_hash_text(ui: &mut egui::Ui, t: &mut HashTool, wide: f32, actions: &mut 
         &ui_kit::t!("Digests are computed in real time as you type", "输入内容,摘要实时计算").to_string());
     if t.last_input != t.input {
         t.text_out = shujing_core::hashing::digest_bytes(t.input.as_bytes());
+        t.crc_out = shujing_core::hashing::crc32_hex(t.input.as_bytes());
         t.last_input = t.input.clone();
     }
     // 空态:同高的占位卡,不出一排没有值的算法名,也不出复制按钮
@@ -2457,7 +2490,7 @@ fn draw_hash_text(ui: &mut egui::Ui, t: &mut HashTool, wide: f32, actions: &mut 
         );
         return;
     }
-    let crc = shujing_core::hashing::crc32_hex(t.input.as_bytes());
+    let crc = t.crc_out.clone();
     digest_card(ui, "hash-out", &t.text_out, Some(&crc), &mut t.b64, &mut t.upper, actions);
 }
 
@@ -3253,12 +3286,13 @@ pub struct RegexTool {
     pub replacement: String,
     /// 预设下拉的选中下标(仅 UI 态)
     pub preset: usize,
-    last: (String, bool, bool, bool, String),
+    last: (String, bool, bool, bool, String, String),
     result: Option<Result<shujing_core::regex_tool::RegexResult, String>>,
 }
 
 impl RegexTool {
-    /// 任一输入变了才重跑
+    /// 任一输入变了才重跑(含替换串:此前缓存键漏了 replacement,
+    /// 只改「替换为」时替换预览永远停在旧值)
     fn refresh(&mut self) {
         let key = (
             self.pattern.clone(),
@@ -3266,6 +3300,7 @@ impl RegexTool {
             self.flag_m,
             self.flag_s,
             self.text.clone(),
+            self.replacement.clone(),
         );
         if key == self.last {
             return;
@@ -5734,6 +5769,9 @@ pub struct QrTool {
     pub dec_loading: bool,
     pub dec_rows: Vec<String>,
     pub dec_err: String,
+    /// 识别任务代次:连续拖两张图时旧图的迟到结果按它丢弃
+    /// (此前是全套工具里唯一没有代次的:旧图先回会顶掉新图的在途态与结果)
+    pub(crate) dec_gen: u64,
 }
 
 impl Default for QrTool {
@@ -5752,6 +5790,7 @@ impl Default for QrTool {
             dec_loading: false,
             dec_rows: Vec::new(),
             dec_err: String::new(),
+            dec_gen: 0,
         }
     }
 }
@@ -6895,5 +6934,34 @@ mod ts_wake_tests {
         assert!(!run_two(false), "失焦帧不该请求定时重绘");
         assert!(run_two(true), "前台帧要请求定时重绘(数字走秒)");
         assert!(!run_two(false), "回到失焦后要停止请求");
+    }
+}
+
+#[cfg(test)]
+mod regex_tests {
+    use super::*;
+
+    /// 替换串也要进缓存键:此前键漏了 replacement,只改「替换为」时
+    /// 替换预览永远停在旧值
+    #[test]
+    fn refresh_reacts_to_replacement_change() {
+        let mut t = RegexTool::default();
+        t.pattern = "a+".into();
+        t.text = "aaa".into();
+        t.replacement = "x".into();
+        t.refresh();
+        let first = match t.result.as_ref().unwrap() {
+            Ok(r) => r.replaced.clone(),
+            Err(e) => panic!("应编译成功: {e}"),
+        };
+        assert_eq!(first, "x");
+        // 只改替换串:pattern/text/flags 都没动,refresh 仍要重跑
+        t.replacement = "y".into();
+        t.refresh();
+        let second = match t.result.as_ref().unwrap() {
+            Ok(r) => r.replaced.clone(),
+            Err(e) => panic!("应编译成功: {e}"),
+        };
+        assert_eq!(second, "y", "只改替换串也必须更新替换预览");
     }
 }

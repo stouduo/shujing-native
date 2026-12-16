@@ -900,17 +900,29 @@ impl ShujingApp {
         }
     }
 
+    /// 侧栏树可见行判定(表 + 中间件控制台伪条目);视图/程序对象走各自分组。
+    /// 此前同一长谓词在 draw_tree 里抄了三遍
+    fn is_tree_row(m: &shujing_core::TableMeta) -> bool {
+        m.kind == "table"
+            || m.kind.starts_with("redis-db:")
+            || m.kind.starts_with("kafka-console:")
+            || m.kind.starts_with("rabbit-console:")
+            || m.kind.starts_with("mqtt-console")
+            || m.kind.starts_with("kv-console:")
+    }
+
     /// 连接下的库/表子树。`depth` 是连接行的深度(未分组 0 / 分组内 1):
     /// 库头 = depth+1,表行与对象组 = depth+2,组里的视图/程序对象 = depth+3
     fn draw_tree(&mut self, ui: &mut egui::Ui, conn_id: &str, online: bool, depth: u8) {
         if !online {
             return;
         }
-        let Some((mut databases, expanded, tables_by_db, loading)) = self.trees.get(conn_id).map(|t| {
+        // 只克隆轻量字段。此前整棵 tables_by_db 深克隆(每个库的全部表元数据),
+        // 千表库下每帧几千次分配;展开库的行数据按需收集(名/类/属主三元组)
+        let Some((mut databases, expanded, loading)) = self.trees.get(conn_id).map(|t| {
             (
                 t.databases.clone(),
                 t.expanded_db.clone(),
-                t.tables_by_db.clone(),
                 t.loading,
             )
         }) else {
@@ -928,39 +940,54 @@ impl ShujingApp {
         let searching = !filter.is_empty();
 
         if searching {
-            // 搜索:跨库展示匹配项,库名作为小标题
-            let mut shown = 0usize;
+            // 搜索:跨库收集匹配 (库, 名, 类),借树只读收集、画行可变,两段分开
+            let mut matched: Vec<(String, String, String)> = Vec::new();
             for db in &databases {
-                let tables = tables_by_db.get(db).cloned().unwrap_or_default();
-                let matched: Vec<_> = tables
-                    .iter()
-                    .filter(|t| t.name.to_lowercase().contains(&filter))
-                    .collect();
-                if matched.is_empty() {
-                    continue;
+                if let Some(tables) = self
+                    .trees
+                    .get(conn_id)
+                    .and_then(|t| t.tables_by_db.get(db))
+                {
+                    for m in tables {
+                        if m.name.to_lowercase().contains(&filter) {
+                            matched.push((db.clone(), m.name.clone(), m.kind.clone()));
+                        }
+                    }
                 }
-                shown += matched.len();
+            }
+            let shown = matched.len();
+            let mut idx = 0usize;
+            while idx < matched.len() {
+                let db = matched[idx].0.clone();
                 ui.add_space(2.0);
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::hover());
                 self.note_row("searchdb", depth + 1, rect);
+                let db_str = db.clone();
                 ui.painter().text(
                     egui::pos2(rect.left() + tree_text(depth + 1), rect.center().y),
                     egui::Align2::LEFT_CENTER,
-                    db,
+                    db_str,
                     egui::FontId::proportional(theme::fs_px(12.0)),
                     theme::c().muted,
                 );
-                for t in matched {
-                    ui.push_id(("tblrow", conn_id, db, &t.name), |ui| {
-                    self.draw_table_row(ui, conn_id, db, &t.name, depth + 2);
-                });
+                while idx < matched.len() && matched[idx].0 == db {
+                    let (_, name, kind) = matched[idx].clone();
+                    ui.push_id(("tblrow", conn_id, &db, &name), |ui| {
+                        self.draw_table_row(ui, conn_id, &db, &name, &kind, depth + 2);
+                    });
+                    idx += 1;
                 }
             }
             if shown == 0 {
                 ui.add_space(8.0);
                 // 未展开的库表清单未加载,搜索够不到:明示而不是谎报"无匹配"
-                let unloaded = databases.iter().any(|d| !tables_by_db.contains_key(d));
+                let unloaded = databases.iter().any(|d| {
+                    self.trees
+                        .get(conn_id)
+                        .map(|t| !t.tables_by_db.contains_key(d))
+                        .unwrap_or(false)
+                });
                 let hint = if unloaded {
                     ui_kit::t!(
                         "No matching tables (only loaded databases are searched; expand other databases in the tree to widen the search)",
@@ -977,71 +1004,70 @@ impl ShujingApp {
         for db in databases {
             let is_open = expanded.as_deref() == Some(db.as_str());
             if is_open {
-                let tables = tables_by_db.get(&db).cloned().unwrap_or_default();
-                // 表直接铺在库下(与原型一致);视图/程序对象才额外分组;
-                // Redis 伪条目(redis-db:idx:keys)走 draw_table_row 内置分流
-                let table_count = tables
-                    .iter()
-                    .filter(|m| m.kind == "table" || m.kind.starts_with("redis-db:") || m.kind.starts_with("kafka-console:")
-                        || m.kind.starts_with("rabbit-console:")
-                        || m.kind.starts_with("mqtt-console")
-                        || m.kind.starts_with("kv-console:"))
-                    .count();
+                // 展开库的行数据:(名, 类, 属主)。只收集这一个库,其余库只画收起行
+                let entries: Vec<(String, String, Option<String>)> = self
+                    .trees
+                    .get(conn_id)
+                    .and_then(|t| t.tables_by_db.get(&db))
+                    .map(|tables| {
+                        tables
+                            .iter()
+                            .map(|m| (m.name.clone(), m.kind.clone(), m.owner.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let table_count = entries.iter().filter(|(_, k, _)| Self::is_tree_row_kind(k)).count();
                 ui.push_id(("dbhdr", conn_id, &db), |ui| {
                 self.draw_db_header(ui, conn_id, &db, loading, table_count, depth + 1);
             });
-                for m in tables
-                    .iter()
-                    .filter(|m| m.kind == "table" || m.kind.starts_with("redis-db:") || m.kind.starts_with("kafka-console:")
-                        || m.kind.starts_with("rabbit-console:")
-                        || m.kind.starts_with("mqtt-console")
-                        || m.kind.starts_with("kv-console:"))
-                {
-                    ui.push_id(("tblrow", conn_id, &db, &m.name), |ui| {
-                                self.draw_table_row(ui, conn_id, &db, &m.name, depth + 2);
-                            });
-                }
-                let groups: [(&str, &str, Box<dyn Fn(&shujing_core::TableMeta) -> bool>); 2] = [
-                    (
-                        "view",
-                        ui_kit::t!("Views", "视图"),
-                        Box::new(|m: &shujing_core::TableMeta| m.kind == "view"),
-                    ),
-                    (
-                        "prog",
-                        ui_kit::t!("Program Objects", "程序对象"),
-                        Box::new(|m: &shujing_core::TableMeta| {
-                            matches!(m.kind.as_str(), "trigger" | "function" | "procedure")
-                        }),
-                    ),
-                ];
-                for (gkey, glabel, pred) in groups {
-                    let items: Vec<&shujing_core::TableMeta> =
-                        tables.iter().filter(|m| pred(m)).collect();
-                    if items.is_empty() {
-                        continue;
+                for (name, kind, _) in &entries {
+                    if Self::is_tree_row_kind(kind) {
+                        ui.push_id(("tblrow", conn_id, &db, name), |ui| {
+                                    self.draw_table_row(ui, conn_id, &db, name, kind, depth + 2);
+                                });
                     }
-                    let open_key = format!("{db}|{gkey}");
+                }
+                let view_open_key = format!("{db}|view");
+                let prog_open_key = format!("{db}|prog");
+                let views: Vec<&(String, String, Option<String>)> = entries
+                    .iter()
+                    .filter(|(_, k, _)| k == "view")
+                    .collect();
+                if !views.is_empty() {
                     let open = self
                         .trees
                         .get(conn_id)
-                        .and_then(|t| t.groups_open.get(&open_key).copied())
+                        .and_then(|t| t.groups_open.get(&view_open_key).copied())
                         .unwrap_or(false);
-                    ui.push_id(("grp", conn_id, &open_key), |ui| {
-                    self.draw_group_header(ui, conn_id, &open_key, glabel, items.len(), open, depth + 2);
+                    ui.push_id(("grp", conn_id, &view_open_key), |ui| {
+                    self.draw_group_header(ui, conn_id, &view_open_key, ui_kit::t!("Views", "视图"), views.len(), open, depth + 2);
                 });
                     if open {
-                        for m in items {
-                            if gkey == "prog" {
-                                ui.push_id(("progrow", conn_id, &db, &m.name, &m.kind), |ui| {
-                                self.draw_prog_row(ui, conn_id, &db, &m.name, &m.kind, m.owner.as_deref(), depth + 3);
+                        for (name, kind, _) in views {
+                            ui.push_id(("tblrow", conn_id, &db, name), |ui| {
+                                self.draw_table_row(ui, conn_id, &db, name, kind, depth + 3);
                             });
-                            } else {
-                                // 视图:与表同款行,点击打开数据页
-                                ui.push_id(("tblrow", conn_id, &db, &m.name), |ui| {
-                                self.draw_table_row(ui, conn_id, &db, &m.name, depth + 3);
+                        }
+                    }
+                }
+                let progs: Vec<&(String, String, Option<String>)> = entries
+                    .iter()
+                    .filter(|(_, k, _)| matches!(k.as_str(), "trigger" | "function" | "procedure"))
+                    .collect();
+                if !progs.is_empty() {
+                    let open = self
+                        .trees
+                        .get(conn_id)
+                        .and_then(|t| t.groups_open.get(&prog_open_key).copied())
+                        .unwrap_or(false);
+                    ui.push_id(("grp", conn_id, &prog_open_key), |ui| {
+                    self.draw_group_header(ui, conn_id, &prog_open_key, ui_kit::t!("Program Objects", "程序对象"), progs.len(), open, depth + 2);
+                });
+                    if open {
+                        for (name, kind, owner) in progs {
+                            ui.push_id(("progrow", conn_id, &db, name, kind), |ui| {
+                                self.draw_prog_row(ui, conn_id, &db, name, kind, owner.as_deref(), depth + 3);
                             });
-                            }
                         }
                     }
                 }
@@ -1052,6 +1078,16 @@ impl ShujingApp {
             });
             }
         }
+    }
+
+    /// is_tree_row 的字符串版(行数据已收集成 kind 字符串)
+    fn is_tree_row_kind(kind: &str) -> bool {
+        kind == "table"
+            || kind.starts_with("redis-db:")
+            || kind.starts_with("kafka-console:")
+            || kind.starts_with("rabbit-console:")
+            || kind.starts_with("mqtt-console")
+            || kind.starts_with("kv-console:")
     }
 
     /// 对象分组头(chevron + 标签 + 数量;程序对象组带"＋新建")
@@ -1572,17 +1608,13 @@ impl ShujingApp {
         conn_id: &str,
         db: &str,
         name: &str,
+        kind: &str,
         depth: u8,
     ) {
         let p = theme::c();
-        // Redis 伪条目(kind=redis-db:idx:keys)→ 渲染为 db 行,点击开 Redis 浏览标签
-        let redis_kind = self
-            .trees
-            .get(conn_id)
-            .and_then(|t| t.tables_by_db.get(db))
-            .and_then(|v| v.iter().find(|m| m.name == name))
-            .map(|m| m.kind.clone())
-            .unwrap_or_default();
+        // 行类型由调用方带入(树收集时已带):此前每行每帧都在当前库的全部表里
+        // 线性反查自己的元数据——N 张表 = 每帧 O(N²) 次字符串比较 + N 次 clone
+        let redis_kind = kind.to_string();
         // ── 中间件控制台伪条目分流(Rabbit/MQTT/KV 与 Kafka 同模板)──
         if let Some(rest) = redis_kind.strip_prefix("rabbit-console:") {
             let _ = rest;

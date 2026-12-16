@@ -369,6 +369,9 @@ pub struct ErTab {
     pub dragging_node: Option<String>,
     /// 请求重新适配(适配按钮)
     pub refit: bool,
+    /// 自动分层布局缓存:(表数, FK 数, 结构数, 自动位置)。层级+排序只依赖
+    /// 数据形状,数据不变就不再每帧重算;用户拖拽位置每帧实时叠加,不进缓存
+    pub layout_cache: Option<(usize, usize, usize, Vec<(String, egui::Vec2)>)>,
 }
 
 /// 库筛选弹窗状态(每连接勾选显示哪些库)

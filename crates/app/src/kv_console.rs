@@ -49,12 +49,15 @@ pub fn draw_kv_view(
                 });
                 return;
             }
-            // 过滤
-            let shown: Vec<shujing_core::kv::KvEntry> = k
+            // 只收下标,不克隆条目本体:KvEntry 含完整 value(可达 MB 级),
+            // 此前过滤为空也每帧克隆全部键值(500 键 × 50KB = 25MB/帧);
+            // 列表态只读键名/大小/value.len,值本体根本不显示
+            let shown: Vec<usize> = k
                 .entries
                 .iter()
-                .filter(|e| k.filter.is_empty() || e.key.contains(&k.filter))
-                .cloned()
+                .enumerate()
+                .filter(|(_, e)| k.filter.is_empty() || e.key.contains(&k.filter))
+                .map(|(i, _)| i)
                 .collect();
             // 新建/编辑区
             if let Some(sel) = &k.selected.clone() {
@@ -214,8 +217,10 @@ pub fn draw_kv_view(
                 .id_salt(format!("kv-keys-{tab_id}"))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    // 单行条目:键名 + hex/大小 内联(此前键名一行、大小悬空在下一行)
-                    for e in shown.iter().take(500) {
+                    // 单行条目:键名 + hex/大小 内联(此前键名一行、大小悬空在下一行)。
+                    // e 借的是 k.entries,与 k.selected/k.edit_value 字段不相交,可同帧写
+                    for &i in shown.iter().take(500) {
+                        let e = &k.entries[i];
                         let selected = k.selected.as_deref() == Some(e.key.as_str());
                         ui.horizontal(|ui| {
                             if ui

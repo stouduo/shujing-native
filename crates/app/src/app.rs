@@ -273,6 +273,8 @@ pub enum BgEvent {
     },
     ToolboxQrDecoded {
         tab_id: String,
+        /// 发起时的识别代次:连续拖两张图,旧图的迟到结果丢弃
+        gen: u64,
         result: Result<Vec<String>, String>,
     },
     ToolboxImgConverted {
@@ -1771,12 +1773,14 @@ impl ShujingApp {
             tb.qr.dec_loading = true;
             tb.qr.dec_err.clear();
             tb.qr.dec_rows.clear();
+            tb.qr.dec_gen = tb.qr.dec_gen.wrapping_add(1);
         }
+        let gen = self.toolbox.qr.dec_gen;
         let tx = self.event_tx.clone();
         let tid = tab_id.to_string();
         net::spawn_blocking(move || {
             let result = shujing_core::qr_tool::decode_image(&bytes);
-            let _ = tx.send(BgEvent::ToolboxQrDecoded { tab_id: tid, result });
+            let _ = tx.send(BgEvent::ToolboxQrDecoded { tab_id: tid, gen, result });
         });
     }
 
@@ -2887,6 +2891,7 @@ impl ShujingApp {
                         last_fit_size: egui::Vec2::ZERO,
                 dragging_node: None,
                 refit: false,
+                layout_cache: None,
             }),
         });
         self.active_tab = self.tabs.len() - 1;
@@ -3305,6 +3310,13 @@ impl ShujingApp {
             }
         }
         if idx < self.tabs.len() {
+            // 关工具页:叫停在途的后台任务(文件摘要/WS 会话)。ToolboxTab 是
+            // 全局单例,关标签不会触发它的 Drop——此前 WS 连接与文件读取
+            // 会在标签关闭后无限期跑下去
+            if matches!(self.tabs[idx].kind, TabKind::Tool(_)) {
+                self.toolbox.hash.stop_running();
+                self.toolbox.ws.close();
+            }
             self.tabs.remove(idx);
             // 关闭活动标签之前的标签时,活动下标要跟着左移;否则会静默切到错误的标签
             if idx < self.active_tab {
@@ -5514,6 +5526,7 @@ impl ShujingApp {
                         last_fit_size: egui::Vec2::ZERO,
                             dragging_node: None,
                             refit: false,
+                            layout_cache: None,
                         }),
                     });
                     loaders.push((id.clone(), "er".into()));
@@ -7293,6 +7306,9 @@ impl ShujingApp {
                         continue;
                     };
                     e.loading = false;
+                    // 数据换了(哪怕表/FK 数碰巧相同):布局缓存作废
+                    e.layout_cache = None;
+                    e.fit_done = false;
                     match result {
                         Ok((tables, fks, structures)) => {
                             e.tables = tables;
@@ -7389,19 +7405,22 @@ impl ShujingApp {
                         dirty = true;
                     }
                 }
-                BgEvent::ToolboxQrDecoded { tab_id: _, result } => {
-                    match result {
-                        Ok(rows) => {
-                            self.toolbox.qr.dec_rows = rows;
-                            self.toolbox.qr.dec_err.clear();
+                BgEvent::ToolboxQrDecoded { tab_id: _, gen, result } => {
+                    // 代次不符 = 连续拖图时旧图的迟到结果:丢弃,不顶掉新图的在途态
+                    if self.toolbox.qr.dec_gen == gen {
+                        match result {
+                            Ok(rows) => {
+                                self.toolbox.qr.dec_rows = rows;
+                                self.toolbox.qr.dec_err.clear();
+                            }
+                            Err(e) => {
+                                self.toolbox.qr.dec_err = e;
+                                self.toolbox.qr.dec_rows.clear();
+                            }
                         }
-                        Err(e) => {
-                            self.toolbox.qr.dec_err = e;
-                            self.toolbox.qr.dec_rows.clear();
-                        }
+                        self.toolbox.qr.dec_loading = false;
+                        dirty = true;
                     }
-                    self.toolbox.qr.dec_loading = false;
-                    dirty = true;
                 }
                 BgEvent::ToolboxRsaGenDone { tab_id, gen, result } => {
                     // 代次不匹配(关标签后重开/重复点击)=迟到消息,丢弃

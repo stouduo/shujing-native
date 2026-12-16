@@ -614,9 +614,7 @@ fn shown_cell<'a>(
 
 fn has_change(changes: &[(usize, String, Option<String>)], ri: usize, col: &str) -> bool {
     changes.iter().any(|(r, c, _)| *r == ri && c == col)
-}
-
-/// 单元格右键菜单(只读与可编辑网格共用)。右键落在多格选区内时,复制作用于整个选区
+}/// 单元格右键菜单(只读与可编辑网格共用)。右键落在多格选区内时,复制作用于整个选区
 #[allow(clippy::too_many_arguments)]
 fn cell_menu<R: RowAccess + ?Sized>(
     ui: &mut egui::Ui,
@@ -831,6 +829,38 @@ static NONE_CELL: Option<String> = None;
 /// None = 只放开焦点)。返回 (请求开始编辑的格, 要写入的格);只读网格两者皆空
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
+/// 结果网格的列宽/数值列缓存(按网格 id 存):启发式采样 80 行 + 数值判定解析
+/// 200 行,表数据页早已缓存,这里此前每帧全量重算(宽结果集滚动/悬停时
+/// 每帧几毫秒纯浪费)。行数或列签名变了才重算
+#[derive(Clone)]
+struct GridMetaCache {
+    rows_len: usize,
+    sig: u64,
+    base: Vec<f32>,
+    numeric: Vec<bool>,
+}
+
+fn meta_id(id_salt: &str) -> egui::Id {
+    egui::Id::new(("grid-meta", id_salt))
+}
+
+/// 改动索引:(行号 → 列名集合),替代逐格线性扫 changes。
+/// 批量粘贴/填充会一次记下成百上千处改动,此前每个可见格每帧都要
+/// 把全部改动比对一遍(万格×千改动=千万次字符串比较/帧)
+type ChangedIx = std::collections::HashMap<usize, std::collections::HashSet<String>>;
+
+fn build_changed_ix(changes: &[(usize, String, Option<String>)]) -> ChangedIx {
+    let mut m: ChangedIx = Default::default();
+    for (r, c, _) in changes {
+        m.entry(*r).or_default().insert(c.clone());
+    }
+    m
+}
+
+fn has_changed(ix: &ChangedIx, ri: usize, col: &str) -> bool {
+    ix.get(&ri).is_some_and(|s| s.contains(col))
+}
+
 fn draw_grid<R: RowAccess + ?Sized>(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -846,8 +876,34 @@ fn draw_grid<R: RowAccess + ?Sized>(
     let old_spacing = ui.spacing().item_spacing;
     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
     let cells = Cells(rows);
-    let col_widths = theme::fitted_widths_typed(&cells, columns, column_types, ui.available_width());
-    let numeric = theme::numeric_flags(columns, column_types, &cells);
+    // 列宽/数值列缓存:行数与列签名(列名+类型)不变就不重算
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    columns.hash(&mut hasher);
+    column_types.hash(&mut hasher);
+    let sig = hasher.finish();
+    let rows_len = rows.row_count();
+    let cached = ui.ctx().memory(|m| m.data.get_temp::<GridMetaCache>(meta_id(id_salt)));
+    let (base, numeric) = match cached {
+        Some(c) if c.rows_len == rows_len && c.sig == sig => (c.base, c.numeric),
+        _ => {
+            let base = theme::base_widths_typed(&cells, columns, column_types);
+            let numeric = theme::numeric_flags(columns, column_types, &cells);
+            ui.ctx().memory_mut(|m| {
+                m.data.insert_temp(
+                    meta_id(id_salt),
+                    GridMetaCache {
+                        rows_len,
+                        sig,
+                        base: base.clone(),
+                        numeric: numeric.clone(),
+                    },
+                )
+            });
+            (base, numeric)
+        }
+    };
+    let col_widths = theme::fitted_from_base(base, ui.available_width());
     let desired_w = theme::ROWNO_W + col_widths.iter().sum::<f32>();
     let table_left = ui.max_rect().left();
     let table_right = ui.max_rect().right();
@@ -900,6 +956,10 @@ fn draw_grid<R: RowAccess + ?Sized>(
     let editing_rendered = Cell::new(false);
     let out = GridOut::default();
     let mut commits: Vec<(usize, usize, String)> = Vec::new();
+    let changed_ix = edits
+        .as_ref()
+        .map(|e| build_changed_ix(e.changes))
+        .unwrap_or_default();
     // 右键菜单会拿走焦点,关掉时却不还(Esc / 点到别处 / 点了菜单项都一样),键盘导航就此失效。
     // 这里逐帧记"本网格的菜单开着吗",从开到关的那一帧把焦点交还网格。
     // 菜单只能从指针所在处打开:平时只问指针下那一格,上一帧有菜单时才逐格问
@@ -977,6 +1037,10 @@ fn draw_grid<R: RowAccess + ?Sized>(
                 for (vw, &ci) in vis.iter().enumerate() {
                     header.col(|ui| {
                         let rect = ui.max_rect();
+                        // 视口外的列头不排版不画(冻结列滚出时由覆盖层重绘)
+                        if !ui.is_rect_visible(rect) {
+                            return;
+                        }
                         theme::paint_grid_head(
                             ui.painter(),
                             rect,
@@ -1044,10 +1108,14 @@ fn draw_grid<R: RowAccess + ?Sized>(
                                 && !frozen_scrolled;
                         row.col(|ui| {
                             let rect = ui.max_rect();
+                            // 视口外的格子不排版不画(行已虚拟化、列此前没有——
+                            // 130 列宽表每帧仍会为滚出的格子做 KB 级文本排版;
+                            // 点击/悬停 egui 本就被 clip 拦住。冻结列滚出时由覆盖层重绘)
+                            if !ui.is_rect_visible(rect) {
+                                return;
+                            }
                             let painter = ui.painter().with_clip_rect(rect);
-                            let changed = edits
-                                .as_ref()
-                                .is_some_and(|e| has_change(e.changes, ri, col));
+                            let changed = has_changed(&changed_ix, ri, col);
                             theme::paint_grid_row_bg(&painter, rect, ri, hovers(ui, rect), changed);
                             if editing_here {
                                 editing_rendered.set(true);
@@ -1879,6 +1947,10 @@ fn draw_frozen_grid_overlay<R: RowAccess + ?Sized>(
     if frozen_n == 0 || offset_x <= 0.5 {
         return;
     }
+    let changed_ix = edits
+        .as_ref()
+        .map(|e| build_changed_ix(e.changes))
+        .unwrap_or_default();
     let frozen_ws: Vec<f32> = (0..frozen_n)
         .map(|v| widths.get(1 + v).copied().unwrap_or(120.0))
         .collect();
@@ -1950,9 +2022,7 @@ fn draw_frozen_grid_overlay<R: RowAccess + ?Sized>(
             let w = frozen_ws[vw];
             let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, theme::row_h()));
             let cp = painter.with_clip_rect(rect);
-            let changed = edits
-                .as_ref()
-                .is_some_and(|e| has_change(e.changes, ri, col));
+            let changed = has_changed(&changed_ix, ri, col);
             theme::paint_grid_row_bg(&cp, rect, ri, hovered, changed);
             // 编辑框归属:横向滚动时冻结列的编辑框由覆盖层持有(与底层互斥)
             let editing_here =

@@ -284,13 +284,17 @@ pub fn draw_er_view(ctx: &egui::Context, tab_id: &str, e: &mut ErTab) -> Vec<Tab
                     let delta = resp.drag_delta() / e.zoom;
                     let entry = e.positions.entry(name.clone()).or_insert(*pos);
                     *entry += delta;
-                } else if e.dragging_node.as_deref() == Some(name.as_str()) {
-                    e.dragging_node = None;
                 }
                 if resp.clicked() {
                     node_clicked = Some(name.clone());
                 }
                 draw_node(ui, &mut painter.clone(), e, name, rect);
+            }
+            // 松开即清拖拽态:不依赖"被拖节点本帧被渲染"——此前把节点拖出画布
+            // 后松手,清理分支被视口剔除跳过,dragging_node 永远停留,画布平移
+            // 被永久锁死(重置布局/适配也救不回)
+            if !ui.input(|i| i.pointer.primary_down()) {
+                e.dragging_node = None;
             }
             if let Some(t) = node_clicked {
                 actions.push(TabAction::ErOpenTable {
@@ -319,8 +323,39 @@ fn world_to_screen(e: &ErTab, world: Vec2) -> egui::Pos2 {
     egui::pos2(world.x * e.zoom + e.pan.x, world.y * e.zoom + e.pan.y)
 }
 
-/// 外键依赖自动分层:被引用表在左
-fn auto_layout(e: &ErTab) -> Vec<(String, Vec2)> {
+/// 外键依赖自动分层:被引用表在左。层级+层内排序只依赖 (表数, FK 数, 结构数),
+/// 有缓存;用户拖过的位置每帧实时叠加,不进缓存
+fn auto_layout(e: &mut ErTab) -> Vec<(String, Vec2)> {
+    let cached = e
+        .layout_cache
+        .as_ref()
+        .filter(|(tl, fl, sl, _)| {
+            *tl == e.tables.len() && *fl == e.fks.len() && *sl == e.structures.len()
+        })
+        .map(|(_, _, _, out)| out.clone());
+    let auto = match cached {
+        Some(out) => out,
+        None => {
+            let out = compute_auto_layout(e);
+            e.layout_cache = Some((
+                e.tables.len(),
+                e.fks.len(),
+                e.structures.len(),
+                out.clone(),
+            ));
+            out
+        }
+    };
+    auto.into_iter()
+        .map(|(n, p)| {
+            let pos = e.positions.get(&n).copied().unwrap_or(p);
+            (n, pos)
+        })
+        .collect()
+}
+
+/// 纯自动布局(不含用户拖拽位置;全局 [er.rs auto_layout] 负责缓存与叠加)
+fn compute_auto_layout(e: &ErTab) -> Vec<(String, Vec2)> {
     let tables: Vec<String> = e.tables.clone();
     let deps = |t: &str| -> Vec<String> {
         e.fks
@@ -378,8 +413,8 @@ fn auto_layout(e: &ErTab) -> Vec<(String, Vec2)> {
             }
         });
         for (i, n) in names.into_iter().enumerate() {
-            let user = e.positions.get(&n);
-            let pos = user.copied().unwrap_or_else(|| Vec2::new(l as f32 * (NODE_W + GAP_X), i as f32 * row_h));
+            // 自动位置(用户拖拽位置由外层 auto_layout 实时叠加,不进缓存)
+            let pos = Vec2::new(l as f32 * (NODE_W + GAP_X), i as f32 * row_h);
             y_of.insert(n.clone(), pos.y + row_h / 2.0);
             out.push((n, pos));
         }

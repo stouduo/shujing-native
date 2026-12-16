@@ -18,10 +18,13 @@ use shujing_core::Service;
 /// 诊断:数据网格外层横向滚动偏移(kittest 行为测试读取)
 /// 标签栏横向滚动偏移的每帧镜像(测试断言"滚轮后是否快速停稳"用;AtomicF32 不可用走 bits)
 pub static TABBAR_OFFSET_X: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-/// 标签点击诊断日志(常开):追加写 ~/shujing_tab_debug.log,超 512KB 自动重开。
-/// 用于真机"点了没反应"问题的数据采集(kittest 无法复现真实输入状态时)。
+/// 标签点击诊断日志:仅 SHUJING_TAB_DEBUG=1 时写(此前常开——每次点标签都
+/// 在 UI 线程上同步开文件追加写 ~/shujing_tab_debug.log,家目录还长出调试文件)
 fn tab_dbg(msg: String) {
-    // 常开(点一次一行,开销可忽略);每 200 写检查一次体积,超 512KB 重开(防无限增长)
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !ON.get_or_init(|| std::env::var("SHUJING_TAB_DEBUG").is_ok_and(|v| v == "1")) {
+        return;
+    }
     use std::io::Write;
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let path = std::env::var("HOME").unwrap_or_default() + "/shujing_tab_debug.log";
@@ -3225,6 +3228,14 @@ fn draw_data_table(
 ) {
     *geom = FrozenGeom::default();
     let p = theme::c();
+    // 改动索引:批量粘贴/填充会一次记下成百上千处改动,逐格线性扫
+    // changes 是万格×千改动的每帧开销,按行分桶后每格一次哈希查找
+    let changed_ix: std::collections::HashMap<usize, std::collections::HashSet<&str>> = changes
+        .iter()
+        .fold(Default::default(), |mut m, (r, c, _)| {
+            m.entry(*r).or_default().insert(c.as_str());
+            m
+        });
     // 指针状态在 TableBuilder 借用 ui 之前采样(body 闭包内拿不到外层 ui)
     let (p_down, p_pressed, p_released) = ui.input(|i| {
         (
@@ -3540,7 +3551,9 @@ fn draw_data_table(
                     && LAST_HSCROLL_X.load(std::sync::atomic::Ordering::Relaxed) as f32 > 0.5;
                 let cell_editing =
                     matches!(*editing, Some((er, ec)) if er == ri && ec == ci) && !frozen_scrolled;
-                let changed = changes.iter().any(|(r, cn, _)| *r == ri && cn == col_name);
+                let changed = changed_ix
+                    .get(&ri)
+                    .is_some_and(|s| s.contains(col_name.as_str()));
                 if cell_editing {
                     row.col(|ui| {
                         let rect = ui.max_rect();
@@ -3663,37 +3676,38 @@ fn draw_data_table(
             });
             geom.vis_rows.push((ri, row_y.get()));
             let _ = is_editing_row;
-
-            // 空白区网格延续(Notion/Linear 式):数据行下方到网格底部画空行
-            // 斑马纹+行线——评审两轮共指"5 行数据下方 500px 纯背景的断裂感"
-            {
-                let mut y = brect.top() + rows.len() as f32 * theme::row_h();
-                let mut empty_ri = rows.len();
-                while y + theme::row_h() <= brect.bottom() + 0.5 {
-                    let band = egui::Rect::from_min_max(
-                        egui::pos2(brect.left(), y),
-                        egui::pos2(brect.right(), y + theme::row_h()),
-                    );
-                    if empty_ri % 2 == 1 {
-                        body_painter.rect_filled(band, 0, p.stripe);
-                    }
-                    // 列分隔线延续到空白区:竖线位置与数据列右缘对齐
-                    let mut ex = band.left();
-                    for w in ws_snapshot.iter() {
-                        ex += w;
-                        if ex >= band.right() - 1.0 {
-                            break;
-                        }
-                        body_painter.line_segment(
-                            [egui::pos2(ex - 0.5, band.top()), egui::pos2(ex - 0.5, band.bottom())],
-                            egui::Stroke::new(1.0, p.row_line),
-                        );
-                    }
-                    y += theme::row_h();
-                    empty_ri += 1;
-                }
-            }
         });
+        // 空白区网格延续(Notion/Linear 式):数据行下方到网格底部画空行
+        // 斑马纹+行线——评审两轮共指"5 行数据下方 500px 纯背景的断裂感"。
+        // 放在逐行闭包之外(此前写在闭包内,每渲染一行就把整个空白区重画一遍,
+        // 冗余倍数 = 可见行数)
+        {
+            let mut y = brect.top() + rows.len() as f32 * theme::row_h();
+            let mut empty_ri = rows.len();
+            while y + theme::row_h() <= brect.bottom() + 0.5 {
+                let band = egui::Rect::from_min_max(
+                    egui::pos2(brect.left(), y),
+                    egui::pos2(brect.right(), y + theme::row_h()),
+                );
+                if empty_ri % 2 == 1 {
+                    body_painter.rect_filled(band, 0, p.stripe);
+                }
+                // 列分隔线延续到空白区:竖线位置与数据列右缘对齐
+                let mut ex = band.left();
+                for w in ws_snapshot.iter() {
+                    ex += w;
+                    if ex >= band.right() - 1.0 {
+                        break;
+                    }
+                    body_painter.line_segment(
+                        [egui::pos2(ex - 0.5, band.top()), egui::pos2(ex - 0.5, band.bottom())],
+                        egui::Stroke::new(1.0, p.row_line),
+                    );
+                }
+                y += theme::row_h();
+                empty_ri += 1;
+            }
+        }
         // —— 矩形拖选状态机(直接操作):按住数据格拖 = 选区;按住行号拖 = 行多选。
         // 命中用几何反推;钉住覆盖层滚动时做逆映射(按上一帧横向偏移)
         {
@@ -3905,6 +3919,12 @@ fn draw_frozen_overlay(
     if frozen_vis == 0 || offset_x <= 0.5 {
         return;
     }
+    let changed_ix: std::collections::HashMap<usize, std::collections::HashSet<&str>> = changes
+        .iter()
+        .fold(Default::default(), |mut m, (r, c, _)| {
+            m.entry(*r).or_default().insert(c.as_str());
+            m
+        });
     let widths = actual_widths.replace(Vec::new());
     let rowno_w = if show_rowno {
         widths.first().copied().unwrap_or(48.0)
@@ -4099,9 +4119,9 @@ fn draw_frozen_overlay(
                 }
                 None => (false, (false, false, false, false)),
             };
-            let changed = changes
-                .iter()
-                .any(|(r2, cn, _)| *r2 == ri && cn == col_name);
+            let changed = changed_ix
+                .get(&ri)
+                .is_some_and(|s| s.contains(col_name.as_str()));
             let cell_editing = matches!(*editing, Some((er, ec)) if er == ri && ec == ci);
             let mut cell_ui = ui.new_child(
                 egui::UiBuilder::new()

@@ -77,8 +77,10 @@ const KEYWORDS: &[&str] = &[
     "CROSS",
 ];
 
-/// 按(文本哈希, 换行宽度, 主题明暗)缓存 galley:大 DDL/长 SQL 每帧全量
-/// 重切词+重排版是滚动/输入掉帧的主因,内容未变直接复用(容量>32 清空)
+/// 按(文本哈希, 换行宽度, 主题纪元)缓存 galley:大 DDL/长 SQL 每帧全量
+/// 重切词+重排版是滚动/输入掉帧的主因,内容未变直接复用(容量>32 清空)。
+/// 主题纪元 = 明暗+预设+强调色+密度:galley 的颜色/字号全随主题走,
+/// 此前只认明暗——深色预设互切/换强调色/换密度后高亮停在新主题之前
 pub fn highlight_cached(
     ctx: &egui::Context,
     sql: &str,
@@ -89,16 +91,18 @@ pub fn highlight_cached(
     use std::hash::{Hash, Hasher};
     use std::sync::{Arc, Mutex, OnceLock};
 
-    static CACHE: OnceLock<Mutex<HashMap<(u64, u32, bool), Arc<egui::Galley>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<(u64, u32, u64), Arc<egui::Galley>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
 
     let mut hasher = DefaultHasher::new();
     sql.hash(&mut hasher);
-    let key = (
-        hasher.finish(),
-        wrap_width.to_bits(),
-        crate::theme::is_dark(),
-    );
+    // 主题纪元:明暗/预设/强调色/密度任一变化都换键
+    let mut th = DefaultHasher::new();
+    crate::theme::is_dark().hash(&mut th);
+    crate::theme::preset_idx().hash(&mut th);
+    crate::theme::accent_idx().hash(&mut th);
+    crate::theme::density_idx().hash(&mut th);
+    let key = (hasher.finish(), wrap_width.to_bits(), th.finish());
 
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(g) = guard.get(&key) {

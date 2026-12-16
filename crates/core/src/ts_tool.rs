@@ -126,7 +126,7 @@ pub fn relative(ms: i64, now_ms: i64) -> String {
     }
 }
 
-/// 一段时长的可读拆解(非负):天/小时/分钟或更大单位,跳过零段
+/// 一段时长的可读拆解(非负):秒/天/小时/分钟或更大单位,跳过零段
 pub fn human_span(ms: i64) -> String {
     let v = ms.max(0);
     let total_min = v / 60_000;
@@ -135,6 +135,10 @@ pub fn human_span(ms: i64) -> String {
     let mins = total_min % 60;
     if v < 1_000 {
         return t!("under 1 second", "不足 1 秒").to_string();
+    }
+    // 1–59 秒档:此前直接落到分钟分支,mins=0 显示「0 分钟」
+    if v < 60_000 {
+        return tf!("{}s", "{} 秒", v / 1_000);
     }
     if days > 0 && days < 365 {
         return if hours > 0 {
@@ -524,6 +528,9 @@ mod tests {
     fn human_span_and_relative() {
         let _zh = i18n::english_scope(false); // 文案断言在中文语境下做
         assert_eq!(human_span(999), t!("under 1 second", "不足 1 秒"));
+        // 1–59 秒档:此前落进分钟分支显示「0 分钟」
+        assert_eq!(human_span(1_000), t!("1s", "1 秒"));
+        assert_eq!(human_span(30_000), t!("30s", "30 秒"));
         assert!(human_span(61_000).contains("分钟"));
         assert!(human_span(3_600_000).contains("小时"));
         assert!(human_span(2 * 86_400_000 + 3_600_000).contains("天"));

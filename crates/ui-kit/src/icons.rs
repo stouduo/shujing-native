@@ -701,12 +701,13 @@ pub fn chip_at_baseline(ui: &mut Ui, text: &str, color: Color32, baseline: f32) 
 }
 
 /// 文本截断(按字符,避免多字节 panic);None→NULL 由调用方决定
+/// 按 char 截断加省略号。一趟 char_indices 定界,不再先全串 chars().count()
+/// (会话面板/中间件面板每行每帧都在调,行里是无界的用户数据——
+/// 此前对 10KB 的 SQL 全量计数再取前 44 个字符,纯浪费一个数量级)
 pub fn clip(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        s.to_string()
-    } else {
-        let out: String = s.chars().take(max_chars).collect();
-        format!("{out}…")
+    match s.char_indices().nth(max_chars) {
+        None => s.to_string(),
+        Some((i, _)) => format!("{}…", &s[..i]),
     }
 }
 
