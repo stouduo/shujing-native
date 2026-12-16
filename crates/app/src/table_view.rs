@@ -4776,6 +4776,8 @@ pub(crate) fn run_delete_rows(app: &mut ShujingApp, tab_id: &str, gen: u64, ris:
         );
         return;
     }
+    // 删行会改行数:COUNT 缓存作废
+    t.count_where = None;
     let pk_idxs: Vec<usize> = t
         .pk_cols
         .iter()
@@ -4873,6 +4875,10 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
             if is_struct {
                 app.load_structure(&tab_id);
             } else {
+                // 显式刷新:COUNT 缓存一并作废(外部改的行数也借这次刷新回来)
+                if let Some(t) = app.table_tab_mut(&tab_id) {
+                    t.count_where = None;
+                }
                 app.load_rows(&tab_id);
             }
         }
@@ -4937,10 +4943,11 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
         TabAction::ExportCsv { tab_id } => {
             if let Some(t) = app.table_tab(&tab_id) {
                 match export_csv_to_file(t) {
-                    Ok(path) => {
+                    Ok(Some(path)) => {
                         let msg = ui_kit::tf!("Exported to {path}", "已导出到 {path}");
                         app.toast_error(msg);
                     }
+                    Ok(None) => {}
                     Err(e) => app.toast_error(e),
                 }
             }
@@ -5722,11 +5729,12 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
             if r.columns.is_empty() {
                 return;
             }
-            match export_rows_csv(&r.columns, &r.rows) {
-                Ok(path) => {
+            match export_csv_with_dialog(&r.columns, &r.rows) {
+                Ok(Some(path)) => {
                     let msg = ui_kit::tf!("Exported to {path}", "已导出到 {path}");
                     app.toast_error(msg);
                 }
+                Ok(None) => {}
                 Err(e) => app.toast_error(e),
             }
         }
@@ -5783,6 +5791,10 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
                 );
                 return;
             }
+            // 插行会改行数:COUNT 缓存作废
+            if let Some(t) = app.table_tab_mut(&tab_id) {
+                t.count_where = None;
+            }
             let Some(t) = app.table_tab(&tab_id) else {
                 return;
             };
@@ -5811,6 +5823,22 @@ pub fn export_rows_csv<R: RowAccess + ?Sized>(
     columns: &[String],
     rows: &R,
 ) -> Result<String, String> {
+    let path = std::env::temp_dir().join(format!(
+        "shujing_export_{}.csv",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    ));
+    export_rows_csv_to(columns, rows, &path)
+}
+
+/// 写到指定路径(导出对话框选的目标)
+pub fn export_rows_csv_to<R: RowAccess + ?Sized>(
+    columns: &[String],
+    rows: &R,
+    path: &std::path::Path,
+) -> Result<String, String> {
     let mut out = String::from("\u{FEFF}");
     out.push_str(&columns.join(","));
     out.push('\n');
@@ -5828,22 +5856,31 @@ pub fn export_rows_csv<R: RowAccess + ?Sized>(
         out.push_str(&cells.join(","));
         out.push('\n');
     }
-    let path = std::env::temp_dir().join(format!(
-        "shujing_export_{}.csv",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0)
-    ));
-    std::fs::write(&path, out).map_err(|e| {
+    std::fs::write(path, out).map_err(|e| {
         ui_kit::tf!("Export failed: {e}", "导出失败: {e}")
     })?;
     Ok(path.display().to_string())
 }
 
-/// 导出表页当前结果
-pub fn export_csv_to_file(tab: &TableTab) -> Result<String, String> {
-    export_rows_csv(&tab.columns, &tab.rows)
+/// 带保存对话框的导出:用户取消返回 Ok(None)(不算错误,不弹 toast)。
+/// 此前直接写临时目录,用户连文件去哪了都不知道
+pub fn export_csv_with_dialog<R: RowAccess + ?Sized>(
+    columns: &[String],
+    rows: &R,
+) -> Result<Option<String>, String> {
+    let Some(path) = rfd::FileDialog::new()
+        .set_file_name("export.csv")
+        .add_filter("CSV", &["csv"])
+        .save_file()
+    else {
+        return Ok(None);
+    };
+    export_rows_csv_to(columns, rows, &path).map(Some)
+}
+
+/// 导出表页当前结果(带保存对话框)
+pub fn export_csv_to_file(tab: &TableTab) -> Result<Option<String>, String> {
+    export_csv_with_dialog(&tab.columns, &tab.rows)
 }
 
 // ---------------------------------------------------------------- 连接弹窗
@@ -6747,8 +6784,9 @@ impl eframe::App for ShujingApp {
             let tab_id = self.tabs[idx].id.clone();
             let actions = match &mut self.tabs[idx].kind {
                 TabKind::Table(t) => {
-                    let conns = self.conns.clone();
-                    draw_table_view(ctx, &tab_id, t, &conns)
+                    // draw_table_view 是自由函数:字段级拆借用(&mut self.tabs 与
+                    // &self.conns 不相交),免每帧克隆整份连接表
+                    draw_table_view(ctx, &tab_id, t, &self.conns)
                 }
                 TabKind::Structure(s) => {
                     // 结构页按连接类型区分"没有索引 / 该数据源不提供"
@@ -6756,7 +6794,6 @@ impl eframe::App for ShujingApp {
                     structure::draw_structure_view(ctx, &tab_id, s, dt)
                 }
                 TabKind::Query(q) => {
-                    let conns = self.conns.clone();
                     let snippets = self.snippets.clone(); // Arc:廉价引用计数,不再深拷贝
                                                           // 补全环境:当前库表名 + 已缓存的列名
                     let ac_db = q
@@ -6803,13 +6840,14 @@ impl eframe::App for ShujingApp {
                         .get(&q.conn_id)
                         .map(|t| t.databases.clone())
                         .unwrap_or_default();
-                    let show_db = conns
+                    let show_db = self
+                        .conns
                         .iter()
                         .find(|c| c.id == q.conn_id)
                         .map(|c| c.db_type == shujing_core::DbType::MySql)
                         .unwrap_or(false);
                     query::draw_query_view(
-                        &conns,
+                        &self.conns,
                         ctx,
                         &tab_id,
                         q,

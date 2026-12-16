@@ -1302,6 +1302,42 @@ fn current_word(chars: &[char], cursor: usize) -> (String, usize) {
     (chars[start..cursor].iter().collect(), start)
 }
 
+/// 光标处的词与词起点(char 下标)——只在光标前后扫描,不把整篇 SQL collect 成
+/// Vec<char>(万行长 SQL 每帧 KB 级分配)。词字符集与 current_word 一致
+fn current_word_at(sql: &str, cursor: usize) -> (String, usize) {
+    let cursor_b = sql
+        .char_indices()
+        .nth(cursor)
+        .map(|(b, _)| b)
+        .unwrap_or(sql.len());
+    let mut start_b = cursor_b;
+    while start_b > 0 {
+        let c = sql[..start_b].chars().next_back().unwrap();
+        if c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '.' {
+            start_b -= c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    (
+        sql[start_b..cursor_b].to_string(),
+        sql[..start_b].chars().count(),
+    )
+}
+
+/// 大小写无关的前缀匹配,零分配(needle 须已小写;此前每个候选每帧
+/// to_lowercase 一次,表名多时全是白扔的分配)
+fn starts_with_ci(haystack: &str, needle_lower: &str) -> bool {
+    let mut it = haystack.chars().flat_map(char::to_lowercase);
+    for nc in needle_lower.chars() {
+        match it.next() {
+            Some(hc) if hc == nc => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// 候选:(显示文本, 类别)。类别 "…" = 不可插入的提示行
 fn build_candidates(
     word: &str,
@@ -1325,9 +1361,9 @@ fn build_candidates(
         match cols {
             Some(cols) if !cols.is_empty() => {
                 let tl = typed.to_lowercase();
-                for c in cols {
-                    if c.to_lowercase().starts_with(&tl) {
-                        out.push((c, "列"));
+                for c in &cols {
+                    if starts_with_ci(c, &tl) {
+                        out.push((c.clone(), "列"));
                     }
                 }
             }
@@ -1341,12 +1377,12 @@ fn build_candidates(
     let wl = word.to_lowercase();
     if word.chars().count() >= 2 || forced {
         for t in ac_tables {
-            if t.to_lowercase().starts_with(&wl) {
+            if starts_with_ci(t, &wl) {
                 out.push((t.clone(), "表"));
             }
         }
         for k in SQL_KEYWORDS {
-            if k.to_lowercase().starts_with(&wl)
+            if starts_with_ci(k, &wl)
                 && !ac_tables.iter().any(|t| t.eq_ignore_ascii_case(k))
             {
                 out.push((k.to_string(), "关键字"));
@@ -1406,8 +1442,7 @@ fn draw_autocomplete(
         .and_then(|s| s.cursor.char_range())
         .map(|r| r.primary.index)
         .unwrap_or(0);
-    let chars: Vec<char> = q.sql.chars().collect();
-    let (word, word_start) = current_word(&chars, cursor);
+    let (word, word_start) = current_word_at(&q.sql, cursor);
 
     // Ctrl+Space:切换强制展开
     if ctrl_space {
@@ -1641,6 +1676,43 @@ mod ac_tests {
 
     fn chars(s: &str) -> Vec<char> {
         s.chars().collect()
+    }
+
+    /// 窗口扫描版与整篇 collect 版语义一致(词字符集/char 下标)
+    #[test]
+    fn current_word_at_matches_current_word() {
+        for (sql, cur) in [
+            ("SELECT * FROM us", 16),
+            ("SELECT u.", 9),
+            ("FROM shop.users.", 16),
+            ("", 0),
+            ("中文列名 x", 7), // 多字节:cursor 是 char 下标,扫描按 char 回退
+        ] {
+            let c = chars(sql);
+            let cur = cur.min(c.len());
+            assert_eq!(current_word_at(sql, cur), current_word(&c, cur), "sql={sql:?} cur={cur}");
+        }
+    }
+
+    /// 大小写无关前缀:零分配版本与 to_lowercase().starts_with 等价
+    #[test]
+    fn starts_with_ci_matches_lowercase_compare() {
+        // 契约:needle 须已小写(调用点传的是 word.to_lowercase())
+        for (hay, needle) in [
+            ("Users", "use"),
+            ("USERS", "use"),
+            ("users", "use"),
+            ("用户表", "用户"),
+            ("Users", "userx"),
+            ("üser", "üs"),
+        ] {
+            assert_eq!(
+                starts_with_ci(hay, needle),
+                hay.to_lowercase().starts_with(needle),
+                "hay={hay:?} needle={needle:?}"
+            );
+        }
+        assert!(starts_with_ci("Users", ""), "空前缀恒真");
     }
 
     #[test]

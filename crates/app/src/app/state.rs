@@ -60,6 +60,9 @@ pub struct TableTab {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Option<String>>>,
     pub total: Option<u64>,
+    /// 行数缓存对应的过滤签名(where_clause):签名没变且没翻到已知边界就不重跑
+    /// COUNT(*)。写路径(删行/插行/导入)与显式刷新会清掉它
+    pub count_where: Option<String>,
     pub page: usize,
     pub page_size: usize,
     pub loading: bool,
@@ -151,6 +154,7 @@ impl TableTab {
             columns: vec![],
             rows: vec![],
             total: None,
+            count_where: None,
             page: 1,
             page_size: 100,
             loading: true,
@@ -257,6 +261,21 @@ pub fn compute_col_stats(
         ));
     }
     (col.to_string(), out)
+}
+
+/// 是否要重跑 COUNT:过滤签名变了 / 还没有总数 / 已翻到已知边界(边界处
+/// 后面可能还有新行)。签名没变且界内时,翻页/重载从 2 条查询降到 1 条
+pub fn count_needed(
+    cached_where: Option<&str>,
+    total: Option<u64>,
+    where_sig: &str,
+    offset: usize,
+    limit: usize,
+) -> bool {
+    if cached_where != Some(where_sig) || total.is_none() {
+        return true;
+    }
+    (offset as u64 + limit as u64) >= total.unwrap_or(0)
 }
 
 /// 结构标签
@@ -1176,10 +1195,21 @@ impl ConnModal {
 
 #[cfg(test)]
 mod col_stats_tests {
-    use super::compute_col_stats;
+    use super::{compute_col_stats, count_needed};
 
     /// 文本列里的 "NaN"/"inf" 不是数值:不能把 SUM/AVG 带成 nan/inf
     #[test]
+    /// COUNT 缓存:同过滤界内免跑,签名变/无总数/到边界都要跑
+    #[test]
+    fn count_cache_skips_same_filter_within_bounds() {
+        let sig = "a = 1";
+        assert!(count_needed(None, None, sig, 0, 100), "无缓存:要跑");
+        assert!(count_needed(Some("别的过滤"), Some(500), sig, 0, 100), "签名变了:要跑");
+        assert!(!count_needed(Some(sig), Some(500), sig, 100, 100), "同过滤+界内:免跑");
+        assert!(count_needed(Some(sig), Some(500), sig, 400, 100), "到边界:重跑");
+        assert!(count_needed(Some(sig), Some(200), sig, 400, 100), "offset 超出缓存总数:重跑");
+    }
+
     fn non_finite_strings_are_not_numeric() {
         let rows = vec![
             vec![Some("1".into())],

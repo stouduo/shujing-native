@@ -315,6 +315,7 @@ pub enum BgEvent {
         tab_id: String,
         seq: u64,
         total: Option<u64>,
+        where_sig: String,
     },
     PkLoaded {
         tab_id: String,
@@ -3416,6 +3417,15 @@ impl ShujingApp {
             where_parts.push(w.clone());
         }
         let where_clause = (!where_parts.is_empty()).then(|| where_parts.join(" AND "));
+        // COUNT 缓存决策(判定规则见 count_needed):翻页/重载在界内不再重跑 COUNT(*)
+        let count_sig = where_clause.clone().unwrap_or_default();
+        let run_count = count_needed(
+            tab.count_where.as_deref(),
+            tab.total,
+            &count_sig,
+            offset,
+            limit,
+        );
         tab.load_seq = tab.load_seq.wrapping_add(1);
         let seq = tab.load_seq;
         tab.loading = true;
@@ -3478,17 +3488,19 @@ impl ShujingApp {
                 result,
                 sql,
             });
-            let mut cnt = format!("SELECT COUNT(*) FROM {full}");
-            if let Some(w) = &where_clause {
-                cnt.push_str(&format!(" WHERE {w}"));
+            if run_count {
+                let mut cnt = format!("SELECT COUNT(*) FROM {full}");
+                if let Some(w) = &where_clause {
+                    cnt.push_str(&format!(" WHERE {w}"));
+                }
+                let result = service.run_sql(&conn_id, cnt, Some(1)).await;
+                let total = result.ok().and_then(|rs| {
+                    rs.first()
+                        .and_then(|r| r.rows.first_cell(0))
+                        .and_then(|s| s.parse::<u64>().ok())
+                });
+                let _ = tx.send(BgEvent::CountLoaded { tab_id, seq, total, where_sig: count_sig });
             }
-            let result = service.run_sql(&conn_id, cnt, Some(1)).await;
-            let total = result.ok().and_then(|rs| {
-                rs.first()
-                    .and_then(|r| r.rows.first_cell(0))
-                    .and_then(|s| s.parse::<u64>().ok())
-            });
-            let _ = tx.send(BgEvent::CountLoaded { tab_id, seq, total });
         });
     }
 
@@ -3512,6 +3524,8 @@ impl ShujingApp {
             }
         });
         let has_applied_sql = tab.applied_where.is_some();
+        // mongo_count 不带过滤,签名恒空串;决策规则与 SQL 页一致
+        let run_count = count_needed(tab.count_where.as_deref(), tab.total, "", offset, limit);
         tab.load_seq = tab.load_seq.wrapping_add(1);
         let seq = tab.load_seq;
         tab.loading = true;
@@ -3562,11 +3576,18 @@ impl ShujingApp {
                 result,
                     sql: String::new(),
             });
-            let total = service
-                .mongo_count(&conn_id, database.as_deref(), &table)
-                .await
-                .ok();
-            let _ = tx.send(BgEvent::CountLoaded { tab_id, seq, total });
+            if run_count {
+                let total = service
+                    .mongo_count(&conn_id, database.as_deref(), &table)
+                    .await
+                    .ok();
+                let _ = tx.send(BgEvent::CountLoaded {
+                    tab_id,
+                    seq,
+                    total,
+                    where_sig: String::new(),
+                });
+            }
         });
     }
 
@@ -4568,6 +4589,10 @@ impl ShujingApp {
 
     /// Mongo 文档删除(确认框回执)
     pub fn run_mongo_delete(&mut self, tab_id: &str, doc_id: &str) {
+        // 删文档会改行数:COUNT 缓存作废
+        if let Some(t) = self.table_tab_mut(tab_id) {
+            t.count_where = None;
+        }
         let Some(t) = self.table_tab(&tab_id) else { return };
         let conn_id = t.conn_id.clone();
         let db = t.database.clone();
@@ -5964,11 +5989,15 @@ impl ShujingApp {
                         }
                     }
                 }
-                BgEvent::CountLoaded { tab_id, seq, total } => {
+                BgEvent::CountLoaded { tab_id, seq, total, where_sig } => {
                     let mut clamp = false;
                     if let Some(t) = self.table_tab_mut(&tab_id) {
                         if t.load_seq == seq {
                             t.total = total;
+                            // 只在拿到有效总数时记签名(解析失败下次重试)
+                            if total.is_some() {
+                                t.count_where = Some(where_sig);
+                            }
                             // 筛选/删行后总页数缩水:当前页超出末页时钳回并重载
                             if let Some(total) = total {
                                 let max_page = (total.div_ceil(t.page_size as u64) as usize).max(1);
@@ -6989,6 +7018,10 @@ impl ShujingApp {
                                 .map(|t| t.id.clone())
                                 .collect();
                             for id in ids {
+                                // 导入会改行数:COUNT 缓存作废
+                                if let Some(t) = self.table_tab_mut(&id) {
+                                    t.count_where = None;
+                                }
                                 self.load_rows(&id);
                             }
                         }
