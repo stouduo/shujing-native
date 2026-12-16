@@ -229,8 +229,21 @@ pub async fn send(
     let verb = reqwest::Method::from_bytes(method.to_uppercase().as_bytes())
         .map_err(|_| i18n::tf!("Unknown method: {method}", "未知方法: {method}"))?;
     let mut builder = reqwest::Client::builder().timeout(timeout);
+    // 重定向以「实际发生的跳转次数」为准:此前用 final_url != 请求 URL 判断,
+    // 服务器补尾斜杠/补默认端口这类规范化也会被误报成「已重定向」
+    let redirects = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     if !follow_redirects {
         builder = builder.redirect(reqwest::redirect::Policy::none());
+    } else {
+        let seen = redirects.clone();
+        builder = builder.redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= 10 {
+                attempt.error(TooManyRedirects)
+            } else {
+                seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                attempt.follow()
+            }
+        }));
     }
     let client = builder.build().map_err(|e| e.to_string())?;
     let mut rb = client.request(verb, url);
@@ -258,7 +271,7 @@ pub async fn send(
     let status = resp.status().as_u16();
     let reason = resp.status().canonical_reason().unwrap_or("").to_string();
     let final_url = resp.url().to_string();
-    let redirected = final_url != url;
+    let redirected = redirects.load(std::sync::atomic::Ordering::Relaxed) > 0;
     let headers: Vec<(String, String)> = resp
         .headers()
         .iter()
@@ -286,6 +299,18 @@ pub async fn send(
         redirected,
     })
 }
+
+/// 重定向超过 10 次(与 reqwest 默认 Policy::limited(10) 的报错行为一致)
+#[derive(Debug)]
+struct TooManyRedirects;
+
+impl std::fmt::Display for TooManyRedirects {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("too many redirects")
+    }
+}
+
+impl std::error::Error for TooManyRedirects {}
 
 /// reqwest 错误转人话:超时/连接失败是常见两类,点明而不是甩 error 链
 fn readable_err(e: reqwest::Error) -> String {
@@ -455,6 +480,25 @@ mod tests {
         assert_eq!(resp.body_bytes, 15);
         assert_eq!(resp.final_url, req.url, "无重定向时 final_url == 请求 URL");
         assert!(!resp.redirected);
+        drop(received);
+    }
+
+    /// 服务器只把 URL 规范化(补尾斜杠)而没有跳转:不算「已重定向」。
+    /// 此前 redirected = final_url != url 会在这里误报
+    #[tokio::test(flavor = "multi_thread")]
+    async fn url_normalization_is_not_a_redirect() {
+        let (base, received) = start_server(move |_| http_resp(200, "OK", &[], b"plain"));
+        let req = HttpRequest {
+            method: "GET".into(),
+            url: base.clone(), // 不带路径:最终 URL 会被 reqwest 规范化成 base + "/"
+            headers: vec![],
+            body: None,
+        };
+        let resp = send(&req, Duration::from_secs(5), true).await.unwrap();
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.final_url, format!("{base}/"), "final_url: {}", resp.final_url);
+        assert_ne!(resp.final_url, req.url, "规范化确实发生了,误报才有意义");
+        assert!(!resp.redirected, "补尾斜杠不是重定向");
         assert!(resp.duration_ms < 10_000);
     }
 

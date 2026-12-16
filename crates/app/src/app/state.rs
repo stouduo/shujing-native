@@ -857,6 +857,8 @@ pub struct MongoImportState {
     pub json: String,
     /// 来源是 .csv 文件(解析按 CSV;粘贴区恒为 JSON)
     pub src_csv: bool,
+    /// 已选文件路径:后台读取完成后按它对上弹窗,防止迟到事件串台
+    pub picked_path: Option<String>,
     pub running: bool,
     pub error: Option<String>,
 }

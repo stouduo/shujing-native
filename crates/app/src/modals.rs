@@ -2133,13 +2133,21 @@ pub fn draw_mongo_import_modal(app: &mut ShujingApp, ctx: &egui::Context) {
             .extension()
             .map(|e| e.eq_ignore_ascii_case("csv"))
             .unwrap_or(false);
-        match std::fs::read_to_string(&path) {
-            Ok(s) => {
-                st.json = s;
-                st.error = None;
-            }
-            Err(e) => st.error = Some(format!("{}: {e}", ui_kit::t!("Read failed", "读取失败"))),
-        }
+        // 大 CSV/JSON 别在 UI 线程同步读(会冻住界面);后台读,事件按路径对回来
+        st.picked_path = Some(path.clone());
+        st.json.clear();
+        st.error = Some(ui_kit::t!("Reading file…", "正在读取文件…").into());
+        let tx = app.event_tx.clone();
+        let p2 = path.clone();
+        crate::net::spawn(async move {
+            let r = tokio::task::spawn_blocking(move || std::fs::read_to_string(&p2)).await;
+            let result = match r {
+                Ok(Ok(s)) => Ok(s),
+                Ok(Err(e)) => Err(format!("{}: {e}", ui_kit::t!("Read failed", "读取失败"))),
+                Err(e) => Err(format!("{}: {e}", ui_kit::t!("Read failed", "读取失败"))),
+            };
+            let _ = tx.send(BgEvent::MongoFileLoaded { path, result });
+        });
     }
     if import {
         app.run_mongo_import();
@@ -2566,13 +2574,16 @@ pub fn draw_backup_modal(app: &mut ShujingApp, ctx: &egui::Context) {
 
 /// 插件处理弹窗:行集 JSON → WASM 插件(fuel 沙箱)→ 输出预览/保存
 pub fn draw_plugin_modal(app: &mut ShujingApp, ctx: &egui::Context) {
-    let Some(pr) = app.plugin_run.clone() else {
+    // 借用即可(此前整份 clone,input/output 是结果集 JSON,MB 级每帧复制);
+    // 下拉选中改走局部值,闭包结束写回
+    let Some(pr) = app.plugin_run.as_ref() else {
         return;
     };
     let p = theme::c();
     let mut close = false;
     let mut run = false;
     let mut save = false;
+    let mut sel_pick: Option<usize> = None;
     let modal = egui::Modal::new(egui::Id::new("plugin-modal"))
         .frame(theme::modal_frame())
         .backdrop_color(p.overlay)
@@ -2610,7 +2621,7 @@ pub fn draw_plugin_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                     .unwrap_or_default();
                 if let Some(v) = theme::select(ui, "plugin-sel", &cur, &opts, 360.0) {
                     if let Ok(k) = v.parse::<usize>() {
-                        app.plugin_run.as_mut().unwrap().sel = k;
+                        sel_pick = Some(k);
                     }
                 }
                 if let Some(i) = ok_plugins.get(pr.sel.min(ok_plugins.len().saturating_sub(1))).copied() {
@@ -2676,20 +2687,32 @@ pub fn draw_plugin_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                 {
                     run = true;
                 }
-                if let Some(out) = pr.output.clone() {
-                    if theme::button(ui, ui_kit::t!("Copy", "复制"), theme::BtnKind::Secondary).clicked() {
+                // output.clone() 只在真的点了复制时才做(此前每帧 clone 一次 MB 级输出)
+                if pr.output.is_some()
+                    && theme::button(ui, ui_kit::t!("Copy", "复制"), theme::BtnKind::Secondary).clicked()
+                {
+                    if let Some(out) = pr.output.clone() {
                         ui.output_mut(|o| o.copied_text = out);
                     }
-                    if theme::button(ui, ui_kit::t!("Save…", "保存…"), theme::BtnKind::Secondary).clicked() {
-                        save = true;
-                    }
+                }
+                if pr.output.is_some()
+                    && theme::button(ui, ui_kit::t!("Save…", "保存…"), theme::BtnKind::Secondary).clicked()
+                {
+                    save = true;
                 }
                 if theme::button(ui, ui_kit::t!("Close", "关闭"), theme::BtnKind::Secondary).clicked() {
                     close = true;
                 }
             });
         });
-    if run && !pr.running && !pr.plugins.is_empty() {
+    // 先把 pr 的判定拍成 bool:写回 sel 需要 &mut,借用必须先结束
+    let (pr_running, has_plugins) = (pr.running, !pr.plugins.is_empty());
+    if let Some(k) = sel_pick {
+        if let Some(x) = app.plugin_run.as_mut() {
+            x.sel = k;
+        }
+    }
+    if run && !pr_running && has_plugins {
         app.run_plugin();
     }
     if save {
@@ -2704,9 +2727,12 @@ pub fn draw_plugin_modal(app: &mut ShujingApp, ctx: &egui::Context) {
 
 /// 查询历史弹窗:过滤 + 列表(新在前),点击回填来源标签编辑器
 pub fn draw_history_modal(app: &mut ShujingApp, ctx: &egui::Context) {
-    let Some(h) = app.query_history.clone() else {
+    // 借用即可(此前整份 clone,500 条 SQL 文本每帧复制一遍);filter 用局部
+    // 变量改、弹窗闭包结束再写回,避免与 h 的借用打架
+    let Some(h) = app.query_history.as_ref() else {
         return;
     };
+    let mut filter_new = h.filter.clone();
     let p = theme::c();
     let mut close = false;
     let mut pick: Option<String> = None;
@@ -2734,8 +2760,7 @@ pub fn draw_history_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                     .color(p.muted),
             );
             ui.add_space(6.0);
-            let f = app.query_history.as_mut().map(|x| x.filter.clone()).unwrap_or_default();
-            let mut f = f;
+            let mut f = filter_new.clone();
             theme::search_box(
                 ui,
                 "query-history-filter",
@@ -2743,11 +2768,9 @@ pub fn draw_history_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                 ui_kit::t!("Filter by SQL or connection…", "按 SQL 或连接过滤…"),
                 700.0,
             );
-            if let Some(hm) = app.query_history.as_mut() {
-                hm.filter = f;
-            }
+            filter_new = f;
             ui.add_space(6.0);
-            let filter_low = h.filter.to_lowercase();
+            let filter_low = filter_new.to_lowercase();
             let shown: Vec<&shujing_core::history::HistoryEntry> = h
                 .items
                 .iter()
@@ -2794,6 +2817,10 @@ pub fn draw_history_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                             egui::vec2(ui.available_width(), 40.0),
                             egui::Sense::click(),
                         );
+                        // 视口外的行只占位
+                        if !ui.is_rect_visible(rect) {
+                            continue;
+                        }
                         ui.painter().rect_filled(
                             rect,
                             egui::CornerRadius::same(theme::radius_ctrl() as u8),
@@ -2858,6 +2885,11 @@ pub fn draw_history_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                 }
             });
         });
+    if let Some(hm) = app.query_history.as_mut() {
+        if hm.filter != filter_new {
+            hm.filter = filter_new;
+        }
+    }
     if let Some(sql) = pick_run {
         let tid = app
             .query_history

@@ -317,6 +317,11 @@ pub enum BgEvent {
         total: Option<u64>,
         where_sig: String,
     },
+    /// Mongo 导入选了文件:后台读出的内容(按 path 对上弹窗才写入,迟到丢弃)
+    MongoFileLoaded {
+        path: String,
+        result: Result<String, String>,
+    },
     PkLoaded {
         tab_id: String,
         result: Result<(Vec<String>, Vec<(String, String)>, Vec<(String, String)>), String>,
@@ -480,26 +485,10 @@ pub enum BgEvent {
 }
 
 /// ⌘P 快速打开
-/// 文件名时间戳 YYYYMMDD-HHMMSS
+/// 文件名时间戳 YYYYMMDD-HHMMSS。本地时区——此前手写儒略日按 UTC 纪元算,
+/// 东八区的备份文件名比墙上时钟差 8 小时;core/backup.rs 一直用 chrono::Local
 pub fn chrono_ts() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let days = secs / 86400;
-    let rem = secs % 86400;
-    let (h, mi, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
-    let z = days as i64 + 719_468;
-    let era = z / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}{m:02}{d:02}-{h:02}{mi:02}{s:02}")
+    chrono::Local::now().format("%Y%m%d-%H%M%S").to_string()
 }
 
 /// 字节数人性化(备份完成统计)
@@ -4757,6 +4746,7 @@ impl ShujingApp {
                 collection: t.table.clone(),
                 json: String::new(),
                 src_csv: false,
+                picked_path: None,
                 running: false,
                 error: None,
             });
@@ -5048,10 +5038,7 @@ impl ShujingApp {
         else {
             return;
         };
-        let Ok(content) = std::fs::read_to_string(&path) else {
-            self.toast_error(format!("{}: {}", ui_kit::t!("Read failed", "读取失败"), path.display()));
-            return;
-        };
+        // 大 SQL 文件别在 UI 线程同步读(此前几百 MB 直接把界面冻住)
         let conn_id = conn_id.to_string();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
@@ -5060,6 +5047,24 @@ impl ShujingApp {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
         net::spawn(async move {
+            let read = tokio::task::spawn_blocking(move || std::fs::read_to_string(&path)).await;
+            let content = match read {
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) => {
+                    let _ = tx.send(BgEvent::SqlDone {
+                        msg: ui_kit::tf!("Read failed: {}", "读取失败: {}", e),
+                        result: Err(e.to_string()),
+                    });
+                    return;
+                }
+                Err(e) => {
+                    let _ = tx.send(BgEvent::SqlDone {
+                        msg: ui_kit::tf!("Read failed: {}", "读取失败: {}", e),
+                        result: Err(e.to_string()),
+                    });
+                    return;
+                }
+            };
             let result = service
                 .run_sql(&conn_id, content, None)
                 .await
@@ -7356,6 +7361,20 @@ impl ShujingApp {
                     Ok(()) => self.toast_error(msg),
                     Err(e) => self.toast_error(format!("{}: {e}", ui_kit::t!("Execution failed", "执行失败"))),
                 },
+                BgEvent::MongoFileLoaded { path, result } => {
+                    if let Some(st) = self.mongo_import.as_mut() {
+                        // 只认自己选的那个文件;弹窗已关/已换文件 = 迟到事件,丢弃
+                        if st.picked_path.as_deref() == Some(path.as_str()) {
+                            match result {
+                                Ok(s) => {
+                                    st.json = s;
+                                    st.error = None;
+                                }
+                                Err(e) => st.error = Some(e),
+                            }
+                        }
+                    }
+                }
                 BgEvent::DdlLoaded { tab_id, result } => {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                         if let TabKind::Ddl(d) = &mut tab.kind {

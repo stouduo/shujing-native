@@ -865,15 +865,6 @@ fn render_value(v: redis::Value, depth: usize) -> Vec<String> {
         redis::Value::Set(items) => items.into_iter().flat_map(|v| render_value(v, depth + 1)).collect(),
         redis::Value::Double(d) => vec![format!("(double) {d}")],
         redis::Value::Boolean(b) => vec![format!("(bool) {b}")],
-        redis::Value::Array(items) => {
-            let mut out = Vec::new();
-            for (i, it) in items.iter().enumerate() {
-                for line in render_value(it.clone(), depth + 1) {
-                    out.push(format!("{}) {}", i + 1, line));
-                }
-            }
-            if out.is_empty() { vec!["(empty array)".into()] } else { out }
-        }
         other => vec![format!("{other:?}")],
     }
 }

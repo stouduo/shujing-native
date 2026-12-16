@@ -183,24 +183,29 @@ pub fn draw_redis_view(
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             let filter = rt.pattern.trim().to_lowercase();
-                            let mut shown: Vec<String> = rt
-                                .keys
-                                .iter()
-                                .filter(|k| {
-                                    filter.is_empty()
-                                        || k.to_lowercase().contains(&filter)
-                                        || glob_match(&filter, &k.to_lowercase())
+                            // 下标列表免整列表 clone;lowercase 每 key 只算一次
+                            // (此前 contains + glob 各算一次,万 key 每帧 2 万次分配)
+                            let mut shown: Vec<usize> = (0..rt.keys.len())
+                                .filter(|&i| {
+                                    let k = &rt.keys[i];
+                                    if filter.is_empty() {
+                                        return true;
+                                    }
+                                    let kl = k.to_lowercase();
+                                    kl.contains(&filter) || glob_match(&filter, &kl)
                                 })
-                                .cloned()
                                 .collect();
                             // 扫描在途(含游标未归零的续扫窗口)冻结排序:分批到达
                             // 每批都整列表重排的话,按压中的行会被换成隔壁 key
                             // (行是位置型 id,点击会确认在"当前位置的行"上)→ 点错 key
                             let sorting_frozen = rt.scanning || rt.cursor != 0;
                             match rt.sort {
-                                1 if !sorting_frozen => shown.sort(),
+                                // shown 是下标:按 key 名排序(索引比较走 rt.keys)
+                                1 if !sorting_frozen => {
+                                    shown.sort_by(|a, b| rt.keys[*a].cmp(&rt.keys[*b]))
+                                }
                                 2 if !sorting_frozen => {
-                                    shown.sort();
+                                    shown.sort_by(|a, b| rt.keys[*a].cmp(&rt.keys[*b]));
                                     shown.reverse();
                                 }
                                 _ => {}
@@ -211,8 +216,9 @@ pub fn draw_redis_view(
                                 });
                                 return;
                             }
-                            for k in &shown {
-                                draw_key_row(ui, tab_id, rt, k, read_only, &mut actions);
+                            for i in shown {
+                                let key = rt.keys[i].clone();
+                                draw_key_row(ui, tab_id, rt, &key, read_only, &mut actions);
                             }
                         });
                 });
@@ -324,7 +330,7 @@ fn type_color(t: &str) -> Color32 {
 fn draw_key_row(
     ui: &mut egui::Ui,
     tab_id: &str,
-    rt: &mut RedisTab,
+    rt: &RedisTab,
     key: &str,
     _read_only: bool,
     actions: &mut Vec<TabAction>,
@@ -335,6 +341,10 @@ fn draw_key_row(
         egui::vec2(ui.available_width(), 26.0),
         Sense::click(),
     );
+    // 视口外的行只占位:不排版文本/不查哈希(万 key 每帧全行排版是大头)
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
     let hl = egui::Rect::from_min_max(
         egui::pos2(rect.left() - 2.0, rect.top() + 1.0),
         egui::pos2(rect.right() + 2.0, rect.bottom() - 1.0),
@@ -426,17 +436,18 @@ fn draw_key_row(
             } else {
                 format!("{key}*")
             };
-            rt.pattern = prefix;
-            actions.push(TabAction::RedisScan {
+            // 绘制层不改状态(有未确认拦截时取消会状态错位):pattern 走动作
+            actions.push(TabAction::RedisScanPattern {
                 tab_id: tab_id.to_string(),
+                pattern: prefix,
                 reset: true,
             });
             ui.close_menu();
         }
         if theme::menu_item(ui, &ui_kit::t!("Exact Match This Key", "以此 key 精确匹配")).clicked() {
-            rt.pattern = key.to_string();
-            actions.push(TabAction::RedisScan {
+            actions.push(TabAction::RedisScanPattern {
                 tab_id: tab_id.to_string(),
+                pattern: key.to_string(),
                 reset: true,
             });
             ui.close_menu();

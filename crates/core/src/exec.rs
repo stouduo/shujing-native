@@ -772,9 +772,9 @@ impl Backend {
                 let r = crate::clickhouse::query(st, sql, None, max).await?;
                 Ok(vec![r])
             }
-            // 中间件族(Kafka/Rabbit/Mqtt/后续新增)统一无 SQL 执行面
+            // 中间件族(Kafka/Rabbit/Mqtt/后续新增)统一无 SQL 执行面(Redis
+            // 已在上面单独拦截)
             Backend::Rabbit(_)
-            | Backend::Redis(_)
             | Backend::Kv(_) => Err(i18n::t!("This data source has no SQL surface (use its dedicated console to browse)", "该数据源无 SQL 执行面(浏览请用专属控制台)").into()),
             #[cfg(feature = "heavy-mw")]
             Backend::Kafka(_) | Backend::Mqtt(_) => {

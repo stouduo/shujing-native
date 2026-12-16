@@ -812,6 +812,7 @@ fn render_mongo_v2_modals() {
         collection: "users".into(),
         json: "[\n  {\"name\": \"张三\", \"age\": 28},\n  {\"name\": \"李四\", \"tags\": [\"vip\"]}\n]".into(),
         src_csv: false,
+        picked_path: None,
         running: false,
         error: None,
     });
@@ -3469,6 +3470,50 @@ fn schema_diff_target_defaults_to_other_conn_and_guards_run() {
         !app.schema_diff.as_ref().unwrap().running,
         "目标未选时不该发起对比"
     );
+}
+
+/// 文件名时间戳应是本地墙上时钟(此前手写儒略日按 UTC 纪元算,东八区差 8 小时)
+#[test]
+fn chrono_ts_uses_local_time() {
+    let ts = crate::app::chrono_ts();
+    let parsed =
+        chrono::NaiveDateTime::parse_from_str(&ts, "%Y%m%d-%H%M%S").expect("格式 YYYYMMDD-HHMMSS");
+    // 与本地当前时间差不到 1 分钟。变异说明:换回 UTC 手写儒略日时,东八区机器
+    // 差 8 小时即红;UTC 机器上两种实现恰好重合,该变异杀不死(CI 不能复核此条)
+    let diff = (parsed - chrono::Local::now().naive_local()).num_minutes().abs();
+    assert!(diff <= 1, "应为本地时间: ts={ts}");
+}
+
+/// 右键 key 菜单的「按前缀扫描/精确匹配」:pattern 经动作落地,绘制层不写状态
+#[test]
+fn redis_scan_pattern_action_sets_pattern() {
+    let mut app = test_app(vec![], 0);
+    app.open_redis("c1", 0);
+    let tid = app
+        .tabs
+        .iter()
+        .find(|t| matches!(t.kind, TabKind::Redis(_)))
+        .map(|t| t.id.clone())
+        .expect("open_redis 应建出 Redis 标签");
+    let app = std::cell::RefCell::new(app);
+    let mut harness = Harness::builder().build(|ctx| {
+        let mut b = app.borrow_mut();
+        table_view::execute_tab_action(
+            &mut b,
+            ctx,
+            table_view::TabAction::RedisScanPattern {
+                tab_id: tid.clone(),
+                pattern: "user:*".into(),
+                reset: true,
+            },
+        );
+    });
+    harness.run();
+    let b = app.borrow();
+    match &b.tabs[0].kind {
+        TabKind::Redis(rt) => assert_eq!(rt.pattern, "user:*", "pattern 应经动作写入"),
+        other => panic!("应是 Redis 标签: {}", tab_kind_name(other)),
+    }
 }
 
 /// 查询页的「连接」下拉只列能跑查询的连接(SQL 型 + Redis 命令通道)。

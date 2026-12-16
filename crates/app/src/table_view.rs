@@ -189,6 +189,12 @@ pub enum TabAction {
         tab_id: String,
         reset: bool,
     },
+    /// 右键 key 菜单:设 pattern 后立即扫描(绘制层不写 rt.pattern)
+    RedisScanPattern {
+        tab_id: String,
+        pattern: String,
+        reset: bool,
+    },
     RedisSelectKey {
         tab_id: String,
         key: String,
@@ -5236,6 +5242,16 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
             app.open_structure(&conn_id, &table, database);
         }
         TabAction::RedisScan { tab_id, reset } => app.redis_scan(&tab_id, reset),
+        TabAction::RedisScanPattern {
+            tab_id,
+            pattern,
+            reset,
+        } => {
+            if let Some(rt) = app.redis_tab_mut(&tab_id) {
+                rt.pattern = pattern;
+            }
+            app.redis_scan(&tab_id, reset);
+        }
         TabAction::RedisSelectKey { tab_id, key } => app.redis_fetch_detail(&tab_id, &key),
         TabAction::RedisSetTtl {
             tab_id,
