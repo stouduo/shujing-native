@@ -1096,6 +1096,7 @@ fn query_view_fixture() -> (QueryTab, Vec<shujing_core::ConnInfo>, Vec<String>) 
         optimize: None,
         result_table: None,
         result_conn_id: None,
+        result_sql: None,
         result_db: None,
         result_pk: vec![],
         pk_checked: false,
@@ -1220,6 +1221,7 @@ fn render_query_view_narrow_with_db() {
         optimize: None,
         result_table: None,
         result_conn_id: None,
+        result_sql: None,
         result_db: None,
         result_pk: vec![],
         pk_checked: false,
@@ -1964,6 +1966,7 @@ fn test_query_tab() -> QueryTab {
         optimize: None,
         result_table: None,
         result_conn_id: None,
+        result_sql: None,
         result_db: None,
         result_pk: vec![],
         pk_checked: false,
@@ -2361,6 +2364,7 @@ fn session_save_restore_roundtrip() {
         optimize: None,
         result_table: None,
         result_conn_id: None,
+        result_sql: None,
         result_db: None,
         result_pk: vec![],
         pk_checked: false,
@@ -3407,6 +3411,66 @@ fn query_tab_never_binds_middleware_conn() {
     }
 }
 
+/// 「插入表名到查询」优先写入正在编辑的查询页(活动标签即该连接的查询页);
+/// 此前永远找该连接的第一个查询标签,开多个查询页时会插错地方
+#[test]
+fn insert_name_prefers_active_query_tab() {
+    let mut app = test_app(vec![], 0);
+    app.open_query_tab(Some("c1".into()));
+    let first = app.tabs.len() - 1;
+    app.open_query_tab(Some("c1".into()));
+    let second = app.tabs.len() - 1;
+    assert_eq!(app.active_tab, second);
+    app.insert_name_to_query("c1", "users");
+    assert_eq!(app.active_tab, second, "应留在正在编辑的查询页");
+    match &app.tabs[second].kind {
+        TabKind::Query(q) => assert!(q.sql.contains("users"), "名字应插进活动标签: {:?}", q.sql),
+        other => panic!("活动标签应是查询页,实际 {}", tab_kind_name(other)),
+    }
+    assert!(
+        !matches!(&app.tabs[first].kind, TabKind::Query(q) if q.sql.contains("users")),
+        "第一个查询标签不该被写入"
+    );
+}
+
+/// 保存回写后的重跑:优先执行时快照(来源 SQL/连接/库),编辑器当前文本不算数
+#[test]
+fn rerun_target_prefers_execution_snapshot() {
+    let mut q = test_query_tab();
+    assert_eq!(ShujingApp::rerun_target(&q), None, "无快照:退回重跑编辑器 SQL");
+    // 只补 SQL 快照、连接快照缺失:仍不用编辑器 SQL 兜底
+    q.result_sql = Some("SELECT * FROM users".into());
+    assert_eq!(ShujingApp::rerun_target(&q), None);
+    q.result_conn_id = Some("c9".into());
+    q.result_db = Some("shop".into());
+    q.sql = "SELECT * FROM orders".into(); // 执行后编辑器已改写
+    assert_eq!(
+        ShujingApp::rerun_target(&q),
+        Some(("SELECT * FROM users".into(), "c9".into(), Some("shop".into()))),
+        "重跑参数应来自执行时快照,不是编辑器当前 SQL"
+    );
+}
+
+/// 结构对比:默认目标不能是源自身(自己和自己比=「结构一致」的假绿);
+/// 目标未选时不允许发起对比
+#[test]
+fn schema_diff_target_defaults_to_other_conn_and_guards_run() {
+    let mut app = test_app(vec![], 0);
+    app.open_schema_diff("c1", Some("shop"), "users");
+    {
+        let st = app.schema_diff.as_ref().unwrap();
+        assert_ne!(st.dst_conn, "c1", "默认目标不能是源自身");
+        assert_eq!(st.dst_conn, "c2", "默认取第一个支持表结构的其他连接");
+        assert_eq!(st.dst_table, "users");
+    }
+    app.schema_diff.as_mut().unwrap().dst_conn = String::new();
+    app.run_schema_diff();
+    assert!(
+        !app.schema_diff.as_ref().unwrap().running,
+        "目标未选时不该发起对比"
+    );
+}
+
 /// 查询页的「连接」下拉只列能跑查询的连接(SQL 型 + Redis 命令通道)。
 /// 此前列出全部连接:在 SQL 查询页里也能把 Kafka 选成目标
 #[test]
@@ -4105,6 +4169,7 @@ fn render_query_autocomplete() {
         optimize: None,
         result_table: None,
         result_conn_id: None,
+        result_sql: None,
         result_db: None,
         result_pk: vec![],
         pk_checked: false,
@@ -4358,6 +4423,7 @@ fn query_grid_frozen_columns_pin() {
         optimize: None,
         result_table: None,
         result_conn_id: None,
+        result_sql: None,
         result_db: None,
         result_pk: vec![],
         pk_checked: false,

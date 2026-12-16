@@ -210,9 +210,15 @@ pub fn compute_col_stats(
     let vals: Vec<Option<String>> = rows.iter().map(|r| r[ci].clone()).collect();
     let total = vals.len();
     let nulls = vals.iter().filter(|v| v.is_none()).count();
+    // 文本列里的 "NaN"/"inf"/"Infinity" 也会 parse 成 f64(非有限):
+    // 不剔掉会把 SUM/AVG 带成 nan/inf,按非数值处理
     let mut non_null: Vec<f64> = vals
         .iter()
-        .filter_map(|v| v.as_ref().and_then(|s| s.parse::<f64>().ok()))
+        .filter_map(|v| {
+            v.as_ref()
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|x| x.is_finite())
+        })
         .collect();
     let numeric = non_null.len();
     let mut out = vec![
@@ -300,6 +306,9 @@ pub struct QueryTab {
     /// 结果集来源连接:查询执行时的快照。执行后用户切换工具栏连接/库或改写 SQL,
     /// 结果集的回写目标仍必须指向产生它的那次执行。
     pub result_conn_id: Option<String>,
+    /// 产生该结果集的 SQL(执行时快照):保存回写后重跑来源 SQL,
+    /// 不重跑编辑器当前文本(执行后可能已被改写)
+    pub result_sql: Option<String>,
     /// 单表结果集的列注释(拉主键时顺带取回;JOIN/聚合查询没有可靠来源,留空)
     pub col_comments: std::collections::HashMap<String, String>,
     /// 回写目标库(SQL 内显式库优先,否则执行时选中的库)
@@ -1162,5 +1171,29 @@ impl ConnModal {
                 })
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod col_stats_tests {
+    use super::compute_col_stats;
+
+    /// 文本列里的 "NaN"/"inf" 不是数值:不能把 SUM/AVG 带成 nan/inf
+    #[test]
+    fn non_finite_strings_are_not_numeric() {
+        let rows = vec![
+            vec![Some("1".into())],
+            vec![Some("NaN".into())],
+            vec![Some("inf".into())],
+            vec![Some("2".into())],
+            vec![None],
+        ];
+        let cols = vec!["v".to_string()];
+        let (_, stats) = compute_col_stats("v", &rows, &cols);
+        let get = |k: &str| stats.iter().find(|(a, _)| a == k).map(|(_, b)| b.clone());
+        assert_eq!(get("NULL").as_deref(), Some("1"));
+        assert_eq!(get("数值个数").as_deref(), Some("2"), "NaN/inf 不算数值");
+        assert_eq!(get("SUM").as_deref(), Some("3"), "SUM 只算有限值");
+        assert_eq!(get("AVG").as_deref(), Some("1.5"));
     }
 }

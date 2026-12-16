@@ -3278,6 +3278,7 @@ impl ShujingApp {
                 optimize: None,
                 result_table: None,
                 result_conn_id: None,
+                result_sql: None,
                 result_db: None,
                 result_pk: vec![],
                 pk_checked: false,
@@ -3602,11 +3603,75 @@ impl ShujingApp {
         });
     }
 
+    /// run_query / run_query_sql / 结果集重跑的公共执行体:置运行态、写历史、
+    /// 发后台执行。连接与库显式接参——重跑结果集时传执行时快照,不读标签当前值。
+    fn exec_query_with(
+        &mut self,
+        tab_id: String,
+        sql: String,
+        conn_id: String,
+        db: Option<String>,
+        record_history: bool,
+    ) {
+        let tx = self.event_tx.clone();
+        let service = self.service.clone();
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
+            return;
+        };
+        let TabKind::Query(q) = &mut tab.kind else {
+            return;
+        };
+        q.running = true;
+        q.error = None;
+        q.history.retain(|h| h != &sql);
+        q.history.insert(0, sql.clone());
+        q.history.truncate(20);
+        let max_rows = q.max_rows.max(1);
+        let conn_name = self
+            .conns
+            .iter()
+            .find(|c| c.id == conn_id)
+            .map(|c| c.name.clone())
+            .unwrap_or_default();
+        let meta = crate::app::QueryMeta {
+            sql: sql.clone(),
+            conn: conn_name,
+            conn_id: conn_id.clone(),
+            db: db.clone().unwrap_or_default(),
+            record_history,
+        };
+        net::spawn(async move {
+            let result = service.run_sql_db(&conn_id, sql, Some(max_rows), db.as_deref()).await;
+            let _ = tx.send(BgEvent::QueryDone { tab_id, result, meta });
+        });
+    }
+
+    /// 保存回写后的重跑参数:有执行时快照就按快照(来源 SQL/连接/库),
+    /// 缺任一项才返回 None(调用方退回重跑编辑器当前 SQL)。
+    pub fn rerun_target(q: &QueryTab) -> Option<(String, String, Option<String>)> {
+        let sql = q.result_sql.as_ref()?;
+        let conn_id = q.result_conn_id.as_ref()?;
+        Some((sql.clone(), conn_id.clone(), q.result_db.clone()))
+    }
+
+    /// 保存回写后的重跑:优先结果集执行时快照。执行后编辑器 SQL 可能已被改写,
+    /// 用编辑器文本重跑会"刷新"出另一个结果集,保存前的上下文就丢了。
+    pub fn rerun_result_query(&mut self, tab_id: &str) {
+        let target = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| match &t.kind {
+            TabKind::Query(q) => Self::rerun_target(q),
+            _ => None,
+        });
+        match target {
+            Some((sql, conn_id, db)) => {
+                self.exec_query_with(tab_id.to_string(), sql, conn_id, db, true);
+            }
+            None => self.run_query(tab_id),
+        }
+    }
+
     /// 运行查询标签的 SQL
     pub fn run_query(&mut self, tab_id: &str) {
         let tab_id = tab_id.to_string();
-        let tx = self.event_tx.clone();
-        let service = self.service.clone();
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
             return;
         };
@@ -3635,31 +3700,10 @@ impl ShujingApp {
             q.error = Some(ui_kit::t!("SQL is empty", "SQL 为空").into());
             return;
         }
-        q.running = true;
-        q.error = None;
-        q.history.retain(|h| h != &sql);
-        q.history.insert(0, sql.clone());
-        q.history.truncate(20);
         let conn_id = q.conn_id.clone();
         let db = q.database.clone();
-        let max_rows = q.max_rows.max(1);
-        let conn_name = self
-            .conns
-            .iter()
-            .find(|c| c.id == conn_id)
-            .map(|c| c.name.clone())
-            .unwrap_or_default();
-        let meta = crate::app::QueryMeta {
-            sql: sql.clone(),
-            conn: conn_name,
-            conn_id: conn_id.clone(),
-            db: db.clone().unwrap_or_default(),
-            record_history: true,
-        };
-        net::spawn(async move {
-            let result = service.run_sql_db(&conn_id, sql, Some(max_rows), db.as_deref()).await;
-            let _ = tx.send(BgEvent::QueryDone { tab_id, result, meta });
-        });
+        // 运行态/历史/后台执行都在 exec_query_with 里
+        self.exec_query_with(tab_id, sql, conn_id, db, true);
     }
 
     /// EXPLAIN 到结果区(不进历史)
@@ -3718,8 +3762,6 @@ impl ShujingApp {
     /// 执行指定 SQL(⌘↵ 选区)
     pub fn run_query_sql(&mut self, tab_id: &str, sql: String) {
         let tab_id = tab_id.to_string();
-        let tx = self.event_tx.clone();
-        let service = self.service.clone();
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
             return;
         };
@@ -3737,31 +3779,10 @@ impl ShujingApp {
             .into());
             return;
         }
-        q.running = true;
-        q.error = None;
-        q.history.retain(|h| h != &sql);
-        q.history.insert(0, sql.clone());
-        q.history.truncate(20);
         let conn_id = q.conn_id.clone();
         let db = q.database.clone();
-        let max_rows = q.max_rows.max(1);
-        let conn_name = self
-            .conns
-            .iter()
-            .find(|c| c.id == conn_id)
-            .map(|c| c.name.clone())
-            .unwrap_or_default();
-        let meta = crate::app::QueryMeta {
-            sql: sql.clone(),
-            conn: conn_name,
-            conn_id: conn_id.clone(),
-            db: db.clone().unwrap_or_default(),
-            record_history: true,
-        };
-        net::spawn(async move {
-            let result = service.run_sql_db(&conn_id, sql, Some(max_rows), db.as_deref()).await;
-            let _ = tx.send(BgEvent::QueryDone { tab_id, result, meta });
-        });
+        // 运行态/历史/后台执行都在 exec_query_with 里
+        self.exec_query_with(tab_id, sql, conn_id, db, true);
     }
 
     /// 查询页 Redis 命令行模式:redis_run 执行,结果渲染成单列结果集
@@ -4885,11 +4906,18 @@ impl ShujingApp {
             ));
             return;
         }
+        // 默认目标取第一个支持表结构的其他连接(此前默认=源自身:打开弹窗直接点
+        // 运行就变成表和自己比,静默得出「结构一致」的假绿);没有就留空,运行守卫拦住
+        let dst_conn = self
+            .conns
+            .iter()
+            .find(|c| c.id != conn_id && c.db_type.caps().schema)
+            .map(|c| c.id.clone());
         self.schema_diff = Some(SchemaDiffState {
             src_conn: conn_id.to_string(),
             src_db: db.map(str::to_string),
             src_table: table.to_string(),
-            dst_conn: conn_id.to_string(),
+            dst_conn: dst_conn.unwrap_or_default(),
             dst_db: db.unwrap_or_default().to_string(),
             dst_table: table.to_string(),
             running: false,
@@ -4901,6 +4929,10 @@ impl ShujingApp {
     /// 运行结构对比(异步)
     pub fn run_schema_diff(&mut self) {
         let Some(st) = self.schema_diff.as_ref() else { return };
+        // 目标没选/没填表就不跑(与数据对比同口径)
+        if st.running || st.dst_conn.is_empty() || st.dst_table.trim().is_empty() {
+            return;
+        }
         let state = SchemaDiffState {
             running: true,
             result: None,
@@ -5022,20 +5054,25 @@ impl ShujingApp {
     pub fn insert_name_to_query(&mut self, conn_id: &str, name: &str) {
         let mysql = mysql_quote(self.conns.as_slice(), conn_id);
         let ident = quote_ident_by(name, mysql);
-        // 已有该连接的查询标签就用它
-        let existing = self
+        // 正在编辑的查询页优先(活动标签就是该连接的查询页就直接用),
+        // 其次该连接的第一个查询标签,都没有才新建
+        let active_hit = self
+            .tabs
+            .get(self.active_tab)
+            .map(|t| matches!(&t.kind, TabKind::Query(q) if q.conn_id == conn_id))
+            .unwrap_or(false);
+        let idx = if active_hit {
+            self.active_tab
+        } else if let Some(i) = self
             .tabs
             .iter()
-            .position(|t| matches!(&t.kind, TabKind::Query(q) if q.conn_id == conn_id));
-        let idx = match existing {
-            Some(i) => {
-                self.active_tab = i;
-                i
-            }
-            None => {
-                self.open_query_tab(Some(conn_id.to_string()));
-                self.tabs.len() - 1
-            }
+            .position(|t| matches!(&t.kind, TabKind::Query(q) if q.conn_id == conn_id))
+        {
+            self.active_tab = i;
+            i
+        } else {
+            self.open_query_tab(Some(conn_id.to_string()));
+            self.tabs.len() - 1
         };
         if let Some(t) = self.tabs.get_mut(idx) {
             if let TabKind::Query(q) = &mut t.kind {
@@ -5410,6 +5447,7 @@ impl ShujingApp {
                             optimize: None,
                             result_table: None,
                             result_conn_id: None,
+                            result_sql: None,
                             result_db: None,
                             result_pk: vec![],
                             pk_checked: false,
@@ -5976,7 +6014,7 @@ impl ShujingApp {
                                 }
                             }
                             self.toast_error(ui_kit::tf!("Saved {n} changes", "已保存 {n} 处修改"));
-                            self.run_query(&tab_id);
+                            self.rerun_result_query(&tab_id);
                         } else if let Some(t) = self.table_tab_mut(&tab_id) {
                             t.changes.clear();
                             self.load_rows(&tab_id);
@@ -6060,6 +6098,7 @@ impl ShujingApp {
                                                 (!meta.db.is_empty()).then(|| meta.db.clone())
                                             });
                                         q.result_conn_id = Some(meta.conn_id.clone());
+                                        q.result_sql = Some(meta.sql.clone());
                                         q.result_lineage =
                                             shujing_core::lineage::analyze(&meta.sql)
                                                 .ok()

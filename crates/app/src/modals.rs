@@ -3906,11 +3906,12 @@ pub fn draw_schema_diff_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                 .find(|c| c.id == st.src_conn)
                 .map(|c| c.name.clone())
                 .unwrap_or_else(|| st.src_conn.clone());
-            // 没有表结构语义的连接(中间件/Redis)不进目标列表:结构拉不出来
+            // 没有表结构语义的连接(中间件/Redis)不进目标列表:结构拉不出来;
+            // 源自身也排除——自己和自己比只会得出「结构一致」的假绿
             let conn_opts: Vec<(String, String)> = app
                 .conns
                 .iter()
-                .filter(|c| c.db_type.caps().schema)
+                .filter(|c| c.id != st.src_conn && c.db_type.caps().schema)
                 .map(|c| (c.id.clone(), conn_opt_label(c)))
                 .collect();
             let picked = src_target_form(
@@ -3919,7 +3920,10 @@ pub fn draw_schema_diff_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                 st.src_db.as_deref(),
                 &st.src_table,
                 ui_kit::t!("Align the target table to the source", "把目标表对齐到源"),
-                None,
+                Some(ui_kit::t!(
+                    "No other connection with table schema — add a target connection in the sidebar first",
+                    "没有支持表结构的其他连接——先在侧栏添加目标连接"
+                )),
                 &conn_opts,
                 "diff-dst-conn",
                 &st.dst_conn,
