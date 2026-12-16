@@ -612,9 +612,7 @@ fn shown_cell<'a>(
     }
 }
 
-fn has_change(changes: &[(usize, String, Option<String>)], ri: usize, col: &str) -> bool {
-    changes.iter().any(|(r, c, _)| *r == ri && c == col)
-}/// 单元格右键菜单(只读与可编辑网格共用)。右键落在多格选区内时,复制作用于整个选区
+/// 单元格右键菜单(只读与可编辑网格共用)。右键落在多格选区内时,复制作用于整个选区
 #[allow(clippy::too_many_arguments)]
 fn cell_menu<R: RowAccess + ?Sized>(
     ui: &mut egui::Ui,
