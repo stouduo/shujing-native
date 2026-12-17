@@ -9,12 +9,47 @@ use crate::theme;
 use egui::{Color32, RichText, Sense};
 use std::cell::Cell;
 /// ⌘P 快速打开:过滤当前在线连接的表,回车打开数据
+/// 快速打开的候选全集:所有在线树的表,按表名排序;.4 是表名小写
+/// (每帧过滤零分配)。打开时调用一次
+pub fn quick_open_all(
+    trees: &std::collections::HashMap<String, crate::app::ConnTree>,
+    conns: &[shujing_core::ConnInfo],
+) -> Vec<(String, String, Option<String>, String, String)> {
+    let mut all = Vec::new();
+    for (cid, tree) in trees {
+        if !tree.online {
+            continue;
+        }
+        let conn_name = conns
+            .iter()
+            .find(|c| &c.id == cid)
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| cid.clone());
+        for (db, tbls) in &tree.tables_by_db {
+            for t in tbls {
+                if t.kind == "table" {
+                    all.push((
+                        cid.clone(),
+                        t.name.clone(),
+                        Some(db.clone()),
+                        conn_name.clone(),
+                        t.name.to_lowercase(),
+                    ));
+                }
+            }
+        }
+    }
+    all.sort_by(|a, b| a.1.cmp(&b.1));
+    all
+}
+
 pub fn draw_quick_open(app: &mut ShujingApp, ctx: &egui::Context) {
     let Some(mut q) = app.quick_open.take() else {
         return;
     };
     let p = theme::c();
-    // 候选:所有在线树的表(排序稳定,避免 HashMap 迭代乱序)
+    // 候选:打开时建好的全集里按词过滤(排序已在全集里做过;
+    // 此前每帧遍历全部树+排序)
     let query = q.query.to_lowercase();
     let mut candidates: Vec<(String, String, Option<String>, String)> = Vec::new();
     // "表名 条件" 模式:候选按表名部分过滤(整句 contains 永远匹配不到)
@@ -25,28 +60,11 @@ pub fn draw_quick_open(app: &mut ShujingApp, ctx: &egui::Context) {
             _ => q.query.trim().to_lowercase(),
         }
     };
-    for (cid, tree) in &app.trees {
-        if !tree.online {
-            continue;
-        }
-        let conn_name = app
-            .conns
-            .iter()
-            .find(|c| &c.id == cid)
-            .map(|c| c.name.clone())
-            .unwrap_or_else(|| cid.clone());
-        for (db, tbls) in &tree.tables_by_db {
-            for t in tbls {
-                if t.kind == "table"
-                    && (filter_word.is_empty() || t.name.to_lowercase().contains(&filter_word))
-                {
-                    candidates.push((
-                        cid.clone(),
-                        t.name.clone(),
-                        Some(db.clone()),
-                        conn_name.clone(),
-                    ));
-                }
+    for r in &q.all {
+        if filter_word.is_empty() || r.4.contains(&filter_word) {
+            candidates.push((r.0.clone(), r.1.clone(), r.2.clone(), r.3.clone()));
+            if candidates.len() >= 14 {
+                break;
             }
         }
     }
@@ -55,10 +73,6 @@ pub fn draw_quick_open(app: &mut ShujingApp, ctx: &egui::Context) {
         q.sel = 0;
         q.last_query = q.query.clone();
     }
-    candidates.sort_by(|a, b| a.1.cmp(&b.1));
-    // `表名 条件` 的精确匹配要在截断前做(否则同名表落到 14 名外时条件被丢弃)
-    let full_candidates = candidates.clone();
-    candidates.truncate(14);
     if !candidates.is_empty() {
         q.sel = q.sel.min(candidates.len() - 1);
     } else {
@@ -95,8 +109,14 @@ pub fn draw_quick_open(app: &mut ShujingApp, ctx: &egui::Context) {
         None
     };
     if let Some((tname, cond)) = &table_cond {
-        if let Some(hit) = full_candidates.iter().find(|(_, n, _, _)| n == tname) {
-            picked = Some((hit.0.clone(), hit.1.clone(), hit.2.clone()));
+        // `表名 条件` 的精确匹配:直接扫全集(同样受过滤词约束,
+        // 等价于此前截断前的 full_candidates),不再每帧整份克隆
+        if let Some(r) = q
+            .all
+            .iter()
+            .find(|r| &r.1 == tname && (filter_word.is_empty() || r.4.contains(&filter_word)))
+        {
+            picked = Some((r.0.clone(), r.1.clone(), r.2.clone()));
             picked_cond = Some(cond.clone());
         }
     }
@@ -710,19 +730,21 @@ pub fn draw_import_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                                             .color(p.muted),
                                     );
                                     ui.end_row();
-                                    for (i, h) in im.headers.clone().into_iter().enumerate() {
+                                    // 选项表每行一样:提到循环外建一次(此前每行每帧重建);
+                                    // headers 只借用不克隆
+                                    let mut opts: Vec<(String, String)> = vec![(
+                                        "-1".to_string(),
+                                        ui_kit::t!("(Skip)", "(跳过)").to_string(),
+                                    )];
+                                    for (ti, name) in im.target_cols.iter().enumerate() {
+                                        opts.push((ti.to_string(), name.clone()));
+                                    }
+                                    for (i, h) in im.headers.iter().enumerate() {
                                         ui.label(
                                             RichText::new(h).font(theme::mono(12.0)).color(p.text2),
                                         );
                                         ui.label(RichText::new("→").size(theme::fs_px(11.0)).color(p.muted));
                                         let cur = im.col_map.get(i).cloned().flatten();
-                                        let mut opts: Vec<(String, String)> = vec![(
-                                            "-1".to_string(),
-                                            ui_kit::t!("(Skip)", "(跳过)").to_string(),
-                                        )];
-                                        for (ti, name) in im.target_cols.iter().enumerate() {
-                                            opts.push((ti.to_string(), name.clone()));
-                                        }
                                         let cur_label = cur
                                             .and_then(|ci| im.target_cols.get(ci).cloned())
                                             .unwrap_or_else(|| ui_kit::t!("(Skip)", "(跳过)").to_string());
@@ -3121,7 +3143,15 @@ pub fn draw_plugin_manager_modal(app: &mut ShujingApp, ctx: &egui::Context) {
     let mut install: Option<&'static shujing_core::plugins::OfficialDriver> = None;
     // latest 版本懒拉:打开弹窗期间拉一次(失败也落 Some(Err),不无限重试)
     let fetch_latest = app.plugin_latest.is_none() && !app.plugin_latest_loading;
-    let drivers = shujing_core::plugins::scan_drivers(&app.config_dir.join("plugins"));
+    // 列表缓存:每帧 scan_drivers 是磁盘 IO;开弹窗首帧/重扫/装完插件才扫一次
+    if app.plugin_drivers_cache.is_none() {
+        app.plugin_drivers_cache =
+            Some(shujing_core::plugins::scan_drivers(&app.config_dir.join("plugins")));
+    }
+    let drivers = app
+        .plugin_drivers_cache
+        .clone()
+        .unwrap_or_default();
     let modal = egui::Modal::new(egui::Id::new("plugin-manager-modal"))
         .frame(theme::modal_frame())
         .backdrop_color(p.overlay)
@@ -3296,6 +3326,8 @@ pub fn draw_plugin_manager_modal(app: &mut ShujingApp, ctx: &egui::Context) {
         });
     if rescan {
         app.reload_plugins();
+        // 下帧重扫一次目录(缓存已被 close 之外的路径复用)
+        app.plugin_drivers_cache = None;
     }
     if fetch_latest {
         app.plugin_latest_loading = true;
@@ -3323,6 +3355,8 @@ pub fn draw_plugin_manager_modal(app: &mut ShujingApp, ctx: &egui::Context) {
     }
     if close || modal.should_close() {
         app.plugin_manager_open = false;
+        // 关弹窗丢缓存:重开时重扫(目录可能在开着期间被外部改过)
+        app.plugin_drivers_cache = None;
     }
 }
 
@@ -4030,7 +4064,8 @@ pub fn draw_schema_diff_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                         ui.add_space(4.0);
                         let alter_label = ui_kit::tf!("Aligned ALTER (target dialect, {} statements)", "对齐 ALTER(目标方言,{} 条)", diff.alter_sql.len());
                         ui.label(RichText::new(alter_label).size(theme::fs_px(11.0)).color(p.muted));
-                        let sql_text = diff.alter_sql.join(";\n") + ";";
+                        // 文本已在结果落地时拼好(此前每帧 join),高亮走缓存
+                        let sql_text = st.alter_sql_text.clone();
                         egui::Frame::new()
                             .fill(p.input_bg)
                             .corner_radius(egui::CornerRadius::same(theme::radius_card() as u8))
@@ -4041,9 +4076,11 @@ pub fn draw_schema_diff_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                                     .max_height(ui.ctx().screen_rect().height() * 0.26)
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
-                                        let mut job = crate::sql_highlight::highlight(&sql_text);
-                                        job.wrap.max_width = ui.available_width();
-                                        let galley = ui.fonts(|f| f.layout_job(job));
+                                        let galley = crate::sql_highlight::highlight_cached(
+                                            ui.ctx(),
+                                            &sql_text,
+                                            ui.available_width(),
+                                        );
                                         let sz = galley.size();
                                         ui.painter().galley(ui.cursor().left_top(), galley, p.text2);
                                         ui.allocate_space(sz);

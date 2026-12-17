@@ -599,6 +599,8 @@ pub struct ShujingApp {
     /// 上一帧的活动标签:变化即用户切换/新开了标签 → 自动离开工具箱视图
     pub last_active_tab: Option<usize>,
     pub plugin_manager_open: bool,
+    /// 插件列表缓存:每帧 scan_drivers 是磁盘 IO;开弹窗/重扫/装完插件才重扫
+    pub plugin_drivers_cache: Option<Vec<shujing_core::plugins::DriverPlugin>>,
     /// 官方插件:latest 版本(打开弹窗时后台拉一次;None=未拉,Err=网络失败)
     pub plugin_latest: Option<Result<String, String>>,
     pub plugin_latest_loading: bool,
@@ -783,6 +785,7 @@ impl ShujingApp {
             toolbox_open: false,
             last_active_tab: None,
             plugin_manager_open: false,
+            plugin_drivers_cache: None,
             plugin_latest: None,
             plugin_latest_loading: false,
             plugin_install_busy: false,
@@ -4956,6 +4959,7 @@ impl ShujingApp {
             running: false,
             result: None,
             error: None,
+            alter_sql_text: String::new(),
         });
     }
 
@@ -6253,6 +6257,7 @@ impl ShujingApp {
                 BgEvent::DriverInstalled(r) => {
                     self.plugin_install_busy = false;
                     self.plugin_install_msg = Some(r.clone());
+                    self.plugin_drivers_cache = None;
                     if let Ok(v) = &r {
                         // 安装成功后「已装版本」即最新,行内状态随之收敛
                         self.plugin_latest = Some(Ok(v.clone()));
@@ -6938,6 +6943,11 @@ impl ShujingApp {
                         cur.running = false;
                         match &result {
                             Ok(d) => {
+                                cur.alter_sql_text = if d.alter_sql.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("{};", d.alter_sql.join(";\n"))
+                                };
                                 cur.result = Some(d.clone());
                                 cur.error = None;
                             }

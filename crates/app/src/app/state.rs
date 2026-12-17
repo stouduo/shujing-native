@@ -11,6 +11,9 @@ pub struct QuickOpen {
     pub sel: usize,
     /// 上一帧的查询:变化即把 sel 重置为 0(同 PaletteState)
     pub last_query: String,
+    /// 候选全集:打开时按在线树建一次(已按表名排序);.4 是表名小写,
+    /// 每帧过滤零分配。开着时新加载的表不在里面——重开即刷新
+    pub all: Vec<(String, String, Option<String>, String, String)>,
 }
 
 /// ⌘K 命令面板状态(条目每帧从连接/工具/动作现算,这里只存输入与选中行)
@@ -888,6 +891,8 @@ pub struct SchemaDiffState {
     pub running: bool,
     pub result: Option<shujing_core::schema_diff::TableDiff>,
     pub error: Option<String>,
+    /// ALTER 文本:结果落地时拼一次(此前每帧 join;也是高亮缓存键)
+    pub alter_sql_text: String,
 }
 
 /// 全局数据搜索(⌘⇧F)

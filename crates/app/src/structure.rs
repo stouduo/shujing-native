@@ -303,7 +303,6 @@ fn draw_columns(ui: &mut egui::Ui, data: &shujing_core::TableStructure, tab_id: 
     let p = theme::c();
     let old_spacing = ui.spacing().item_spacing;
     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-    let cols = data.columns.clone();
     let table_left = ui.max_rect().left();
     let table_right = ui.max_rect().right();
     let tb = TableBuilder::new(ui)
@@ -364,9 +363,9 @@ fn draw_columns(ui: &mut egui::Ui, data: &shujing_core::TableStructure, tab_id: 
         }
     })
     .body(|body| {
-        body.rows(theme::row_h(), cols.len(), |mut row| {
+        body.rows(theme::row_h(), data.columns.len(), |mut row| {
             let ri = row.index();
-            let c = &cols[ri];
+            let c = &data.columns[ri];
             let is_pk = c.key == "PRI";
             let mut hovered = false;
             row.col(|ui| {

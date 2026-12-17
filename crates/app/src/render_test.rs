@@ -198,6 +198,7 @@ fn test_app(tabs: Vec<Tab>, active_tab: usize) -> ShujingApp {
         toolbox_open: false,
         last_active_tab: None,
         plugin_manager_open: false,
+        plugin_drivers_cache: None,
         plugin_latest: None,
         plugin_latest_loading: false,
         plugin_install_busy: false,
@@ -556,10 +557,12 @@ fn render_empty_state() {
 #[test]
 fn render_quick_open() {
     let mut app = full_app("role");
+    let all = crate::modals::quick_open_all(&app.trees, &app.conns);
     app.quick_open = Some(crate::app::QuickOpen {
         query: "role".into(),
         sel: 0,
         last_query: String::new(),
+        all,
     });
     let app = std::cell::RefCell::new(app);
     render("quick_open", 1000.0, 700.0, true, move |ctx| {
@@ -1769,6 +1772,7 @@ fn render_modals_visual_sweep2() {
         query: "us".into(),
         sel: 0,
         last_query: String::new(),
+        all: Vec::new(),
     });
     let app = std::cell::RefCell::new(app);
     render("modal_quick_open", 800.0, 620.0, true, move |ctx| {
