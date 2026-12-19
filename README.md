@@ -48,9 +48,13 @@ v0.4.0 起界面按高保真原型重做,统一设计令牌(深浅双主题):
 - v0.19 ✓ 内存优化:空闲零重绘(Metal 驱动池 ~90MB 不再常驻)、查询结果扁平字符串池(5 万行 57→20MB)、
   查询默认行数上限、数据落地后归还堆空闲页;静置内存 ≈ 框架空白窗口地板
 - v0.19.1 ✓ 导出大结果集不再瞬时复制、NaN/inf 文本导出修正、后台任务 panic 恢复
+- v0.20 ✓ 修复批:EXPLAIN 结果不再误判为可回写(计划格改值可能打到真实表)、JSON→YAML 数字
+  精度保全、事件竞态 13 处(扫描/读取在途换 pattern·topic 不再静默丢请求、对比弹窗按钮不再
+  永久失效、关工具页不再误停其他工具的任务、重定向 10 跳内放行等);导出 JSON·CSV 全后台化
+  +结果集 Arc 化(大结果克隆变引用计数)、⌘P 候选随树刷新、侧栏每帧克隆清零
 
 ## 验收
 
-- `cargo test -p shujing-core --no-default-features --lib`(294)+ `cargo test -p shujing-app`(241):
+- `cargo test -p shujing-core --no-default-features --lib`(303)+ `cargo test -p shujing-app`(267):
   覆盖离屏渲染 + 关键交互(翻页/拖拽/关闭标签/会话恢复/结果集等价导出等)
 - 各版本界面截图与原型对比见 `docs/ui/`
