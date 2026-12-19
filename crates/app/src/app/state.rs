@@ -11,9 +11,12 @@ pub struct QuickOpen {
     pub sel: usize,
     /// 上一帧的查询:变化即把 sel 重置为 0(同 PaletteState)
     pub last_query: String,
-    /// 候选全集:打开时按在线树建一次(已按表名排序);.4 是表名小写,
-    /// 每帧过滤零分配。开着时新加载的表不在里面——重开即刷新
+    /// 候选全集:打开时按在线树建(已按表名排序);.4 是表名小写,
+    /// 每帧过滤零分配。树签名(在线状态/库表数量)变化即重建——
+    /// 树还在加载时按 ⌘P 不再是空候选,开着时新加载的表也会进来
     pub all: Vec<(String, String, Option<String>, String, String)>,
+    /// 建候选全集时的树签名
+    pub sig: u64,
 }
 
 /// ⌘K 命令面板状态(条目每帧从连接/工具/动作现算,这里只存输入与选中行)
@@ -279,6 +282,15 @@ pub fn count_needed(
         return true;
     }
     (offset as u64 + limit as u64) >= total.unwrap_or(0)
+}
+
+/// 跳过了 COUNT 的那一页比预期短:按缓存总数算它不是末页,却没取满——
+/// 总数已经陈旧(比如外部删了行),需要补一次 COUNT。末页取不满是正常的,不算
+pub fn count_stale(total: Option<u64>, offset: usize, limit: usize, loaded: usize) -> bool {
+    match total {
+        Some(n) => loaded < limit && ((offset + limit) as u64) < n,
+        None => false,
+    }
 }
 
 /// 结构标签
@@ -801,6 +813,9 @@ pub struct KafkaTab {
     /// 消息读取在途(与 loading 分开:loading 被 topic 列表/消费组共用,
     /// 混用会让「读取中切 topic」的请求被静默丢弃)
     pub msgs_loading: bool,
+    /// 被在途防抖挡下的消息读取请求:旧 topic 的结果回来后补读新 topic——
+    /// 否则「读取中切 topic」的新请求被挡掉,列表永远停在旧 topic 的消息上
+    pub pending_msgs: bool,
 }
 
 impl KafkaTab {
@@ -827,6 +842,7 @@ impl KafkaTab {
             drop_arm: false,
             topic_busy: false,
             msgs_loading: false,
+            pending_msgs: false,
         }
     }
 }
@@ -862,6 +878,8 @@ pub struct MongoImportState {
     pub src_csv: bool,
     /// 已选文件路径:后台读取完成后按它对上弹窗,防止迟到事件串台
     pub picked_path: Option<String>,
+    /// 文件后台读取中:显示进度提示、暂禁「导入」(文本区还是旧内容)
+    pub reading: bool,
     pub running: bool,
     pub error: Option<String>,
 }
@@ -961,7 +979,8 @@ pub struct RedisAnalyzeState {
 pub struct RedisTab {
     pub conn_id: String,
     pub db: u8,
-    /// 键列表缓存:已过滤+排序的下标(pattern/sort/keys_rev 命中才用)
+    /// 键列表缓存:(filter 小写, 生效排序, keys_rev) 命中才用;生效排序在扫描
+    /// 在途时恒为 0(见 redis.rs effective_sort)
     pub shown_cache: Option<(String, u8, u64, Vec<usize>)>,
     /// keys 代次:扫描/删除/改名都会推,shown_cache 据此失效
     pub keys_rev: u64,
@@ -976,6 +995,10 @@ pub struct RedisTab {
     /// 详情代次:刷新/切 key 递增,作废在途的「加载更多」(迟到旧页不能 append 到新详情)
     pub detail_gen: u64,
     pub scanning: bool,
+    /// 被在途防抖挡住的扫描请求(reset 参数):本轮 SCAN 收尾后补发——否则扫描
+    /// 在途时右键换 pattern 只改了筛选不触发扫描,旧结果回来又不匹配被丢弃,
+    /// 列表会永远停在旧筛选的数据上
+    pub pending_scan: Option<bool>,
     pub error: Option<String>,
     /// SCAN 后批量拉取的键类型/TTL 徽标
     pub key_types: HashMap<String, String>,
@@ -1206,10 +1229,8 @@ impl ConnModal {
 
 #[cfg(test)]
 mod col_stats_tests {
-    use super::{compute_col_stats, count_needed};
+    use super::{compute_col_stats, count_needed, count_stale};
 
-    /// 文本列里的 "NaN"/"inf" 不是数值:不能把 SUM/AVG 带成 nan/inf
-    #[test]
     /// COUNT 缓存:同过滤界内免跑,签名变/无总数/到边界都要跑
     #[test]
     fn count_cache_skips_same_filter_within_bounds() {
@@ -1221,6 +1242,18 @@ mod col_stats_tests {
         assert!(count_needed(Some(sig), Some(200), sig, 400, 100), "offset 超出缓存总数:重跑");
     }
 
+    /// COUNT 缓存自愈判据:非末页却没取满=总数陈旧;末页取不满是正常的
+    #[test]
+    fn count_stale_only_for_short_non_last_page() {
+        assert!(!count_stale(Some(250), 0, 100, 100), "取满:正常");
+        assert!(!count_stale(Some(250), 200, 100, 50), "末页取不满:正常");
+        assert!(count_stale(Some(250), 100, 100, 0), "非末页取空:总数陈旧");
+        assert!(count_stale(Some(250), 100, 100, 30), "非末页取不满:总数陈旧");
+        assert!(!count_stale(None, 0, 100, 0), "没有缓存总数:交给正常计数");
+    }
+
+    /// 文本列里的 "NaN"/"inf" 不是数值:不能把 SUM/AVG 带成 nan/inf
+    #[test]
     fn non_finite_strings_are_not_numeric() {
         let rows = vec![
             vec![Some("1".into())],

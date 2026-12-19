@@ -14,8 +14,7 @@ use std::cell::Cell;
 pub fn quick_open_all(
     trees: &std::collections::HashMap<String, crate::app::ConnTree>,
     conns: &[shujing_core::ConnInfo],
-) -> Vec<(String, String, Option<String>, String, String)> {
-    let mut all = Vec::new();
+) -> Vec<(String, String, Option<String>, String, String)> {    let mut all = Vec::new();
     for (cid, tree) in trees {
         if !tree.online {
             continue;
@@ -43,11 +42,48 @@ pub fn quick_open_all(
     all
 }
 
+/// 树签名:⌘P 开着时检测候选源是否变化(在线状态/库表数量)。
+/// 表数不变而表名变了的场景捕捉不到——重开即刷新,可接受
+pub fn tree_signature(trees: &std::collections::HashMap<String, crate::app::ConnTree>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut ids: Vec<&String> = trees.keys().collect();
+    ids.sort();
+    for id in ids {
+        let t = &trees[id];
+        id.hash(&mut h);
+        t.online.hash(&mut h);
+        let mut dbs: Vec<&String> = t.tables_by_db.keys().collect();
+        dbs.sort();
+        for db in dbs {
+            db.hash(&mut h);
+            (t.tables_by_db[db].len() as u64).hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+/// 候选全集过期重建:树签名(在线状态/库表数量)与打开时不同才重建
+pub fn quick_open_rebuild_if_stale(
+    q: &mut crate::app::QuickOpen,
+    trees: &std::collections::HashMap<String, crate::app::ConnTree>,
+    conns: &[shujing_core::ConnInfo],
+) {
+    let sig = tree_signature(trees);
+    if q.sig != sig {
+        q.all = quick_open_all(trees, conns);
+        q.sig = sig;
+    }
+}
+
 pub fn draw_quick_open(app: &mut ShujingApp, ctx: &egui::Context) {
     let Some(mut q) = app.quick_open.take() else {
         return;
     };
     let p = theme::c();
+    // 树变了(加载完成/连接离线):候选全集重建,不然树还在加载时按 ⌘P
+    // 永远是空候选、开着时新加载的表也搜不到
+    quick_open_rebuild_if_stale(&mut q, &app.trees, &app.conns);
     // 候选:打开时建好的全集里按词过滤(排序已在全集里做过;
     // 此前每帧遍历全部树+排序)
     let query = q.query.to_lowercase();
@@ -2133,7 +2169,16 @@ pub fn draw_mongo_import_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                     picked = Some(path.display().to_string());
                 }
             }
-            if let Some(err) = &st.error {
+            if st.reading {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(theme::fs_px(12.0)).color(p.muted));
+                    ui.label(
+                        RichText::new(ui_kit::t!("Reading file…", "正在读取文件…"))
+                            .size(theme::fs_px(11.5))
+                            .color(p.muted),
+                    );
+                });
+            } else if let Some(err) = &st.error {
                 ui.label(RichText::new(icons::clip(err, 110)).size(theme::fs_px(11.5)).color(p.red));
             }
             theme::modal_footer(ui, |ui| {
@@ -2142,7 +2187,10 @@ pub fn draw_mongo_import_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                 } else {
                     ui_kit::t!("Import", "导入")
                 };
-                if theme::button(ui, label, theme::BtnKind::Primary).clicked() && !st.running {
+                if theme::button(ui, label, theme::BtnKind::Primary).clicked()
+                    && !st.running
+                    && !st.reading
+                {
                     import = true;
                 }
                 if theme::button(ui, ui_kit::t!("Cancel", "取消"), theme::BtnKind::Secondary).clicked() {
@@ -2155,10 +2203,11 @@ pub fn draw_mongo_import_modal(app: &mut ShujingApp, ctx: &egui::Context) {
             .extension()
             .map(|e| e.eq_ignore_ascii_case("csv"))
             .unwrap_or(false);
-        // 大 CSV/JSON 别在 UI 线程同步读(会冻住界面);后台读,事件按路径对回来
+        // 大 CSV/JSON 别在 UI 线程同步读(会冻住界面);后台读,事件按路径对回来。
+        // 文本区先留着旧内容(读失败不至于把粘贴的内容也弄丢),读取期间禁「导入」
         st.picked_path = Some(path.clone());
-        st.json.clear();
-        st.error = Some(ui_kit::t!("Reading file…", "正在读取文件…").into());
+        st.reading = true;
+        st.error = None;
         let tx = app.event_tx.clone();
         let p2 = path.clone();
         crate::net::spawn(async move {
@@ -2839,6 +2888,9 @@ pub fn draw_history_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                             egui::vec2(ui.available_width(), 40.0),
                             egui::Sense::click(),
                         );
+                        // 行间距在剔除判定之前加:视口外的行只占位,间距也要一致——
+                        // 否则滚到可见区行高突然变化,滚动位置会跳
+                        ui.add_space(2.0);
                         // 视口外的行只占位
                         if !ui.is_rect_visible(rect) {
                             continue;
@@ -2886,7 +2938,6 @@ pub fn draw_history_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                             // 双击:回填并立即运行(重跑历史查询的高频路径)
                             pick_run = Some(it.sql.clone());
                         }
-                        ui.add_space(2.0);
                     }
                 });
             ui.add_space(4.0);
@@ -3595,11 +3646,13 @@ pub fn draw_data_diff_modal(app: &mut ShujingApp, ctx: &egui::Context) {
             let src_name = src
                 .map(|c| c.name.clone())
                 .unwrap_or_else(|| st.src_conn.clone());
-            // 运行规则就是同类型(data_diff.rs:类型不同直接报错)——下拉先按这个过滤
+            // 运行规则就是同类型(data_diff.rs:类型不同直接报错)——下拉先按这个过滤。
+            // 源连接自己也在列表里:同连接的两张表(如 users 与 users_backup)是常见
+            // 对比;「源==目标」由运行守卫拦,不靠把整个连接排除掉
             let conn_opts: Vec<(String, String)> = app
                 .conns
                 .iter()
-                .filter(|c| c.id != st.src_conn && Some(c.db_type) == src_type)
+                .filter(|c| Some(c.db_type) == src_type)
                 .map(|c| (c.id.clone(), conn_opt_label(c)))
                 .collect();
             let picked = src_target_form(
@@ -3608,10 +3661,7 @@ pub fn draw_data_diff_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                 st.src_db.as_deref(),
                 &st.src_table,
                 ui_kit::t!("Rows are aligned by primary key", "按主键逐行对齐"),
-                Some(ui_kit::t!(
-                    "No other connection of the same type — add a target connection in the sidebar first",
-                    "没有同类型的其他连接——先在侧栏添加目标连接"
-                )),
+                None,
                 &conn_opts,
                 "dd-dst-conn",
                 &st.dst_conn,
@@ -3972,12 +4022,13 @@ pub fn draw_schema_diff_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                 .find(|c| c.id == st.src_conn)
                 .map(|c| c.name.clone())
                 .unwrap_or_else(|| st.src_conn.clone());
-            // 没有表结构语义的连接(中间件/Redis)不进目标列表:结构拉不出来;
-            // 源自身也排除——自己和自己比只会得出「结构一致」的假绿
+            // 没有表结构语义的连接(中间件/Redis)不进目标列表:结构拉不出来。
+            // 源连接自己保留:同连接的两张表也能比;「源==目标」由运行守卫拦
+            // (此前默认目标=源自身,打开即点运行会得出「结构一致」的假绿)
             let conn_opts: Vec<(String, String)> = app
                 .conns
                 .iter()
-                .filter(|c| c.id != st.src_conn && c.db_type.caps().schema)
+                .filter(|c| c.db_type.caps().schema)
                 .map(|c| (c.id.clone(), conn_opt_label(c)))
                 .collect();
             let picked = src_target_form(
@@ -3986,10 +4037,7 @@ pub fn draw_schema_diff_modal(app: &mut ShujingApp, ctx: &egui::Context) {
                 st.src_db.as_deref(),
                 &st.src_table,
                 ui_kit::t!("Align the target table to the source", "把目标表对齐到源"),
-                Some(ui_kit::t!(
-                    "No other connection with table schema — add a target connection in the sidebar first",
-                    "没有支持表结构的其他连接——先在侧栏添加目标连接"
-                )),
+                None,
                 &conn_opts,
                 "diff-dst-conn",
                 &st.dst_conn,

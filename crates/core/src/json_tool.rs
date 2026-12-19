@@ -62,6 +62,65 @@ pub fn validate(s: &str) -> Result<Value, JsonErr> {
 
 #[cfg(test)]
 mod tests {
+    /// arbitrary_precision 下 JSON→YAML:数字必须还是数字。此前 serde_json::Number
+    /// 直接交给 serde_yaml_ng,每个数字都变成 `$serde_json::private::Number: '128'`
+    /// 这种畸形映射(往返测试测不出来:读回来时 serde_json 又把它认成数字)
+    #[test]
+    fn json_to_yaml_keeps_numbers_as_numbers() {
+        let y = json_to_yaml(r#"{"price":128,"f":1.5,"s":"128","one":1.0,"neg":-3}"#).unwrap();
+        assert!(y.contains("price: 128"), "整数应原样输出: {y}");
+        assert!(y.contains("f: 1.5"), "小数应原样输出: {y}");
+        assert!(y.contains("one: 1.0"), "1.0 仍是数值形态: {y}");
+        assert!(y.contains("neg: -3"), "负数: {y}");
+        assert!(y.contains("s: '128'"), "字符串仍是字符串: {y}");
+        assert!(!y.contains("$serde_json::private"), "不得泄露内部 token: {y}");
+    }
+
+    /// 放不进 u64/i64/f64 的数字保留原始数字,不丢精度——输出成无引号的标准标量
+    /// (不带引号才被 YAML 解析器认成数字;带 !!int 标签的引号串各解析器行为不一)
+    #[test]
+    fn json_to_yaml_keeps_big_numbers_exact() {
+        let src = r#"{"id":123456789012345678901234,"pi":3.141592653589793238,"u":18446744073709551615,"neg":-9223372036854775809,"big":1e400}"#;
+        let y = json_to_yaml(src).unwrap();
+        assert!(y.contains("id: 123456789012345678901234"), "大整数: {y}");
+        assert!(y.contains("pi: 3.141592653589793238"), "高精度小数: {y}");
+        assert!(y.contains("u: 18446744073709551615"), "u64 上限放得下: {y}");
+        assert!(y.contains("neg: -9223372036854775809"), "i64 下限以下: {y}");
+        // 指数形态补成 YAML 1.1 认的浮点(必须有小数点、指数带符号),否则是字符串
+        assert!(y.contains("big: 1.0e+400"), "溢出 f64 的指数形态: {y}");
+        assert!(!y.contains("__shujing_number_"), "不得残留占位符: {y}");
+        // 读回来还是数字(经 serde_json::Value,与 yaml_to_json 同一条路;整数全保真)
+        let back: serde_json::Value = serde_yaml_ng::from_str(&y).unwrap();
+        for k in ["id", "u", "neg", "pi"] {
+            assert!(back[k].is_number(), "{k} 读回来应是数字: {back:?}");
+        }
+    }
+
+    /// 输入里的字符串恰好撞上占位符:占位符换序号重来,用户的字符串原样保留
+    #[test]
+    fn json_to_yaml_survives_placeholder_collision() {
+        let src = r#"{"id":123456789012345678901234,"s":"__shujing_number_0__0__"}"#;
+        let y = json_to_yaml(src).unwrap();
+        assert!(y.contains("id: 123456789012345678901234"), "大整数: {y}");
+        assert!(y.contains("s: __shujing_number_0__0__"), "撞名的字符串原样: {y}");
+        let back: serde_json::Value = serde_yaml_ng::from_str(&y).unwrap();
+        assert!(back["id"].is_number() && back["s"].is_string());
+    }
+
+    /// 十进制规范形:写法不同但数值相同的数字算「精确」
+    #[test]
+    fn canon_decimal_equates_notations() {
+        let c = |s: &str| canon_decimal(s).unwrap();
+        assert_eq!(c("1.0"), c("1"));
+        assert_eq!(c("1e2"), c("100.000"));
+        assert_eq!(c("01.000"), c("1"));
+        assert_eq!(c("-0.5"), c("-5e-1"));
+        assert_ne!(c("123456789012345678901234"), c("123456789012345680000000"));
+        assert_ne!(c("3.141592653589793238"), c("3.141592653589793"));
+        assert_eq!(c("-0"), c("0"), "负零等于零");
+        assert!(canon_decimal("abc").is_none());
+    }
+
     /// arbitrary_precision:超过 u64 的整数不能丢精度(此前 f64 化,
     /// 20 位数字被舍入成科学计数法)
     #[test]
@@ -107,12 +166,142 @@ mod tests {
 
 // ---------------------------------------------------------------- JSON↔YAML
 
-/// JSON 文本 → YAML(先校验,再交给 serde_yaml_ng)
+/// JSON 文本 → YAML(先校验)。不能把 serde_json::Value 直接交给 serde_yaml_ng:
+/// serde_json 开了 arbitrary_precision 后,Number 的序列化走一个内部令牌
+/// (`$serde_json::private::Number`),只有 serde_json 自己的序列化器认得——别的
+/// 序列化器会把每个数字输出成一层畸形映射。这里手工转成 YAML 自己的 Value:
+/// 能被 u64/i64/f64 精确表示的数字按数值输出(与从前一致),放不下的大整数/
+/// 高精度小数原样输出成无引号的标量(不丢精度)
 pub fn json_to_yaml(s: &str) -> Result<String, String> {
     let v = validate(s).map_err(|e| e.display())?;
-    serde_yaml_ng::to_string(&v).map_err(|e| {
-        tf!("Cannot serialize as YAML: {e}", "无法序列化成 YAML:{e}")
-    })
+    // 原样输出靠占位符:serde_yaml_ng 没有「原样输出这个标量」的通道(长得像数字的
+    // 字符串一律加引号),所以树里先放占位符、输出后再换回数字文本。占位符可能撞上
+    // 输入里的同名字符串(输出里就不止一处),撞上了换个序号重来
+    for attempt in 0..8 {
+        let mut exact = ExactNumbers { attempt, texts: Vec::new() };
+        let y = json_to_yaml_value(&v, &mut exact);
+        let text = serde_yaml_ng::to_string(&y)
+            .map_err(|e| tf!("Cannot serialize as YAML: {e}", "无法序列化成 YAML:{e}"))?;
+        if let Some(out) = exact.put_back(text) {
+            return Ok(out);
+        }
+    }
+    Err(tf!(
+        "Cannot write these numbers losslessly",
+        "这些数字无法无损转换"
+    ))
+}
+
+/// 放不进 YAML 数值类型的数字:树里先放占位符,输出后换回原始数字
+struct ExactNumbers {
+    attempt: u32,
+    texts: Vec<String>,
+}
+
+impl ExactNumbers {
+    fn placeholder(&mut self, text: String) -> String {
+        self.texts.push(text);
+        format!("__shujing_number_{}__{}__", self.attempt, self.texts.len() - 1)
+    }
+
+    /// 每个占位符恰好出现一次才替换;撞上输入里的字符串就不止一处,返回 None
+    fn put_back(&self, mut text: String) -> Option<String> {
+        for (i, t) in self.texts.iter().enumerate() {
+            let marker = format!("__shujing_number_{}__{i}__", self.attempt);
+            if text.matches(&marker).count() != 1 {
+                return None;
+            }
+            text = text.replace(&marker, t);
+        }
+        Some(text)
+    }
+}
+
+fn json_to_yaml_value(v: &Value, exact: &mut ExactNumbers) -> serde_yaml_ng::Value {
+    use serde_yaml_ng::Value as Y;
+    match v {
+        Value::Null => Y::Null,
+        Value::Bool(b) => Y::Bool(*b),
+        Value::Number(n) => json_number_to_yaml(n, exact),
+        Value::String(s) => Y::String(s.clone()),
+        Value::Array(a) => Y::Sequence(a.iter().map(|v| json_to_yaml_value(v, exact)).collect()),
+        Value::Object(o) => Y::Mapping(
+            o.iter()
+                .map(|(k, v)| (Y::String(k.clone()), json_to_yaml_value(v, exact)))
+                .collect(),
+        ),
+    }
+}
+
+/// 数字 → YAML 数值。f64 能原样表示才走 f64(1.0/0.1/1e2 这类),否则说明
+/// 精度放不下(20 位以上的整数、17 位以上有效数字的小数),保留原始数字
+fn json_number_to_yaml(n: &serde_json::Number, exact: &mut ExactNumbers) -> serde_yaml_ng::Value {
+    use serde_yaml_ng::Value as Y;
+    if let Some(u) = n.as_u64() {
+        return Y::Number(u.into());
+    }
+    if let Some(i) = n.as_i64() {
+        return Y::Number(i.into());
+    }
+    let round_trips = n
+        .as_f64()
+        .filter(|f| f.is_finite())
+        .map(|f| canon_decimal(&n.to_string()) == canon_decimal(&f.to_string()))
+        .unwrap_or(false);
+    if round_trips {
+        return Y::Number(n.as_f64().unwrap().into());
+    }
+    Y::String(exact.placeholder(plain_number(&n.to_string())))
+}
+
+/// 原样输出的数字文本:整数照抄;带指数的补成 YAML 1.1 认的浮点形态
+/// (必须有小数点、指数必须带符号——`1e400` 会被当成字符串)
+fn plain_number(text: &str) -> String {
+    match text.split_once(['e', 'E']) {
+        Some((mantissa, exp)) => {
+            let mantissa = if mantissa.contains('.') {
+                mantissa.to_string()
+            } else {
+                format!("{mantissa}.0")
+            };
+            match exp.strip_prefix('-') {
+                Some(digits) => format!("{mantissa}e-{digits}"),
+                None => format!("{mantissa}e+{}", exp.strip_prefix('+').unwrap_or(exp)),
+            }
+        }
+        None => text.to_string(),
+    }
+}
+
+/// 十进制数字符串的规范形:(是否负数, 去掉首尾零的有效数字, 小数点位置)。
+/// "1.0"/"1"/"1e0"/"01.000" 规范成同一个值;不是纯十进制数字返回 None
+fn canon_decimal(s: &str) -> Option<(bool, Vec<u8>, i32)> {
+    let (neg, body) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s),
+    };
+    let (mantissa, exp) = match body.find(['e', 'E']) {
+        Some(i) => (&body[..i], body[i + 1..].parse::<i32>().ok()?),
+        None => (body, 0),
+    };
+    let (int_part, frac_part) = match mantissa.find('.') {
+        Some(i) => (&mantissa[..i], &mantissa[i + 1..]),
+        None => (mantissa, ""),
+    };
+    if int_part.is_empty() && frac_part.is_empty() {
+        return None;
+    }
+    let mut digits: Vec<u8> = int_part.bytes().chain(frac_part.bytes()).collect();
+    if !digits.iter().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut point = int_part.len() as i32 + exp;
+    let lead = digits.iter().take_while(|b| **b == b'0').count();
+    digits.drain(..lead);
+    point -= lead as i32;
+    let trail = digits.iter().rev().take_while(|b| **b == b'0').count();
+    digits.truncate(digits.len() - trail);
+    Some((neg && !digits.is_empty(), digits, point))
 }
 
 /// YAML 文本 → 美化 JSON(YAML 的隐式类型按 YAML 规则解析;JSON ⊂ YAML,

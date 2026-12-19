@@ -1302,8 +1302,9 @@ fn current_word(chars: &[char], cursor: usize) -> (String, usize) {
     (chars[start..cursor].iter().collect(), start)
 }
 
-/// 光标处的词与词起点(char 下标)——只在光标前后扫描,不把整篇 SQL collect 成
-/// Vec<char>(万行长 SQL 每帧 KB 级分配)。词字符集与 current_word 一致
+/// 光标处的词与词起点(char 下标)。不把整篇 SQL collect 成 Vec<char>(万行长 SQL
+/// 每帧 KB 级分配):定位光标的字节偏移仍要从头线性数一遍,但不分配、词本身只往回
+/// 扫到词首。词字符集与 current_word 一致
 fn current_word_at(sql: &str, cursor: usize) -> (String, usize) {
     let cursor_b = sql
         .char_indices()

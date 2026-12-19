@@ -6710,6 +6710,7 @@ impl eframe::App for ShujingApp {
                 last_query: String::new(),
                 // 候选全集开时建一次(此前每帧遍历全部树+排序)
                 all: crate::modals::quick_open_all(&self.trees, &self.conns),
+                sig: crate::modals::tree_signature(&self.trees),
             });
         }
         // ⌘K 命令面板:开着时再按 = 关闭;其他弹窗开着时忽略(modal_open 已含

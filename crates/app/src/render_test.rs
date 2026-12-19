@@ -1,7 +1,7 @@
 //! 无头渲染自检:离屏渲染各视图存 PNG 到 /tmp/shujing_ui/,用于像素级自验收。
 //! 运行:cargo test -p shujing-app --渲染即生成,不比对快照(纯生成供人工/代理查看)。
 
-use crate::app::{BgEvent, ConnTree, QueryTab, ShujingApp, StructureTab, Tab, TabKind, TableTab};
+use crate::app::{BgEvent, ConnTree, DataDiffState, QueryTab, SchemaDiffState, ShujingApp, StructureTab, Tab, TabKind, TableTab};
 use crate::query;
 use crate::structure;
 use crate::table_view;
@@ -563,6 +563,7 @@ fn render_quick_open() {
         sel: 0,
         last_query: String::new(),
         all,
+        sig: 0,
     });
     let app = std::cell::RefCell::new(app);
     render("quick_open", 1000.0, 700.0, true, move |ctx| {
@@ -798,6 +799,7 @@ fn render_mongo_v2_modals() {
             drop_arm: false,
             topic_busy: false,
                 msgs_loading: false,
+                pending_msgs: false,
         }),
     }];
     let app2 = test_app(tabs, 0);
@@ -816,6 +818,7 @@ fn render_mongo_v2_modals() {
         json: "[\n  {\"name\": \"张三\", \"age\": 28},\n  {\"name\": \"李四\", \"tags\": [\"vip\"]}\n]".into(),
         src_csv: false,
         picked_path: None,
+        reading: false,
         running: false,
         error: None,
     });
@@ -947,6 +950,7 @@ fn render_kafka_console_msgs() {
         drop_arm: false,
         topic_busy: false,
                 msgs_loading: false,
+                pending_msgs: false,
     };
     let tabs = vec![Tab {
         id: "k1".into(),
@@ -1773,6 +1777,7 @@ fn render_modals_visual_sweep2() {
         sel: 0,
         last_query: String::new(),
         all: Vec::new(),
+        sig: 0,
     });
     let app = std::cell::RefCell::new(app);
     render("modal_quick_open", 800.0, 620.0, true, move |ctx| {
@@ -3278,6 +3283,7 @@ fn console_tab(kind: &str, conn_id: &str) -> TabKind {
             drop_arm: false,
             topic_busy: false,
                 msgs_loading: false,
+                pending_msgs: false,
         }),
         "kv" => TabKind::Kv(crate::app::KvTab {
             conn_id: cid(),
@@ -3476,6 +3482,267 @@ fn schema_diff_target_defaults_to_other_conn_and_guards_run() {
     );
 }
 
+/// 对比弹窗的目标连接列表保留源连接:同连接里的两张表能比(此前把源连接整个
+/// 排除,这个能力丢了);「源==目标」由运行守卫拦住并给出提示,而不是静默不跑
+#[test]
+fn diff_allows_same_connection_other_table() {
+    // 只有源连接一个(有表结构/有 SQL 执行面):默认目标落到源连接自己
+    let mut app = test_app(vec![], 0);
+    app.conns.retain(|c| c.id == "c1");
+
+    // 结构对比
+    app.open_schema_diff("c1", Some("shop"), "users");
+    {
+        let st = app.schema_diff.as_ref().unwrap();
+        assert_eq!(st.dst_conn, "c1", "没有其他连接时默认落到源连接");
+        assert_eq!(st.dst_table, "users");
+    }
+    app.run_schema_diff();
+    {
+        let st = app.schema_diff.as_ref().unwrap();
+        assert!(!st.running, "源==目标不该发起对比");
+        assert!(st.error.is_some(), "应给出「目标与源相同」提示");
+    }
+    {
+        let st = app.schema_diff.as_mut().unwrap();
+        st.dst_table = "users_backup".into();
+        st.error = None;
+    }
+    app.run_schema_diff();
+    assert!(app.schema_diff.as_ref().unwrap().running, "同连接不同表应可对比");
+
+    // 数据对比:同口径
+    let mut app = test_app(vec![], 0);
+    app.conns.retain(|c| c.id == "c1");
+    app.open_data_diff("c1", Some("shop"), "users");
+    assert_eq!(app.data_diff.as_ref().unwrap().dst_conn, "c1");
+    app.run_data_diff();
+    assert!(!app.data_diff.as_ref().unwrap().running, "源==目标不该运行");
+    assert!(app.data_diff.as_ref().unwrap().error.is_some());
+    {
+        let st = app.data_diff.as_mut().unwrap();
+        st.dst_table = "users_old".into();
+        st.error = None;
+    }
+    app.run_data_diff();
+    assert!(app.data_diff.as_ref().unwrap().running, "同连接不同表应可对比");
+
+    // 同连接但不同库的同名表不算「相同」
+    assert!(!ShujingApp::same_diff_target("c1", Some("a"), "t", "c1", "b", "t"));
+    assert!(ShujingApp::same_diff_target("c1", None, "t", "c1", "", " t "));
+}
+
+/// EXPLAIN(record_history=false)跑完后不得保留上一个 SELECT 的回写快照:
+/// 计划列(id/type/rows/key…)不是表数据,残留的 result_table 会让计划格子
+/// 继续走回写,列名撞上真实表就是打向真实表的 UPDATE
+#[test]
+fn explain_clears_writeback_snapshot() {
+    let mut app = test_app(
+        vec![Tab {
+            id: "q1".into(),
+            title: "查询".into(),
+            kind: TabKind::Query(query_view_fixture().0),
+        }],
+        0,
+    );
+    use crate::app::QueryMeta;
+    let ctx = egui::Context::default();
+    let rows = vec![vec![Some("1".into())]];
+    // 第一步:普通 SELECT,快照就位 + PK 填充
+    app.event_tx
+        .send(BgEvent::QueryDone {
+            tab_id: "q1".into(),
+            result: Ok(vec![shujing_core::ExecResult {
+                columns: vec!["id".into()],
+                rows: shujing_core::RowStore::from_vecs(rows),
+                elapsed_ms: 3,
+                ..Default::default()
+            }]),
+            meta: QueryMeta {
+                sql: "SELECT id FROM users".into(),
+                conn: "本地".into(),
+                conn_id: "c1".into(),
+                db: "shop".into(),
+                record_history: true,
+            },
+        })
+        .unwrap();
+    app.event_tx
+        .send(BgEvent::QueryPkDone {
+            tab_id: "q1".into(),
+            cols: vec!["id".into()],
+            comments: vec![("id".into(), "主键".into())],
+            gen: 1,
+        })
+        .unwrap();
+    app.drain_events(&ctx);
+    let q = match &app.tabs[0].kind {
+        TabKind::Query(q) => q,
+        _ => unreachable!(),
+    };
+    assert_eq!(q.result_table.as_deref(), Some("users"), "快照应就位");
+    assert!(q.pk_checked && !q.col_comments.is_empty());
+    let gen_after_select = q.result_gen;
+
+    // 第二步:EXPLAIN(record_history=false)——快照必须清干净
+    app.event_tx
+        .send(BgEvent::QueryDone {
+            tab_id: "q1".into(),
+            result: Ok(vec![shujing_core::ExecResult {
+                columns: vec!["id".into(), "select_type".into(), "rows".into()],
+                rows: shujing_core::RowStore::from_vecs(vec![vec![
+                    Some("1".into()),
+                    Some("SIMPLE".into()),
+                    Some("10".into()),
+                ]]),
+                elapsed_ms: 1,
+                ..Default::default()
+            }]),
+            meta: QueryMeta {
+                sql: "EXPLAIN SELECT id FROM users".into(),
+                conn: "本地".into(),
+                conn_id: "c1".into(),
+                db: "shop".into(),
+                record_history: false,
+            },
+        })
+        .unwrap();
+    app.drain_events(&ctx);
+    let q = match &app.tabs[0].kind {
+        TabKind::Query(q) => q,
+        _ => unreachable!(),
+    };
+    assert!(q.result_table.is_none(), "计划不得保留回写表");
+    assert!(q.result_sql.is_none() && q.result_conn_id.is_none());
+    assert!(q.result_db.is_none() && q.result_lineage.is_none());
+    assert!(q.result_pk.is_empty() && q.col_comments.is_empty() && !q.pk_checked);
+    assert_ne!(
+        q.result_gen, gen_after_select,
+        "代次应推进,迟到的 QueryPkDone 落不进来"
+    );
+}
+
+/// 重跑的 running 守卫:运行中不得借快照再发起一次(双发会让两份结果竞写同标签)
+#[test]
+fn rerun_result_query_blocked_while_running() {
+    let mut app = test_app(
+        vec![Tab {
+            id: "q1".into(),
+            title: "查询".into(),
+            kind: TabKind::Query(query_view_fixture().0),
+        }],
+        0,
+    );
+    match &mut app.tabs[0].kind {
+        TabKind::Query(q) => {
+            q.running = true;
+            q.result_sql = Some("SELECT id FROM users".into());
+            q.result_conn_id = Some("c1".into());
+        }
+        _ => unreachable!(),
+    }
+    app.rerun_result_query("q1");
+    let q = match &app.tabs[0].kind {
+        TabKind::Query(q) => q,
+        _ => unreachable!(),
+    };
+    assert!(q.running);
+    assert_ne!(
+        q.history.first().map(String::as_str),
+        Some("SELECT id FROM users"),
+        "运行中重跑应被挡住(history 不被打头)"
+    );
+}
+
+/// 对比完成事件的目标已对不上弹窗表单(运行中用户改了目标):结果不落表单,
+/// 但 running 必须复位——否则「运行」按钮永久失效,只能重开弹窗
+#[test]
+fn diff_done_resets_running_when_targets_changed() {
+    let mut app = test_app(vec![], 0);
+    app.open_data_diff("c1", Some("shop"), "users");
+    {
+        let st = app.data_diff.as_mut().unwrap();
+        st.running = true;
+        st.dst_table = "users_v2".into();
+    }
+    let ctx = egui::Context::default();
+    app.event_tx
+        .send(BgEvent::DataDiffDone {
+            state: DataDiffState {
+                src_conn: "c1".into(),
+                src_db: Some("shop".into()),
+                src_table: "users".into(),
+                dst_conn: "c1".into(),
+                dst_db: "shop".into(),
+                dst_table: "users".into(),
+                running: true,
+                result: None,
+                error: None,
+            },
+            result: Err("boom".into()),
+        })
+        .unwrap();
+    app.drain_events(&ctx);
+    let st = app.data_diff.as_ref().unwrap();
+    assert!(!st.running, "running 必须复位(修复前卡死,按钮永久失效)");
+    assert!(st.error.is_some(), "应提示重新运行");
+    assert!(st.result.is_none(), "对不上的结果不落表单");
+
+    // 结构对比同口径
+    let mut app = test_app(vec![], 0);
+    app.open_schema_diff("c1", Some("shop"), "users");
+    {
+        let st = app.schema_diff.as_mut().unwrap();
+        st.running = true;
+        st.dst_table = "users_v2".into();
+    }
+    app.event_tx
+        .send(BgEvent::SchemaDiffDone {
+            state: SchemaDiffState {
+                src_conn: "c1".into(),
+                src_db: Some("shop".into()),
+                src_table: "users".into(),
+                dst_conn: "c1".into(),
+                dst_db: "shop".into(),
+                dst_table: "users".into(),
+                running: true,
+                result: None,
+                error: None,
+                alter_sql_text: String::new(),
+            },
+            result: Err("boom".into()),
+        })
+        .unwrap();
+    app.drain_events(&ctx);
+    let st = app.schema_diff.as_ref().unwrap();
+    assert!(!st.running);
+    assert!(st.error.is_some());
+}
+
+/// 目标没选就点「运行」:给一条明确的错误提示,而不是静默 return(点了没反应)
+#[test]
+fn diff_run_without_target_reports_error() {
+    let mut app = test_app(vec![], 0);
+    app.open_data_diff("c1", Some("shop"), "users");
+    app.data_diff.as_mut().unwrap().dst_conn = String::new();
+    app.run_data_diff();
+    {
+        let st = app.data_diff.as_ref().unwrap();
+        assert!(!st.running);
+        assert!(st.error.is_some(), "目标为空应报错提示");
+    }
+
+    let mut app = test_app(vec![], 0);
+    app.open_schema_diff("c1", Some("shop"), "users");
+    app.schema_diff.as_mut().unwrap().dst_conn = String::new();
+    app.run_schema_diff();
+    {
+        let st = app.schema_diff.as_ref().unwrap();
+        assert!(!st.running);
+        assert!(st.error.is_some(), "目标为空应报错提示");
+    }
+}
+
 /// 文件名时间戳应是本地墙上时钟(此前手写儒略日按 UTC 纪元算,东八区差 8 小时)
 #[test]
 fn chrono_ts_uses_local_time() {
@@ -3518,6 +3785,287 @@ fn redis_scan_pattern_action_sets_pattern() {
         TabKind::Redis(rt) => assert_eq!(rt.pattern, "user:*", "pattern 应经动作写入"),
         other => panic!("应是 Redis 标签: {}", tab_kind_name(other)),
     }
+}
+
+/// 扫描在途时右键换 pattern:请求不能被静默吞掉——旧 pattern 的结果回来后
+/// 应自动补扫新 pattern(修复前只改筛选不触发扫描,列表永远停在旧数据上)
+#[test]
+fn redis_scan_pattern_while_scanning_reschedules() {
+    let mut app = test_app(vec![], 0);
+    app.open_redis("c1", 0);
+    let tid = app
+        .tabs
+        .iter()
+        .find(|t| matches!(t.kind, TabKind::Redis(_)))
+        .map(|t| t.id.clone())
+        .expect("open_redis 应建出 Redis 标签");
+    let ctx = egui::Context::default();
+    // 先消化 open_redis 自动发起的那轮 SCAN(可能已带结果进 channel)
+    app.drain_events(&ctx);
+    // 模拟一轮 SCAN 在途
+    app.redis_tab_mut(&tid).unwrap().scanning = true;
+    // 在途时改筛选并请求扫描(右键动作的语义):被防抖挡下,记为待补扫
+    app.redis_tab_mut(&tid).unwrap().pattern = "user:*".into();
+    app.redis_scan(&tid, true);
+    {
+        let rt = app.redis_tab_mut(&tid).unwrap();
+        assert!(rt.pending_scan.is_some(), "在途被挡的请求应记为待补扫");
+        assert!(rt.scanning, "旧扫描仍在途,不并发第二份");
+    }
+    // 旧 pattern 的结果回来:丢弃,不落列表,并按 pending 补扫新 pattern。
+    // 补扫本身可能在这轮 drain 里就完成(桩连接立即回),断言用最终态:
+    // pending 被消费 + 旧 pattern 的 keys 不落列表
+    app.event_tx
+        .send(BgEvent::RedisScanDone {
+            tab_id: tid.clone(),
+            pattern: "*".into(),
+            reset: true,
+            result: Ok((0, vec!["other:key".into()])),
+        })
+        .unwrap();
+    app.drain_events(&ctx);
+    let rt = app.redis_tab_mut(&tid).unwrap();
+    assert!(rt.pending_scan.is_none(), "待补扫标记应被消费掉");
+    assert_eq!(rt.pattern, "user:*", "筛选保持用户的新值");
+    assert!(
+        rt.keys.is_empty(),
+        "旧 pattern 的 keys 不落列表: {:?}",
+        rt.keys
+    );
+}
+
+/// 读取中切 topic:旧 topic 的迟到结果不得让 spinner 卡死,且被防抖挡下的
+/// 新 topic 读取要在结果回来后补读(修复前 loading 卡 true、列表停在旧数据)
+#[test]
+fn kafka_topic_switch_after_inflight_load_reschedules() {
+    let mut app = test_app(vec![], 0);
+    app.open_kafka("c1");
+    let tid = app
+        .tabs
+        .iter()
+        .find(|t| matches!(t.kind, TabKind::Kafka(_)))
+        .map(|t| t.id.clone())
+        .expect("open_kafka 应建出 Kafka 标签");
+    let ctx = egui::Context::default();
+    // 消化 open_kafka 自动发起的 topic 列表加载
+    app.drain_events(&ctx);
+    match &mut app.tabs[0].kind {
+        TabKind::Kafka(k) => {
+            k.selected = Some("t1".into());
+            k.loading = true;
+            k.msgs_loading = true;
+        }
+        _ => unreachable!(),
+    }
+    // 切 topic(UI 语义:选中变化后推 KafkaLoadMsgs 动作)
+    match &mut app.tabs[0].kind {
+        TabKind::Kafka(k) => k.selected = Some("t2".into()),
+        _ => unreachable!(),
+    }
+    app.kafka_load_msgs(&tid);
+    match &app.tabs[0].kind {
+        TabKind::Kafka(k) => {
+            assert!(k.pending_msgs, "被在途防抖挡下的读取应记为待补读");
+        }
+        _ => unreachable!(),
+    }
+    // 旧 topic 的迟到结果:丢弃、复位 spinner、按 pending 为新 topic 补读。
+    // 补读可能在这轮 drain 里就完成(桩连接立即回),断言用最终态
+    app.event_tx
+        .send(BgEvent::KafkaMsgsLoaded {
+            tab_id: tid.clone(),
+            topic: "t1".into(),
+            result: Ok(vec![shujing_core::kafka::StreamMsg {
+                topic: "t1".into(),
+                partition: 0,
+                offset: 0,
+                key: None,
+                payload: Some("old".into()),
+                ts_millis: 0,
+                time: String::new(),
+            }]),
+        })
+        .unwrap();
+    app.drain_events(&ctx);
+    // 补读的桩响应可能在 drain 结束后才进 channel(全量并行下桩响应有延迟):
+    // 轮询等最终态——补读完成后 loading 复位、pending 消费、旧 topic 消息不落列表
+    let mut settled = false;
+    for _ in 0..200 {
+        app.drain_events(&ctx);
+        match &app.tabs[0].kind {
+            TabKind::Kafka(k) => {
+                if !k.loading && !k.pending_msgs && k.msgs.iter().all(|m| m.topic == "t2") {
+                    settled = true;
+                    break;
+                }
+            }
+            _ => unreachable!(),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        settled,
+        "补读完成后 loading 应复位、pending 应被消费、旧 topic 消息不落列表"
+    );
+}
+
+/// 关工具标签只叫停被关工具自己的后台任务:hash/ws 是 15 个工具共享的全局
+/// 单例,关 Codec 不得把在途的文件摘要与 WS 连接一起掐死(修复前关任意
+/// 工具标签都 stop_running+close)
+#[test]
+fn closing_tool_tab_stops_only_its_own_jobs() {
+    let mut app = test_app(vec![], 0);
+    app.open_tool_tab(crate::toolbox::Tool::Hash);
+    app.open_tool_tab(crate::toolbox::Tool::Ws);
+    app.open_tool_tab(crate::toolbox::Tool::Codec);
+    // 登记一个在途文件摘要任务(拿它共享的停止标志)+ 一个已连接的 WS
+    let dir = std::env::temp_dir().join("shujing-a6-test");
+    let _ = std::fs::create_dir_all(&dir);
+    let f = dir.join("a.txt");
+    std::fs::write(&f, b"hello").unwrap();
+    let (_gen, flag) = app.toolbox.hash.start_file(&f);
+    app.toolbox.ws.state = crate::toolbox::WS_CONNECTED;
+    let idx_codec = app
+        .tabs
+        .iter()
+        .position(|t| matches!(t.kind, TabKind::Tool(crate::toolbox::Tool::Codec)))
+        .unwrap();
+    app.close_tab(idx_codec);
+    assert!(
+        !flag.load(std::sync::atomic::Ordering::Relaxed),
+        "关 Codec 不得叫停在途文件摘要"
+    );
+    assert_eq!(
+        app.toolbox.ws.state,
+        crate::toolbox::WS_CONNECTED,
+        "关 Codec 不得关闭 WS 连接"
+    );
+    let idx_ws = app
+        .tabs
+        .iter()
+        .position(|t| matches!(t.kind, TabKind::Tool(crate::toolbox::Tool::Ws)))
+        .unwrap();
+    app.close_tab(idx_ws);
+    assert_eq!(
+        app.toolbox.ws.state,
+        crate::toolbox::WS_CLOSING,
+        "关 Ws 标签应关闭 WS"
+    );
+    assert!(
+        !flag.load(std::sync::atomic::Ordering::Relaxed),
+        "关 Ws 标签不得叫停文件摘要"
+    );
+    let idx_hash = app
+        .tabs
+        .iter()
+        .position(|t| matches!(t.kind, TabKind::Tool(crate::toolbox::Tool::Hash)))
+        .unwrap();
+    app.close_tab(idx_hash);
+    assert!(
+        flag.load(std::sync::atomic::Ordering::Relaxed),
+        "关 Hash 标签应叫停在途文件摘要"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 批量删除完成事件的归属判定:两个标签开同一 pattern 的弹窗时,只比
+/// pattern 会把旧标签的事件落进新弹窗(关掉别人的弹窗/重扫别人的标签)
+#[test]
+fn redis_batch_done_belongs_to_sourcing_tab() {
+    let mut app = test_app(vec![], 0);
+    app.open_redis("c1", 0);
+    let tid = app
+        .tabs
+        .iter()
+        .find(|t| matches!(t.kind, TabKind::Redis(_)))
+        .map(|t| t.id.clone())
+        .expect("open_redis 应建出 Redis 标签");
+    let ctx = egui::Context::default();
+    app.open_redis_batch_delete(&tid);
+    // 旧标签(stale-tab)同 pattern 的完成事件:不得关掉本弹窗
+    app.event_tx
+        .send(BgEvent::RedisBatchDone {
+            tab_id: "stale-tab".into(),
+            pattern: "*".into(),
+            is_delete: true,
+            count: Some(3),
+            error: None,
+        })
+        .unwrap();
+    app.drain_events(&ctx);
+    assert!(
+        app.redis_batch_del.is_some(),
+        "别人的完成事件不得关掉本弹窗"
+    );
+    // 旧标签的错误事件:不得把错误写进本弹窗(deleting 是本弹窗自己的状态)
+    app.event_tx
+        .send(BgEvent::RedisBatchDone {
+            tab_id: "stale-tab".into(),
+            pattern: "*".into(),
+            is_delete: false,
+            count: None,
+            error: Some("stale boom".into()),
+        })
+        .unwrap();
+    app.drain_events(&ctx);
+    {
+        let st = app.redis_batch_del.as_ref().unwrap();
+        assert!(
+            st.error.as_deref() != Some("stale boom"),
+            "别人的错误不得落进本弹窗"
+        );
+    }
+    // 自己标签的完成事件:关弹窗
+    app.event_tx
+        .send(BgEvent::RedisBatchDone {
+            tab_id: tid,
+            pattern: "*".into(),
+            is_delete: true,
+            count: Some(3),
+            error: None,
+        })
+        .unwrap();
+    app.drain_events(&ctx);
+    assert!(app.redis_batch_del.is_none(), "自己的完成事件应关弹窗");
+}
+
+/// ⌘P 候选全集随树更新:树还在加载时打开(空候选),树加载完成后
+/// 候选要跟着进来(修复前全集只在打开时建一次,开着永远空)
+#[test]
+fn quick_open_rebuilds_when_tree_arrives() {
+    let mut app = test_app(vec![], 0);
+    // 空树时打开
+    app.quick_open = Some(crate::app::QuickOpen {
+        query: "us".into(),
+        sel: 0,
+        last_query: String::new(),
+        all: crate::modals::quick_open_all(&app.trees, &app.conns),
+        sig: crate::modals::tree_signature(&app.trees),
+    });
+    // 树加载完成(与 AutoTables 事件落点同型)
+    {
+        let tree = app.trees.entry("c1".to_string()).or_default();
+        tree.online = true;
+        tree.tables_by_db.insert(
+            "shop".into(),
+            vec![shujing_core::TableMeta {
+                name: "users".into(),
+                kind: "table".into(),
+                owner: None,
+            }],
+        );
+    }
+    let mut q = app.quick_open.take().unwrap();
+    crate::modals::quick_open_rebuild_if_stale(&mut q, &app.trees, &app.conns);
+    assert!(
+        q.all.iter().any(|r| r.1 == "users"),
+        "树到位后候选应包含新表: {:?}",
+        q.all
+    );
+    // 树没再变:不重建(sig 一致)
+    let all_before = q.all.clone();
+    crate::modals::quick_open_rebuild_if_stale(&mut q, &app.trees, &app.conns);
+    assert_eq!(q.all, all_before);
 }
 
 /// 查询页的「连接」下拉只列能跑查询的连接(SQL 型 + Redis 命令通道)。
@@ -8164,6 +8712,60 @@ fn wheel_x(h: &mut ResultHarness<'_>, dx: f32) {
     h.step();
 }
 
+/// 编辑中的格横向滚出视口:编辑态与草稿不得被清(修复前帧末的
+/// 「编辑未渲染即取消」把 editing 清掉,正在输入的内容丢失)
+#[test]
+fn editing_cell_survives_horizontal_scroll() {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = result_grid_harness(1280.0, 780.0, true);
+    {
+        let mut cell = h.state().borrow_mut();
+        let q = cell.as_mut().unwrap();
+        let filler = "value-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+        // 10 宽列:内容远超窗口,列 1 有足够的滚出余量
+        q.results[0] = shujing_core::ExecResult {
+            columns: (0..10).map(|i| format!("col_{i}")).collect(),
+            rows: (0..14)
+                .map(|i| (0..10).map(|_| Some(format!("{filler}-{i}"))).collect())
+                .collect(),
+            affected: 0,
+            truncated: false,
+            elapsed_ms: 12,
+            column_types: vec![],
+        };
+        // 主键必须与新列名匹配,否则 editable=false,网格走只读路径(测不到编辑格)
+        q.result_pk = vec!["col_0".into()];
+        q.q_editing = Some((0, 1));
+        q.q_draft = "draft-keep-me".into();
+    }
+    h.run_steps(4);
+    // 大幅横向滚动,把编辑中的格(列 1)滚出视口
+    wheel_x(&mut h, 900.0);
+    wheel_x(&mut h, 900.0);
+    wheel_x(&mut h, 400.0);
+    h.run_steps(30);
+    // 确认编辑格真的滚出剔除判据(egui is_rect_visible 有 4px 膨胀,余量要够)
+    {
+        let (ws, left, _) = crate::grid::debug_geom(&h.ctx, RG_ID).expect("网格已渲染");
+        let col1_right = left + ws[0] + ws[1] + ws[2];
+        let visible_left = left + result_hscroll(&h);
+        assert!(
+            col1_right + 16.0 < visible_left,
+            "编辑格应已完全滚出视口(否则本测试没踩中目标): col1_right={col1_right} visible_left={visible_left}"
+        );
+    }
+    {
+        let cell = h.state().borrow();
+        let q = cell.as_ref().unwrap();
+        assert_eq!(
+            q.q_editing,
+            Some((0, 1)),
+            "编辑格滚出视口后编辑态不得被清"
+        );
+        assert_eq!(q.q_draft, "draft-keep-me", "草稿不得丢失");
+    }
+}
+
 /// 冻结列 + 横向滚动后,钉住的列盖在滚动区上面:点它选中的是钉住的那格(不是底下滚到
 /// 同一位置的别的列),⌘C 复制它的值;点行号选整行;冻结区右侧仍是滚动区
 #[test]
@@ -11758,6 +12360,7 @@ fn render_redis_detail_inline() {
             detail_more_loading: false,
             detail_gen: 0,
             scanning: false,
+            pending_scan: None,
             error: None,
             key_types: Default::default(),
             key_ttls: Default::default(),

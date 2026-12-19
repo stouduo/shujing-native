@@ -183,35 +183,30 @@ pub fn draw_redis_view(
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             let filter = rt.pattern.trim().to_lowercase();
-                            // 过滤+排序的缓存:pattern/sort/keys_rev 都没变就直接用上次
-                            // 结果(万 key 的每帧过滤+O(n log n) 排序是最大头)。shown 是
-                            // 下标列表,免整列表 clone;lowercase 每 key 只算一次
-                            let sorting_frozen = rt.scanning || rt.cursor != 0;
-                            let shown = match rt.shown_cache.as_ref() {
-                                Some((p, s, rev, list))
-                                    if p == &filter && *s == rt.sort && *rev == rt.keys_rev =>
-                                {
-                                    list.clone()
-                                }
-                                _ => {
-                                    let v = compute_shown(&rt.keys, &filter, rt.sort);
-                                    // 扫描在途时不缓存(列表还会变;冻结语义本来就不排序)
-                                    if !sorting_frozen {
-                                        rt.shown_cache =
-                                            Some((filter.clone(), rt.sort, rt.keys_rev, v.clone()));
-                                    }
-                                    v
-                                }
-                            };
+                            // 过滤+排序的缓存:(filter, 生效排序, keys_rev) 都没变就直接
+                            // 用上次结果(万 key 的每帧过滤+O(n log n) 排序是最大头)。
+                            // 下标列表 + 借用 key,命中时零分配;lowercase 每 key 只算一次
+                            let frozen = rt.scanning || rt.cursor != 0;
+                            let sort = effective_sort(rt.sort, frozen);
+                            let hit = matches!(
+                                rt.shown_cache.as_ref(),
+                                Some((p, s, rev, _)) if p == &filter && *s == sort && *rev == rt.keys_rev
+                            );
+                            if !hit {
+                                let v = compute_shown(&rt.keys, &filter, sort);
+                                rt.shown_cache = Some((filter, sort, rt.keys_rev, v));
+                            }
+                            // 冻结期每批到达都会推 keys_rev,所以这里缓存的条目不会跨批复用
+                            let shown: &[usize] =
+                                rt.shown_cache.as_ref().map(|c| c.3.as_slice()).unwrap_or(&[]);
                             if shown.is_empty() && !rt.scanning {
                                 ui.centered_and_justified(|ui| {
                                     ui.label(RichText::new(ui_kit::t!("No matching keys", "无匹配 key")).size(theme::fs_px(12.0)).color(p.muted));
                                 });
                                 return;
                             }
-                            for i in shown {
-                                let key = rt.keys[i].clone();
-                                draw_key_row(ui, tab_id, rt, &key, read_only, &mut actions);
+                            for &i in shown {
+                                draw_key_row(ui, tab_id, rt, &rt.keys[i], read_only, &mut actions);
                             }
                         });
                 });
@@ -320,8 +315,20 @@ fn type_color(t: &str) -> Color32 {
     theme::type_color(kind)
 }
 
+/// 扫描在途(含游标未归零的续扫窗口)时排序不生效:分批到达每批都整列表重排的话,
+/// 按压中的行会被换成隔壁 key(行是位置型 id,点击会确认在"当前位置的行"上)→
+/// 点错 key。冻结期一律按扫描序
+fn effective_sort(sort: u8, frozen: bool) -> u8 {
+    if frozen {
+        0
+    } else {
+        sort
+    }
+}
+
 /// 键列表的过滤+排序(返回 keys 的下标):sort 1=升序 2=降序,0=扫描序。
-/// 过滤大小写无关(包含或 glob);lowercase 每 key 只算一次
+/// 过滤大小写无关(包含或 glob);lowercase 每 key 只算一次。
+/// 传进来的 sort 须是 effective_sort 的结果
 fn compute_shown(keys: &[String], filter: &str, sort: u8) -> Vec<usize> {
     let filter = filter.to_lowercase(); // 契约自足:调用方传原文也行
     let mut shown: Vec<usize> = (0..keys.len())
@@ -1579,7 +1586,7 @@ mod type_color_tests {
 
 #[cfg(test)]
 mod redis_tests {
-    use super::compute_shown;
+    use super::{compute_shown, effective_sort};
 
     /// 过滤+排序纯函数的语义(缓存层的键=pattern/sort/keys_rev)
     #[test]
@@ -1590,5 +1597,18 @@ mod redis_tests {
         assert_eq!(compute_shown(&keys, "", 2), vec![3, 2, 0, 1], "降序");
         assert_eq!(compute_shown(&keys, "a:*", 0), vec![1], "glob 过滤");
         assert_eq!(compute_shown(&keys, "C", 0), vec![2], "大小写无关包含");
+    }
+
+    /// 扫描在途时排序必须冻结:选了升序也在按扫描序显示(每批重排会让按住的行
+    /// 换成隔壁 key)。此前抽 compute_shown 时把这个条件丢了
+    #[test]
+    fn sort_is_frozen_while_scanning() {
+        let keys = vec!["b:2".into(), "a:1".into(), "c:3".into()];
+        assert_eq!(effective_sort(1, false), 1, "平时按用户选的排");
+        assert_eq!(effective_sort(1, true), 0, "扫描在途冻结");
+        assert_eq!(effective_sort(2, true), 0);
+        // 端到端:冻结 + 升序 = 扫描序
+        assert_eq!(compute_shown(&keys, "", effective_sort(1, true)), vec![0, 1, 2]);
+        assert_eq!(compute_shown(&keys, "", effective_sort(1, false)), vec![1, 0, 2]);
     }
 }

@@ -2013,6 +2013,7 @@ impl ShujingApp {
                 drop_arm: false,
                 topic_busy: false,
                 msgs_loading: false,
+                pending_msgs: false,
             }),
         });
         self.active_tab = self.tabs.len() - 1;
@@ -2538,6 +2539,9 @@ impl ShujingApp {
             t.id == tab_id && matches!(&t.kind, TabKind::Kafka(k) if k.msgs_loading)
         });
         if in_flight {
+            // 挡下的请求记为待补读:旧 topic 结果回来时为新 topic 发起,
+            // 不能静默吞掉(吞掉的正是「读取中切 topic」的请求)
+            let _ = self.kafka_set(tab_id, |k| k.pending_msgs = true);
             return;
         }
         let Some(topic) = selected else {
@@ -2635,6 +2639,10 @@ impl ShujingApp {
                     .iter()
                     .any(|c| c.id == t.conn_id && c.db_type == shujing_core::DbType::Mongo)
                 {
+                    // 文档增删改/导入都会改行数:COUNT 缓存作废
+                    if let Some(t) = self.table_tab_mut(&tid) {
+                        t.count_where = None;
+                    }
                     self.load_rows(&tid);
                 }
             }
@@ -2989,6 +2997,7 @@ impl ShujingApp {
             detail_more_loading: false,
             detail_gen: 0,
                 scanning: false,
+                pending_scan: None,
                 error: None,
                 key_types: HashMap::new(),
                 key_ttls: HashMap::new(),
@@ -3030,8 +3039,11 @@ impl ShujingApp {
             rt.pattern.clone()
         };
         let cursor = if reset { 0 } else { rt.cursor };
-        // 在途防抖:并发 SCAN 后到者会用旧 pattern 的 keys/cursor 覆盖新列表
+        // 在途防抖:并发 SCAN 后到者会用旧 pattern 的 keys/cursor 覆盖新列表。
+        // 挡下的请求记为待补扫(收尾后自动发起),不能静默吞掉——吞掉的正是
+        // 「右键换 pattern」这类带新参数的请求,列表会永远停在旧数据上
         if rt.scanning {
+            rt.pending_scan = Some(reset);
             return;
         }
         rt.scanning = true;
@@ -3322,12 +3334,16 @@ impl ShujingApp {
             }
         }
         if idx < self.tabs.len() {
-            // 关工具页:叫停在途的后台任务(文件摘要/WS 会话)。ToolboxTab 是
+            // 关工具页:叫停该工具在途的后台任务(文件摘要/WS 会话)。ToolboxTab 是
             // 全局单例,关标签不会触发它的 Drop——此前 WS 连接与文件读取
-            // 会在标签关闭后无限期跑下去
-            if matches!(self.tabs[idx].kind, TabKind::Tool(_)) {
-                self.toolbox.hash.stop_running();
-                self.toolbox.ws.close();
+            // 会在标签关闭后无限期跑下去。只停被关工具自己的任务:15 个工具
+            // 共享这两个单例,关 Codec 也去停 Hash/Ws 会把别的工具在途任务掐死
+            if let TabKind::Tool(tool) = &self.tabs[idx].kind {
+                match tool {
+                    crate::toolbox::Tool::Hash => self.toolbox.hash.stop_running(),
+                    crate::toolbox::Tool::Ws => self.toolbox.ws.close(),
+                    _ => {}
+                }
             }
             self.tabs.remove(idx);
             // 关闭活动标签之前的标签时,活动下标要跟着左移;否则会静默切到错误的标签
@@ -3436,6 +3452,7 @@ impl ShujingApp {
             offset,
             limit,
         );
+        let cached_total = tab.total;
         tab.load_seq = tab.load_seq.wrapping_add(1);
         let seq = tab.load_seq;
         tab.loading = true;
@@ -3492,13 +3509,21 @@ impl ShujingApp {
             sql.push_str(&page_clause(order.as_deref(), limit, offset, dialect));
             let result = service.run_sql(&conn_id, sql.clone(), Some(limit)).await;
             let result = result.map(|mut rs| rs.pop().unwrap_or_default());
+            // COUNT 缓存自愈:这一页跳过了计数却比预期短(按缓存总数算不是末页,却没
+            // 取满)——总数已陈旧(比如外部删了行),就地补一次 COUNT,不让「共 N 行」
+            // 和页码停在旧值
+            let heal = !run_count
+                && result
+                    .as_ref()
+                    .map(|r| count_stale(cached_total, offset, limit, r.rows.len()))
+                    .unwrap_or(false);
             let _ = tx.send(BgEvent::RowsLoaded {
                 tab_id: tab_id.clone(),
                 seq,
                 result,
                 sql,
             });
-            if run_count {
+            if run_count || heal {
                 let mut cnt = format!("SELECT COUNT(*) FROM {full}");
                 if let Some(w) = &where_clause {
                     cnt.push_str(&format!(" WHERE {w}"));
@@ -3536,6 +3561,7 @@ impl ShujingApp {
         let has_applied_sql = tab.applied_where.is_some();
         // mongo_count 不带过滤,签名恒空串;决策规则与 SQL 页一致
         let run_count = count_needed(tab.count_where.as_deref(), tab.total, "", offset, limit);
+        let cached_total = tab.total;
         tab.load_seq = tab.load_seq.wrapping_add(1);
         let seq = tab.load_seq;
         tab.loading = true;
@@ -3580,13 +3606,19 @@ impl ShujingApp {
                     elapsed_ms: 0,
                     column_types: vec![],
                 });
+            // 与 SQL 页同一个自愈判据
+            let heal = !run_count
+                && result
+                    .as_ref()
+                    .map(|r| count_stale(cached_total, offset, limit, r.rows.len()))
+                    .unwrap_or(false);
             let _ = tx.send(BgEvent::RowsLoaded {
                 tab_id: tab_id.clone(),
                 seq,
                 result,
                     sql: String::new(),
             });
-            if run_count {
+            if run_count || heal {
                 let total = service
                     .mongo_count(&conn_id, database.as_deref(), &table)
                     .await
@@ -3652,6 +3684,9 @@ impl ShujingApp {
         let TabKind::Query(q) = &mut tab.kind else {
             return;
         };
+        if q.running {
+            return;
+        }
         q.running = true;
         q.error = None;
         q.history.retain(|h| h != &sql);
@@ -4486,6 +4521,20 @@ impl ShujingApp {
     }
 
     /// 打开数据对比(源=右键表)
+    /// 对比弹窗的「源==目标」判定:同连接、同库(空=默认库)、同表名(忽略首尾空白)
+    pub(crate) fn same_diff_target(
+        src_conn: &str,
+        src_db: Option<&str>,
+        src_table: &str,
+        dst_conn: &str,
+        dst_db: &str,
+        dst_table: &str,
+    ) -> bool {
+        src_conn == dst_conn
+            && src_table.trim() == dst_table.trim()
+            && src_db.unwrap_or("").trim() == dst_db.trim()
+    }
+
     pub fn open_data_diff(&mut self, conn_id: &str, db: Option<&str>, table: &str) {
         let src_info = self.conns.iter().find(|c| c.id == conn_id).cloned();
         let Some(src_info) = src_info else { return };
@@ -4498,16 +4547,20 @@ impl ShujingApp {
             ));
             return;
         }
+        // 默认目标:优先第一个同类型的其他连接;没有就落到源连接自己(同连接里的
+        // 两张表也能比,比如 users 与 users_backup)——此时目标表默认与源同名,
+        // 运行守卫会拦住「源==目标」并提示改选
         let dst_conn = self
             .conns
             .iter()
             .find(|c| c.id != conn_id && c.db_type == src_info.db_type)
-            .map(|c| c.id.clone());
+            .map(|c| c.id.clone())
+            .unwrap_or_else(|| conn_id.to_string());
         self.data_diff = Some(DataDiffState {
             src_conn: conn_id.to_string(),
             src_db: db.map(str::to_string),
             src_table: table.to_string(),
-            dst_conn: dst_conn.unwrap_or_default(),
+            dst_conn,
             dst_db: db.unwrap_or_default().to_string(),
             dst_table: table.to_string(),
             running: false,
@@ -4519,7 +4572,32 @@ impl ShujingApp {
     /// 运行数据对比
     pub fn run_data_diff(&mut self) {
         let Some(st) = self.data_diff.as_ref() else { return };
-        if st.running || st.dst_conn.is_empty() || st.dst_table.trim().is_empty() {
+        if st.running {
+            return;
+        }
+        if st.dst_conn.is_empty() || st.dst_table.trim().is_empty() {
+            // 静默 return 会让「点了没反应」;给一条明确的错误提示
+            self.data_diff.as_mut().unwrap().error = Some(
+                ui_kit::t!("Pick a target connection and table first", "请先选择目标连接与表").into(),
+            );
+            return;
+        }
+        // 源==目标(同连接/同库/同表):自己和自己比只会得出「一致」的假绿
+        if Self::same_diff_target(
+            &st.src_conn,
+            st.src_db.as_deref(),
+            &st.src_table,
+            &st.dst_conn,
+            &st.dst_db,
+            &st.dst_table,
+        ) {
+            self.data_diff.as_mut().unwrap().error = Some(
+                ui_kit::t!(
+                    "Target is the same as the source — pick another table",
+                    "目标与源相同,请改选目标表"
+                )
+                .into(),
+            );
             return;
         }
         let state = st.clone();
@@ -4768,6 +4846,7 @@ impl ShujingApp {
                 json: String::new(),
                 src_csv: false,
                 picked_path: None,
+                reading: false,
                 running: false,
                 error: None,
             });
@@ -4942,18 +5021,20 @@ impl ShujingApp {
             ));
             return;
         }
-        // 默认目标取第一个支持表结构的其他连接(此前默认=源自身:打开弹窗直接点
-        // 运行就变成表和自己比,静默得出「结构一致」的假绿);没有就留空,运行守卫拦住
+        // 默认目标:优先第一个支持表结构的其他连接(此前默认=源自身:打开弹窗直接点
+        // 运行就变成表和自己比,静默得出「结构一致」的假绿);没有就落到源连接自己
+        // (同连接里的两张表也能比),运行守卫拦「源==目标」
         let dst_conn = self
             .conns
             .iter()
             .find(|c| c.id != conn_id && c.db_type.caps().schema)
-            .map(|c| c.id.clone());
+            .map(|c| c.id.clone())
+            .unwrap_or_else(|| conn_id.to_string());
         self.schema_diff = Some(SchemaDiffState {
             src_conn: conn_id.to_string(),
             src_db: db.map(str::to_string),
             src_table: table.to_string(),
-            dst_conn: dst_conn.unwrap_or_default(),
+            dst_conn,
             dst_db: db.unwrap_or_default().to_string(),
             dst_table: table.to_string(),
             running: false,
@@ -4966,8 +5047,32 @@ impl ShujingApp {
     /// 运行结构对比(异步)
     pub fn run_schema_diff(&mut self) {
         let Some(st) = self.schema_diff.as_ref() else { return };
-        // 目标没选/没填表就不跑(与数据对比同口径)
-        if st.running || st.dst_conn.is_empty() || st.dst_table.trim().is_empty() {
+        if st.running {
+            return;
+        }
+        if st.dst_conn.is_empty() || st.dst_table.trim().is_empty() {
+            // 静默 return 会让「点了没反应」;给一条明确的错误提示(与数据对比同口径)
+            self.schema_diff.as_mut().unwrap().error = Some(
+                ui_kit::t!("Pick a target connection and table first", "请先选择目标连接与表").into(),
+            );
+            return;
+        }
+        // 源==目标(同连接/同库/同表):自己和自己比只会得出「结构一致」的假绿
+        if Self::same_diff_target(
+            &st.src_conn,
+            st.src_db.as_deref(),
+            &st.src_table,
+            &st.dst_conn,
+            &st.dst_db,
+            &st.dst_table,
+        ) {
+            self.schema_diff.as_mut().unwrap().error = Some(
+                ui_kit::t!(
+                    "Target is the same as the source — pick another table",
+                    "目标与源相同,请改选目标表"
+                )
+                .into(),
+            );
             return;
         }
         let state = SchemaDiffState {
@@ -5580,6 +5685,7 @@ impl ShujingApp {
             detail_more_loading: false,
             detail_gen: 0,
                             scanning: false,
+                            pending_scan: None,
                             error: None,
                             key_types: HashMap::new(),
                             key_ttls: HashMap::new(),
@@ -6201,6 +6307,20 @@ impl ShujingApp {
                                                 });
                                             });
                                         }
+                                    } else {
+                                        // EXPLAIN 等非普通执行:计划列(id/type/rows/key…)不是表
+                                        // 数据,清掉上一个查询留下的快照——否则残留的 result_table
+                                        // 会让计划格子继续走回写,打到真实表。推进代次让迟到的
+                                        // QueryPkDone 失效
+                                        q.result_table = None;
+                                        q.result_db = None;
+                                        q.result_conn_id = None;
+                                        q.result_sql = None;
+                                        q.result_lineage = None;
+                                        q.result_pk.clear();
+                                        q.col_comments.clear();
+                                        q.pk_checked = false;
+                                        q.result_gen = q.result_gen.wrapping_add(1);
                                     }
                                 }
                                 Err(e) => {
@@ -6275,9 +6395,11 @@ impl ShujingApp {
                     error,
                 } => {
                     // 不可恢复操作的完成/失败必须让用户看到:弹窗已关也弹 toast
+                    // 归属判定用发起标签:两个标签开同一 pattern 的弹窗时,
+                    // 只比 pattern 会把旧标签的事件落进新弹窗
                     if let Some(e) = &error {
                         match self.redis_batch_del.as_mut() {
-                            Some(st) if st.pattern == pattern => {
+                            Some(st) if st.pattern == pattern && st.tab_id == tab_id => {
                                 st.deleting = false;
                                 st.error = Some(e.clone());
                             }
@@ -6291,11 +6413,11 @@ impl ShujingApp {
                             "Batch delete completed: {n} keys total",
                             "批量删除完成: 共 {n} 个 key"
                         ));
-                        // pattern 不符 = 旧任务的事件:不关新弹窗、不重扫
+                        // 发起标签对不上 = 旧任务的事件:不关新弹窗、不重扫
                         let own = self
                             .redis_batch_del
                             .as_ref()
-                            .map(|st| st.pattern == pattern)
+                            .map(|st| st.pattern == pattern && st.tab_id == tab_id)
                             .unwrap_or(false);
                         if own {
                             self.redis_batch_del = None;
@@ -6310,7 +6432,7 @@ impl ShujingApp {
                             self.redis_scan(&tab_id, true);
                         }
                     } else if let Some(st) = self.redis_batch_del.as_mut() {
-                        if st.pattern == pattern {
+                        if st.pattern == pattern && st.tab_id == tab_id {
                             st.counted = Some(n);
                         }
                     }
@@ -6406,7 +6528,16 @@ impl ShujingApp {
                             Err(e) => self.toast_error(format!("{}: {e}", ui_kit::t!("Data diff failed", "数据对比失败"))),
                         }
                     } else if !same {
-                        continue;
+                        // 弹窗在运行中被改过目标(或换了实例):结果不落表单,但 running
+                        // 必须复位——否则「运行」按钮永久失效,只能重开弹窗
+                        if let Some(cur) = self.data_diff.as_mut() {
+                            cur.running = false;
+                            cur.error = Some(ui_kit::t!(
+                                "Diff targets changed while running — run again",
+                                "对比期间目标已改动,请重新运行"
+                            )
+                            .into());
+                        }
                     } else if let Some(cur) = self.data_diff.as_mut() {
                         cur.running = false;
                         match &result {
@@ -6707,22 +6838,35 @@ impl ShujingApp {
                     continue;
                 }
                 BgEvent::KafkaMsgsLoaded { tab_id, topic, result } => {
-                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-                        if let TabKind::Kafka(k) = &mut t.kind {
-                            k.msgs_loading = false;
-                            // 切了 topic:旧 topic 的迟到结果丢弃(标题显示的是
-                            // 新 topic,内容串台会让用户把 A 的消息当 B 的看)
-                            if k.selected.as_deref() == Some(topic.as_str()) {
-                                k.loading = false;
-                                match result {
-                                    Ok(msgs) => {
-                                        k.error = None;
-                                        k.msgs = msgs;
+                    let mut reload = false;
+                    {
+                        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                            if let TabKind::Kafka(k) = &mut t.kind {
+                                k.msgs_loading = false;
+                                if k.selected.as_deref() == Some(topic.as_str()) {
+                                    k.loading = false;
+                                    // 结果已满足最近一次读取;挡下的请求一并清掉
+                                    k.pending_msgs = false;
+                                    match result {
+                                        Ok(msgs) => {
+                                            k.error = None;
+                                            k.msgs = msgs;
+                                        }
+                                        Err(e) => k.error = Some(e),
                                     }
-                                    Err(e) => k.error = Some(e),
+                                } else {
+                                    // 切了 topic:旧 topic 的迟到结果丢弃(标题显示的是
+                                    // 新 topic,内容串台会让用户把 A 的消息当 B 的看)。
+                                    // loading 也要复位——切 topic 的读取被防抖挡掉了,
+                                    // spinner 卡死;挡下的请求在这里补读
+                                    k.loading = false;
+                                    reload = std::mem::take(&mut k.pending_msgs);
                                 }
                             }
                         }
+                    }
+                    if reload {
+                        self.kafka_load_msgs(&tab_id);
                     }
                     continue;
                 }
@@ -6938,7 +7082,15 @@ impl ShujingApp {
                             Err(e) => self.toast_error(format!("{}: {e}", ui_kit::t!("Structure diff failed", "结构对比失败"))),
                         }
                     } else if !same {
-                        continue;
+                        // 同 DataDiffDone:复位 running,按钮不能永久失效
+                        if let Some(cur) = self.schema_diff.as_mut() {
+                            cur.running = false;
+                            cur.error = Some(ui_kit::t!(
+                                "Diff targets changed while running — run again",
+                                "对比期间目标已改动,请重新运行"
+                            )
+                            .into());
+                        }
                     } else if let Some(cur) = self.schema_diff.as_mut() {
                         cur.running = false;
                         match &result {
@@ -7193,41 +7345,50 @@ impl ShujingApp {
                     reset,
                     result,
                 } => {
-                    let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
-                        continue;
-                    };
-                    let TabKind::Redis(rt) = &mut tab.kind else {
-                        continue;
-                    };
-                    rt.scanning = false;
-                    // pattern 变了(扫描在途期间改了筛选):旧结果丢弃,不再用旧
-                    // 筛选的 keys/cursor 覆盖新列表
-                    if rt.pattern != pattern {
-                        continue;
-                    }
-                    match result {
-                        Ok((cursor, keys)) => {
-                            rt.cursor = cursor;
-                            if reset {
-                                rt.keys = keys;
-                                rt.keys_rev = rt.keys_rev.wrapping_add(1);
-                                // 换 pattern 重扫:旧 key 的徽标映射清掉(新 key 同名时类型可能不同)
-                                rt.key_types.clear();
-                                rt.key_ttls.clear();
-                            } else {
-                                // HashSet 去重追加(此前 Vec::contains 逐个线性扫,O(n²))
-                                let known: std::collections::HashSet<String> =
-                                    rt.keys.iter().cloned().collect();
-                                let fresh: Vec<String> = keys
-                                    .into_iter()
-                                    .filter(|k| !known.contains(k))
-                                    .collect();
-                                rt.keys.extend(fresh);
-                                rt.keys_rev = rt.keys_rev.wrapping_add(1);
+                    let mut rescan = false;
+                    {
+                        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
+                            continue;
+                        };
+                        let TabKind::Redis(rt) = &mut tab.kind else {
+                            continue;
+                        };
+                        rt.scanning = false;
+                        // pattern 变了(扫描在途期间改了筛选):旧结果丢弃,不再用旧
+                        // 筛选的 keys/cursor 覆盖新列表
+                        if rt.pattern != pattern {
+                            // 在途被防抖挡下的扫描请求:本轮收尾后补发(带请求时的
+                            // reset 参数),否则换 pattern 后列表永远停在旧数据上
+                            rescan = rt.pending_scan.take().is_some();
+                        } else {
+                            match result {
+                                Ok((cursor, keys)) => {
+                                    rt.cursor = cursor;
+                                    if reset {
+                                        rt.keys = keys;
+                                        rt.keys_rev = rt.keys_rev.wrapping_add(1);
+                                        // 换 pattern 重扫:旧 key 的徽标映射清掉(新 key 同名时类型可能不同)
+                                        rt.key_types.clear();
+                                        rt.key_ttls.clear();
+                                    } else {
+                                        // HashSet 去重追加(此前 Vec::contains 逐个线性扫,O(n²))
+                                        let known: std::collections::HashSet<String> =
+                                            rt.keys.iter().cloned().collect();
+                                        let fresh: Vec<String> = keys
+                                            .into_iter()
+                                            .filter(|k| !known.contains(k))
+                                            .collect();
+                                        rt.keys.extend(fresh);
+                                        rt.keys_rev = rt.keys_rev.wrapping_add(1);
+                                    }
+                                    self.redis_fetch_badges(&tab_id);
+                                }
+                                Err(e) => rt.error = Some(e),
                             }
-                            self.redis_fetch_badges(&tab_id);
                         }
-                        Err(e) => rt.error = Some(e),
+                    }
+                    if rescan {
+                        self.redis_scan(&tab_id, true);
                     }
                 }
                 BgEvent::RedisDetailDone {
@@ -7400,6 +7561,7 @@ impl ShujingApp {
                     if let Some(st) = self.mongo_import.as_mut() {
                         // 只认自己选的那个文件;弹窗已关/已换文件 = 迟到事件,丢弃
                         if st.picked_path.as_deref() == Some(path.as_str()) {
+                            st.reading = false;
                             match result {
                                 Ok(s) => {
                                     st.json = s;

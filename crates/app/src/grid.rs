@@ -842,6 +842,30 @@ fn meta_id(id_salt: &str) -> egui::Id {
     egui::Id::new(("grid-meta", id_salt))
 }
 
+/// 列宽/数值列缓存的签名:列名+类型之外并入首行/末行的内容哈希——
+/// 行数列名都不变但数据换了(重跑查询/回写刷新)时,列宽启发式与数值
+/// 判定也要跟着新数据走
+fn grid_meta_sig<R: RowAccess + ?Sized>(
+    columns: &[String],
+    column_types: &[String],
+    rows: &R,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    columns.hash(&mut hasher);
+    column_types.hash(&mut hasher);
+    let rows_len = rows.row_count();
+    if rows_len > 0 {
+        for c in 0..columns.len() {
+            rows.cell_str(0, c).hash(&mut hasher);
+        }
+        for c in 0..columns.len() {
+            rows.cell_str(rows_len - 1, c).hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
 /// 改动索引:(行号 → 列名集合),替代逐格线性扫 changes。
 /// 批量粘贴/填充会一次记下成百上千处改动,此前每个可见格每帧都要
 /// 把全部改动比对一遍(万格×千改动=千万次字符串比较/帧)
@@ -874,12 +898,8 @@ fn draw_grid<R: RowAccess + ?Sized>(
     let old_spacing = ui.spacing().item_spacing;
     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
     let cells = Cells(rows);
-    // 列宽/数值列缓存:行数与列签名(列名+类型)不变就不重算
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    columns.hash(&mut hasher);
-    column_types.hash(&mut hasher);
-    let sig = hasher.finish();
+    // 列宽/数值列缓存:签名(列名+类型+首末行内容)不变就不重算
+    let sig = grid_meta_sig(columns, column_types, rows);
     let rows_len = rows.row_count();
     let cached = ui.ctx().memory(|m| m.data.get_temp::<GridMetaCache>(meta_id(id_salt)));
     let (base, numeric) = match cached {
@@ -1108,8 +1128,10 @@ fn draw_grid<R: RowAccess + ?Sized>(
                             let rect = ui.max_rect();
                             // 视口外的格子不排版不画(行已虚拟化、列此前没有——
                             // 130 列宽表每帧仍会为滚出的格子做 KB 级文本排版;
-                            // 点击/悬停 egui 本就被 clip 拦住。冻结列滚出时由覆盖层重绘)
-                            if !ui.is_rect_visible(rect) {
+                            // 点击/悬停 egui 本就被 clip 拦住。冻结列滚出时由覆盖层重绘)。
+                            // 正在编辑的格豁免:它滚出视口就画不到编辑框,帧末的
+                            // 「编辑未渲染即取消」会清掉草稿(横向滚动丢输入)
+                            if !ui.is_rect_visible(rect) && !editing_here {
                                 return;
                             }
                             let painter = ui.painter().with_clip_rect(rect);
@@ -2121,6 +2143,26 @@ mod tests {
         spec.iter()
             .map(|r| r.iter().map(|v| v.map(|s| s.to_string())).collect())
             .collect()
+    }
+
+    /// 列宽缓存的签名必须随数据内容变化:行数/列名/类型都不变但首行换了
+    /// (重跑查询/回写刷新),列宽启发式与数值判定要跟着新数据走
+    #[test]
+    fn grid_meta_sig_changes_with_data() {
+        let cols = ["a", "b"].map(String::from);
+        let types = ["int", "varchar"].map(String::from);
+        let d1 = rows(&[&[Some("1"), Some("x")], &[Some("2"), Some("y")]]);
+        let d2 = rows(&[&[Some("9"), Some("x")], &[Some("2"), Some("y")]]);
+        let d_same = rows(&[&[Some("1"), Some("x")], &[Some("2"), Some("y")]]);
+        let s = |r: &Vec<Vec<Option<String>>>| grid_meta_sig(&cols, &types, r);
+        assert_ne!(s(&d1), s(&d2), "首行内容变了签名应变");
+        assert_eq!(s(&d1), s(&d_same), "相同数据签名相同");
+        // 只有末行变也要能捕捉
+        let d3 = rows(&[&[Some("1"), Some("x")], &[Some("2"), Some("Z")]]);
+        assert_ne!(s(&d1), s(&d3), "末行内容变了签名应变");
+        // 空数据不越界
+        let empty: Vec<Vec<Option<String>>> = vec![];
+        let _ = grid_meta_sig(&cols, &types, &empty);
     }
 
     /// PG 的简单查询协议、执行计划、Parquet 预览都没有类型:类型数组为空也不能越界,

@@ -237,7 +237,9 @@ pub async fn send(
     } else {
         let seen = redirects.clone();
         builder = builder.redirect(reqwest::redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() >= 10 {
+            // 与 reqwest 默认 Policy::limited(10) 同判据:>10 才拒,10 跳以内(含
+            // 第 10 跳)放行——`>= 10` 会在第 10 跳就报 too many redirects
+            if attempt.previous().len() > 10 {
                 attempt.error(TooManyRedirects)
             } else {
                 seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -481,6 +483,58 @@ mod tests {
         assert_eq!(resp.final_url, req.url, "无重定向时 final_url == 请求 URL");
         assert!(!resp.redirected);
         drop(received);
+    }
+
+    /// 正好 10 跳的重定向链应走完(与 reqwest 默认 limited(10) 同口径:第 k 次
+    /// 决策时 previous().len()==k,`>10` 才拒)。此前 `>= 10` 判据在第 10 跳
+    /// 的决策(len==10)就报 too many redirects,实际只放行 9 跳
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ten_redirects_are_allowed() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let landed = std::sync::Arc::new(AtomicUsize::new(0));
+        let landed_srv = landed.clone();
+        let (base, _received) = start_server(move |req: &str| {
+            // /r1 → /r2 → … → /r11 → 200(10 次跳转,第 k 次决策 len==k)
+            let path = req.split(' ').nth(1).unwrap_or("");
+            let n: usize = path.trim_start_matches("/r").parse().unwrap_or(0);
+            if (1..11).contains(&n) {
+                let loc = format!("/r{}", n + 1);
+                http_resp(302, "Found", &[("Location", &loc)], b"")
+            } else {
+                landed_srv.fetch_add(1, Ordering::Relaxed);
+                http_resp(200, "OK", &[], b"landed")
+            }
+        });
+        let req = HttpRequest {
+            method: "GET".into(),
+            url: format!("{base}/r1"),
+            headers: vec![],
+            body: None,
+        };
+        let resp = send(&req, Duration::from_secs(5), true).await.unwrap();
+        assert_eq!(resp.status, 200, "10 跳链应走完");
+        assert_eq!(resp.body, "landed");
+        assert!(resp.redirected);
+        assert_eq!(landed.load(Ordering::Relaxed), 1);
+        // 第 11 跳才拒(超过 reqwest 默认上限)
+        let (base, _received) = start_server(move |req: &str| {
+            let path = req.split(' ').nth(1).unwrap_or("");
+            let n: usize = path.trim_start_matches("/r").parse().unwrap_or(0);
+            if n < 13 {
+                let loc = format!("/r{}", n + 1);
+                http_resp(302, "Found", &[("Location", &loc)], b"")
+            } else {
+                http_resp(200, "OK", &[], b"landed")
+            }
+        });
+        let req = HttpRequest {
+            method: "GET".into(),
+            url: format!("{base}/r1"),
+            headers: vec![],
+            body: None,
+        };
+        let resp = send(&req, Duration::from_secs(5), true).await;
+        assert!(resp.is_err(), "11 跳应被拒(too many redirects)");
     }
 
     /// 服务器只把 URL 规范化(补尾斜杠)而没有跳转:不算「已重定向」。
