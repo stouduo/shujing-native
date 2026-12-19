@@ -45,7 +45,7 @@ fn one(
 ) -> Vec<ExecResult> {
     vec![ExecResult {
         columns,
-        rows,
+        rows: std::sync::Arc::new(rows),
         affected,
         truncated,
         elapsed_ms: started.elapsed().as_millis() as u64,
@@ -117,7 +117,7 @@ async fn plugin_results(
         let column_types = json_str_column(r, "columnTypes", columns.len());
         ExecResult {
             columns,
-            rows,
+            rows: std::sync::Arc::new(rows),
             affected,
             truncated,
             elapsed_ms: elapsed,
@@ -495,7 +495,7 @@ async fn run_mysql_single(
         let affected = out.len() as u64;
         Ok(ExecResult {
             columns,
-            rows: out,
+            rows: std::sync::Arc::new(out),
             affected,
             truncated,
             elapsed_ms: started.elapsed().as_millis() as u64,
@@ -569,7 +569,7 @@ async fn run_pg(client: &tokio_postgres::Client, sql: &str, max: usize) -> Resul
                     let affected = if columns.is_empty() { n } else { rows.len() as u64 };
                     results.push(ExecResult {
                         columns: std::mem::take(&mut columns),
-                        rows: std::mem::take(&mut rows),
+                        rows: std::sync::Arc::new(std::mem::take(&mut rows)),
                         affected,
                         truncated,
                         elapsed_ms: 0,
@@ -585,7 +585,7 @@ async fn run_pg(client: &tokio_postgres::Client, sql: &str, max: usize) -> Resul
             let affected = rows.len() as u64;
             results.push(ExecResult {
                 columns,
-                rows,
+                rows: std::sync::Arc::new(rows),
                 affected,
                 truncated,
                 elapsed_ms: 0,
@@ -639,7 +639,7 @@ async fn run_pg(client: &tokio_postgres::Client, sql: &str, max: usize) -> Resul
                 let affected = if columns.is_empty() { n } else { rows.len() as u64 };
                 results.push(ExecResult {
                     columns: std::mem::take(&mut columns),
-                    rows: std::mem::take(&mut rows),
+                    rows: std::sync::Arc::new(std::mem::take(&mut rows)),
                     affected,
                     truncated: false,
                     elapsed_ms: 0,
@@ -666,7 +666,7 @@ async fn run_pg(client: &tokio_postgres::Client, sql: &str, max: usize) -> Resul
         let affected = rows.len() as u64;
         results.push(ExecResult {
             columns,
-            rows,
+            rows: std::sync::Arc::new(rows),
             affected,
             truncated,
             elapsed_ms: 0,

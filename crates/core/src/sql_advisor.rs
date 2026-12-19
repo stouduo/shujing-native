@@ -551,7 +551,7 @@ mod tests {
     fn exec(columns: &[&str], rows: Vec<Vec<Option<String>>>) -> ExecResult {
         ExecResult {
             columns: columns.iter().map(|s| s.to_string()).collect(),
-            rows: rows.into(),
+            rows: std::sync::Arc::new(rows.into()),
             affected: 0,
             truncated: false,
             elapsed_ms: 0,

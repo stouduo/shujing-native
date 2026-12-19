@@ -837,7 +837,9 @@ impl Serialize for RowStore {
 pub struct ExecResult {
     /// 为空表示非查询语句(INSERT/UPDATE/...)
     pub columns: Vec<String>,
-    pub rows: RowStore,
+    /// Arc 共享:执行端构建完包 Arc,克隆 ExecResult/导出过桥只动引用计数——
+    /// 大结果集(RowStore 的 buf 可达几十 MB)此前整份 memcpy
+    pub rows: std::sync::Arc<RowStore>,
     pub affected: u64,
     pub truncated: bool,
     pub elapsed_ms: u64,
@@ -1129,6 +1131,31 @@ pub fn es<E: std::fmt::Display>(e: E) -> String {
 #[cfg(test)]
 mod readonly_tests {
     use super::*;
+
+    /// ExecResult.rows 是 Arc 共享:克隆是浅拷贝(引用计数),大结果集
+    /// (buf 可达几十 MB)不再整份 memcpy——此前导出/流转的克隆都是深拷贝
+    #[test]
+    fn exec_result_clone_shares_rows() {
+        let r = ExecResult {
+            columns: vec!["a".into()],
+            rows: std::sync::Arc::new(
+                vec![vec![Some("x".into())], vec![Some("y".into())]].into(),
+            ),
+            affected: 0,
+            truncated: false,
+            elapsed_ms: 1,
+            column_types: vec![],
+        };
+        let c = r.clone();
+        assert!(
+            std::sync::Arc::ptr_eq(&r.rows, &c.rows),
+            "克隆应共享同一 RowStore"
+        );
+        assert_eq!(c.rows.cell(1, 0), Some("y"));
+        // Arc 两侧都持有引用;clone 掉一份后数据仍在
+        drop(r);
+        assert_eq!(c.rows.cell(0, 0), Some("x"));
+    }
 
     #[test]
     fn sql_write_kind_tiers() {

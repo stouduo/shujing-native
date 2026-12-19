@@ -49,6 +49,22 @@ impl RowAccess for shujing_core::RowStore {
     }
 }
 
+/// Arc 共享的结果集走同一套绘制/导出泛型(克隆 ExecResult 是浅拷贝)
+impl RowAccess for std::sync::Arc<shujing_core::RowStore> {
+    #[inline]
+    fn row_count(&self) -> usize {
+        self.len()
+    }
+    #[inline]
+    fn cell_str(&self, row: usize, col: usize) -> Option<&str> {
+        self.cell(row, col)
+    }
+    #[inline]
+    fn has_cell(&self, row: usize, col: usize) -> bool {
+        row < self.len() && col < self.row_len(row)
+    }
+}
+
 impl RowAccess for [Vec<Option<String>>] {
     #[inline]
     fn row_count(&self) -> usize {

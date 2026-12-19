@@ -1217,7 +1217,7 @@ fn query_view_fixture() -> (QueryTab, Vec<shujing_core::ConnInfo>, Vec<String>) 
             "tinyint".into(),
             "datetime".into(),
         ],
-        rows: rows.into(),
+        rows: std::sync::Arc::new(rows.into()),
         affected: 0,
         truncated: false,
         elapsed_ms: 42,
@@ -1915,20 +1915,22 @@ fn render_modals_visual_sweep() {
             "id".into(), "select_type".into(), "table".into(), "type".into(),
             "key".into(), "rows".into(), "filtered".into(), "Extra".into(),
         ],
-        rows: (0..20)
-            .map(|i| {
-                vec![
-                    Some(format!("{i}")),
-                    Some("SIMPLE".into()),
-                    Some(format!("big_table_{i}")),
-                    Some("ALL".into()),
-                    None,
-                    Some(format!("{}", 10000 + i * 137)),
-                    Some("100.00".into()),
-                    Some("Using where; Using temporary; Using filesort".into()),
-                ]
-            })
-            .collect(),
+        rows: std::sync::Arc::new(
+            (0..20)
+                .map(|i| {
+                    vec![
+                        Some(format!("{i}")),
+                        Some("SIMPLE".into()),
+                        Some(format!("big_table_{i}")),
+                        Some("ALL".into()),
+                        None,
+                        Some(format!("{}", 10000 + i * 137)),
+                        Some("100.00".into()),
+                        Some("Using where; Using temporary; Using filesort".into()),
+                    ]
+                })
+                .collect(),
+        ),
         affected: 0,
         truncated: false,
         elapsed_ms: 42,
@@ -3623,7 +3625,7 @@ fn explain_clears_writeback_snapshot() {
             tab_id: "q1".into(),
             result: Ok(vec![shujing_core::ExecResult {
                 columns: vec!["id".into()],
-                rows: shujing_core::RowStore::from_vecs(rows),
+                rows: std::sync::Arc::new(shujing_core::RowStore::from_vecs(rows)),
                 elapsed_ms: 3,
                 ..Default::default()
             }]),
@@ -3659,11 +3661,11 @@ fn explain_clears_writeback_snapshot() {
             tab_id: "q1".into(),
             result: Ok(vec![shujing_core::ExecResult {
                 columns: vec!["id".into(), "select_type".into(), "rows".into()],
-                rows: shujing_core::RowStore::from_vecs(vec![vec![
+                rows: std::sync::Arc::new(shujing_core::RowStore::from_vecs(vec![vec![
                     Some("1".into()),
                     Some("SIMPLE".into()),
                     Some("10".into()),
-                ]]),
+                ]])),
                 elapsed_ms: 1,
                 ..Default::default()
             }]),
@@ -5108,9 +5110,11 @@ fn query_grid_frozen_columns_pin() {
     };
     q.results = vec![shujing_core::ExecResult {
         columns: (0..6).map(|i| format!("col_{i}")).collect(),
-        rows: (0..14)
-            .map(|i| (0..6).map(|_| Some(format!("{filler}-{i}"))).collect())
-            .collect(),
+        rows: std::sync::Arc::new(
+            (0..14)
+                .map(|i| (0..6).map(|_| Some(format!("{filler}-{i}"))).collect())
+                .collect(),
+        ),
         affected: 0,
         truncated: false,
         elapsed_ms: 12,
@@ -8333,9 +8337,14 @@ fn result_grid_click_selects_and_copies_cell() {
     );
 
     // 结果集换成 3 行(形状变了,旧选区作废);点表尾空白不动选区,⌘C 仍可用
-    h.state().borrow_mut().as_mut().unwrap().results[0]
-        .rows
-        .truncate(3);
+    {
+        let mut cell = h.state().borrow_mut();
+        let q = cell.as_mut().unwrap();
+        let keep: Vec<Vec<Option<String>>> = (0..3)
+            .map(|r| q.results[0].rows.row_to_vec(r))
+            .collect();
+        q.results[0].rows = std::sync::Arc::new(keep.into());
+    }
     h.run_steps(3);
     assert_eq!(result_sel(&h), None, "结果集变了旧选区作废");
     click_cell(&mut h, 1, 1);
@@ -8796,9 +8805,11 @@ fn editing_cell_survives_horizontal_scroll() {
         // 10 宽列:内容远超窗口,列 1 有足够的滚出余量
         q.results[0] = shujing_core::ExecResult {
             columns: (0..10).map(|i| format!("col_{i}")).collect(),
-            rows: (0..14)
-                .map(|i| (0..10).map(|_| Some(format!("{filler}-{i}"))).collect())
-                .collect(),
+            rows: std::sync::Arc::new(
+                (0..14)
+                    .map(|i| (0..10).map(|_| Some(format!("{filler}-{i}"))).collect())
+                    .collect(),
+            ),
             affected: 0,
             truncated: false,
             elapsed_ms: 12,
@@ -8849,9 +8860,11 @@ fn result_grid_frozen_overlay_keeps_selection_semantics() {
         let q = cell.as_mut().unwrap();
         q.results[0] = shujing_core::ExecResult {
             columns: (0..6).map(|i| format!("col_{i}")).collect(),
-            rows: (0..14)
-                .map(|i| (0..6).map(|_| Some(format!("{filler}-{i}"))).collect())
-                .collect(),
+            rows: std::sync::Arc::new(
+                (0..14)
+                    .map(|i| (0..6).map(|_| Some(format!("{filler}-{i}"))).collect())
+                    .collect(),
+            ),
             affected: 0,
             truncated: false,
             elapsed_ms: 12,

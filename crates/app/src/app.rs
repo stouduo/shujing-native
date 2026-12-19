@@ -3603,7 +3603,7 @@ impl ShujingApp {
                 .await
                 .map(|(columns, rows)| shujing_core::ExecResult {
                     columns,
-                    rows: rows.into(),
+                    rows: std::sync::Arc::new(rows.into()),
                     affected: 0,
                     truncated: false,
                     elapsed_ms: 0,
@@ -3908,14 +3908,14 @@ impl ShujingApp {
             let result = service.redis_run(&conn_id, &cmd).await.map(|lines| {
                 vec![shujing_core::ExecResult {
                     columns: vec![ui_kit::t!("Result", "结果").to_string()],
-                    rows: {
+                    rows: std::sync::Arc::new({
                         let mut rs = shujing_core::RowStore::with_capacity(lines.len(), 1);
                         for l in lines {
                             rs.push_cell(Some(&l));
                             rs.end_row();
                         }
                         rs
-                    },
+                    }),
                     affected: 0,
                     elapsed_ms: 0,
                     truncated: false,
