@@ -435,12 +435,12 @@ impl ShujingApp {
                         ui.add_space(6.0);
                     }
                 }
-                let conns = self.conns.clone();
+                let conns = std::rc::Rc::clone(&self.conns);
                 // 分组渲染:按 group 分节(可折叠,状态存 egui memory),组内保持保存顺序;
                 // 未分组的连接排在全部组之后,行为与旧版一致
                 let mut conn_rects: Vec<(String, Option<String>, egui::Rect)> = Vec::new();
                 let mut sections: Vec<(Option<String>, Vec<&shujing_core::ConnInfo>)> = Vec::new();
-                for c in &conns {
+                for c in conns.iter() {
                     match sections.iter_mut().find(|(g, _)| *g == c.group) {
                         Some((_, list)) => list.push(c),
                         None => sections.push((c.group.clone(), vec![c])),
@@ -870,8 +870,8 @@ impl ShujingApp {
                     let list = self
                         .service
                         .reorder_connections(&self.conns, conn_id, &t)
-                        .unwrap_or_else(|_| self.conns.clone());
-                    self.conns = list;
+                        .unwrap_or_else(|_| (*self.conns).clone());
+                    self.conns = std::rc::Rc::new(list);
                 }
                 ui.memory_mut(|m| m.data.remove::<ConnDrag>(drag_key));
                 session = None;
@@ -2292,7 +2292,7 @@ impl ShujingApp {
     pub(crate) fn delete_connection(&mut self, id: &str) {
         let service = self.service.clone();
         match service.delete_connection(id) {
-            Ok(conns) => self.conns = conns,
+            Ok(conns) => self.conns = std::rc::Rc::new(conns),
             Err(e) => self.toast_error(e),
         }
         self.trees.remove(id);

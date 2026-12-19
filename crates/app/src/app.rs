@@ -507,7 +507,10 @@ pub fn fmt_bytes(n: u64) -> String {
 pub struct ShujingApp {
     pub service: Arc<Service>,
     pub config_dir: std::path::PathBuf,
-    pub conns: Vec<ConnInfo>,
+    /// Rc 共享:侧栏每帧绘制要借 conns 里的元素,而同一帧还要 &mut self 执行
+    /// 点击动作——克隆整份 Vec(每帧几十个 String)就是为此;Rc::clone 只动引用
+    /// 计数,绘制借的是 Rc 数据,与 &mut self 无关
+    pub conns: std::rc::Rc<Vec<ConnInfo>>,
     pub trees: HashMap<String, ConnTree>,
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
@@ -737,7 +740,7 @@ impl ShujingApp {
         let mut app = Self {
             service,
             config_dir,
-            conns,
+            conns: std::rc::Rc::new(conns),
             trees: HashMap::new(),
             tabs: vec![],
             active_tab: 0,
@@ -4033,7 +4036,7 @@ impl ShujingApp {
                 for c in new_conns {
                     self.service.save_connection(c)?;
                 }
-                self.conns = self.service.list_saved_connections();
+                self.conns = std::rc::Rc::new(self.service.list_saved_connections());
                 Ok(n)
             };
             match do_import() {
@@ -5148,7 +5151,7 @@ impl ShujingApp {
             }
         }
         // 侧栏连接列表重载
-        self.conns = self.service.list_saved_connections();
+        self.conns = std::rc::Rc::new(self.service.list_saved_connections());
         if added > 0 {
             self.toast_error(ui_kit::tf!("Imported {added} connections (passwords cannot be migrated, please re-enter); skipped {skipped} duplicates", "已导入 {added} 条连接(密码无法迁移,请重新输入);跳过 {skipped} 条重复"));
         } else {
@@ -5903,7 +5906,9 @@ impl ShujingApp {
         };
         // 让压测/演示入口也出现在侧栏(否则只有标签页,看不到连接树)
         if !self.conns.iter().any(|c| c.id == info.id) {
-            self.conns.push(info.clone());
+            let mut v = (*self.conns).clone();
+            v.push(info.clone());
+            self.conns = std::rc::Rc::new(v);
         }
         net::spawn(async move {
             // 连接失败必须留痕(此前静默吞掉,装机排查无从下手)

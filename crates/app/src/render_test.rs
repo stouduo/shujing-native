@@ -58,6 +58,73 @@ fn render_locked(
 
 // ---------------------------------------------------------------- 假数据
 
+/// 大结果导出的拼串与写盘全在后台线程:轮询等 ExportDone,文件内容逐字核对
+#[test]
+fn export_bg_write_reports_done_and_writes_file() {
+    let dir = std::env::temp_dir().join("shujing-export-bg-test");
+    let _ = std::fs::create_dir_all(&dir);
+    let cols = vec!["a".to_string(), "b".to_string()];
+    let rows = vec![
+        vec![Some("1".to_string()), Some("x,y".to_string())],
+        vec![None, Some("2".to_string())],
+    ];
+
+    // CSV
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = dir.join("out.csv");
+    crate::table_view::export_bg_write(cols.clone(), rows.clone(), path.clone(), false, tx);
+    let mut done = false;
+    for _ in 0..100 {
+        if let Ok(BgEvent::ExportDone { result }) =
+            rx.recv_timeout(std::time::Duration::from_millis(50))
+        {
+            let p = result.expect("CSV 导出应成功");
+            assert!(p.ends_with("out.csv"), "{p}");
+            done = true;
+            break;
+        }
+    }
+    assert!(done, "应在超时前收到 ExportDone");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("a,b"), "{text}");
+    assert!(text.contains("\"x,y\""), "含逗号的值要加引号: {text}");
+    assert!(text.starts_with('\u{FEFF}'), "BOM 头: {text}");
+
+    // JSON
+    let (tx2, rx2) = std::sync::mpsc::channel();
+    let path = dir.join("out.json");
+    crate::table_view::export_bg_write(cols, rows, path.clone(), true, tx2);
+    let mut done = false;
+    for _ in 0..100 {
+        if let Ok(BgEvent::ExportDone { result }) =
+            rx2.recv_timeout(std::time::Duration::from_millis(50))
+        {
+            let p = result.expect("JSON 导出应成功");
+            assert!(p.ends_with("out.json"), "{p}");
+            done = true;
+            break;
+        }
+    }
+    assert!(done, "JSON 也应收到 ExportDone");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\"a\": 1"), "{text}");
+    assert!(text.contains("null"), "缺格落 null: {text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 测试里改 conns 的统一入口(Rc<Vec> 不可变借改:重建整份)
+fn push_conn(app: &mut ShujingApp, c: shujing_core::ConnInfo) {
+    let mut v = (*app.conns).clone();
+    v.push(c);
+    app.conns = std::rc::Rc::new(v);
+}
+
+fn retain_conn(app: &mut ShujingApp, f: impl Fn(&shujing_core::ConnInfo) -> bool) {
+    let mut v = (*app.conns).clone();
+    v.retain(f);
+    app.conns = std::rc::Rc::new(v);
+}
+
 fn test_app(tabs: Vec<Tab>, active_tab: usize) -> ShujingApp {
     let dir = std::env::temp_dir().join("shujing_ui_cfg");
     let _ = std::fs::create_dir_all(&dir);
@@ -164,7 +231,7 @@ fn test_app(tabs: Vec<Tab>, active_tab: usize) -> ShujingApp {
     ShujingApp {
         service: Arc::new(shujing_core::Service::new(&dir)),
         config_dir: dir.clone(),
-        conns: vec![conn, conn2],
+        conns: std::rc::Rc::new(vec![conn, conn2]),
         trees: HashMap::from([("c1".to_string(), tree)]),
         tabs,
         active_tab,
@@ -1451,7 +1518,8 @@ fn render_db_filter_modal() {
 fn render_designer_edit() {
     let mut app = test_app(vec![], 0);
     // 复用已有 c1;不能 push 一个同 id 的连接,否则侧栏漏斗会触发重复 widget ID 警告
-    if let Some(c) = app.conns.iter_mut().find(|c| c.id == "c1") {
+    let mut conns = (*app.conns).clone();
+    if let Some(c) = conns.iter_mut().find(|c| c.id == "c1") {
         c.name = "dramato-dev".into();
         c.db_type = shujing_core::DbType::MySql;
         c.host = Some("127.0.0.1".into());
@@ -1461,6 +1529,7 @@ fn render_designer_edit() {
         c.database = None;
         c.file_path = None;
     }
+    app.conns = std::rc::Rc::new(conns);
     app.open_designer("c1", Some("users"), Some("dramato".to_string()));
     if let TabKind::Designer(d) = &mut app.tabs.last_mut().unwrap().kind {
         d.loading = false;
@@ -2434,7 +2503,7 @@ fn restore_unbinds_query_tabs_on_middleware_conns() {
     let _ = std::fs::create_dir_all(&dir);
     let mut app = test_app(vec![], 0);
     app.config_dir = dir.clone();
-    app.conns.push(conn_of("k1", "Kafka·本地", shujing_core::DbType::Kafka));
+    push_conn(&mut app, conn_of("k1", "Kafka·本地", shujing_core::DbType::Kafka));
     std::fs::write(
         dir.join("session.json"),
         r#"{"tabs":[
@@ -3152,7 +3221,7 @@ fn online_conn_app(target: shujing_core::ConnInfo, dbs: &[&str]) -> ShujingApp {
             ..Default::default()
         },
     );
-    app.conns = vec![target, mysql];
+    app.conns = std::rc::Rc::new(vec![target, mysql]);
     app
 }
 
@@ -3354,7 +3423,7 @@ fn cmd_t_on_console_tab_does_not_inherit_middleware_conn() {
                     test_app(vec![stub_tab("campaign_report", "campaign_report")], 0)
                 } else {
                     let mut app = test_app(vec![], 0);
-                    app.conns.push(conn_of("mw", "中间件", ty));
+                    push_conn(&mut app, conn_of("mw", "中间件", ty));
                     app.tabs.push(Tab {
                         id: "mwtab".into(),
                         title: "控制台".into(),
@@ -3404,7 +3473,7 @@ fn query_tab_never_binds_middleware_conn() {
         .enumerate()
     {
         let mut app = test_app(vec![], 0);
-        app.conns.push(conn_of(&format!("mw{i}"), "中间件", ty));
+        push_conn(&mut app, conn_of(&format!("mw{i}"), "中间件", ty));
         let mw = format!("mw{i}");
         app.open_query_tab(Some(mw.clone()));
         app.insert_name_to_query(&mw, "t");
@@ -3488,7 +3557,7 @@ fn schema_diff_target_defaults_to_other_conn_and_guards_run() {
 fn diff_allows_same_connection_other_table() {
     // 只有源连接一个(有表结构/有 SQL 执行面):默认目标落到源连接自己
     let mut app = test_app(vec![], 0);
-    app.conns.retain(|c| c.id == "c1");
+    retain_conn(&mut app, |c| c.id == "c1");
 
     // 结构对比
     app.open_schema_diff("c1", Some("shop"), "users");
@@ -3513,7 +3582,7 @@ fn diff_allows_same_connection_other_table() {
 
     // 数据对比:同口径
     let mut app = test_app(vec![], 0);
-    app.conns.retain(|c| c.id == "c1");
+    retain_conn(&mut app, |c| c.id == "c1");
     app.open_data_diff("c1", Some("shop"), "users");
     assert_eq!(app.data_diff.as_ref().unwrap().dst_conn, "c1");
     app.run_data_diff();
@@ -4093,7 +4162,7 @@ fn query_conn_dropdown_lists_only_query_surfaces() {
         }],
         0,
     );
-    app.conns = vec![
+    app.conns = std::rc::Rc::new(vec![
         app.conns[0].clone(),
         conn_of("k1", "Kafka·本地", T::Kafka),
         conn_of("v1", "Consul·本地", T::Consul),
@@ -4101,7 +4170,7 @@ fn query_conn_dropdown_lists_only_query_surfaces() {
         conn_of("m1", "MQTT·本地", T::Mqtt),
         conn_of("g1", "MongoDB·shop", T::Mongo),
         conn_of("r1", "Redis·本地", T::Redis),
-    ];
+    ]);
     let cell = std::cell::RefCell::new(app);
     let setup_done = std::cell::Cell::new(false);
     // Rc<Cell>:闭包拿的是同一个开关(Cell::clone 是拷贝值,各改各的)
@@ -4234,14 +4303,16 @@ fn global_search_lists_only_sql_conns() {
     let mut app = test_app(vec![], 0);
     for (i, ty) in [T::Kafka, T::Mongo].into_iter().enumerate() {
         let c = conn_of(&format!("x{i}"), "占位", ty);
-        app.conns.push(c.clone());
+        push_conn(&mut app, c.clone());
         app.trees.insert(c.id.clone(), ConnTree { online: true, ..Default::default() });
     }
     // 连接名要可读:直接改
     for (id, name) in [("x0", "Kafka·本地"), ("x1", "MongoDB·shop")] {
-        if let Some(c) = app.conns.iter_mut().find(|c| c.id == id) {
+        let mut v = (*app.conns).clone();
+        if let Some(c) = v.iter_mut().find(|c| c.id == id) {
             c.name = name.into();
         }
+        app.conns = std::rc::Rc::new(v);
     }
     app.global_search = Some(crate::app::GlobalSearchState {
         conn_id: String::new(),
@@ -4309,7 +4380,7 @@ fn diff_entry_gates_and_target_lists() {
     // (a) 中间件上下文:三个入口都只弹说明,不开弹窗
     {
         let mut app = test_app(vec![], 0);
-        app.conns.push(conn_of("mw", "Kafka·本地", shujing_core::DbType::Kafka));
+        push_conn(&mut app, conn_of("mw", "Kafka·本地", shujing_core::DbType::Kafka));
         // 只有中间件连接在线:顶栏的传输/对比上下文会回退到"第一个在线连接",
         // 此前这正是走进死胡同的路径——开出 Kafka→Kafka 传输弹窗,点开始才报错
         app.trees.clear();
@@ -4398,8 +4469,8 @@ fn diff_entry_gates_and_target_lists() {
     ];
     for (name, open_modal, sel_id, want, gone) in cases {
         let mut app = test_app(vec![], 0);
-        app.conns.push(m2.clone());
-        app.conns.push(k1.clone());
+        push_conn(&mut app, m2.clone());
+        push_conn(&mut app, k1.clone());
         open_modal(&mut app);
         let cell = std::cell::RefCell::new(app);
         let setup_done = std::cell::Cell::new(false);
@@ -15495,7 +15566,11 @@ fn toolbox_ts_zone_conversion() {
 fn sidebar_grid_app() -> ShujingApp {
     let mut app = test_app(vec![stub_tab("not_in_tree", "not_in_tree")], 0);
     app.toolbox_open = true;
-    app.conns[0].group = Some("本地测试".into());
+    {
+        let mut v = (*app.conns).clone();
+        v[0].group = Some("本地测试".into());
+        app.conns = std::rc::Rc::new(v);
+    }
     if let Some(t) = app.trees.get_mut("c1") {
         t.groups_open.insert("dramato|view".into(), true);
         t.groups_open.insert("dramato|prog".into(), true);
@@ -15503,7 +15578,7 @@ fn sidebar_grid_app() -> ShujingApp {
     let mut c3 = app.conns[0].clone();
     c3.id = "c3".into();
     c3.name = "MySQL·shop".into();
-    app.conns.push(c3);
+    push_conn(&mut app, c3);
     app.trees.insert(
         "c3".into(),
         ConnTree {

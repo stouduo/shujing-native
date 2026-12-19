@@ -384,7 +384,7 @@ pub fn draw_command_palette(app: &mut ShujingApp, ctx: &egui::Context) {
 
     let mut entries: Vec<Entry> = Vec::new();
     // 连接:在线给「断开」,离线给「连接」;副文本带类型与地址供过滤
-    for c in &app.conns {
+    for c in app.conns.iter() {
         let online = app.trees.get(&c.id).map(|t| t.online).unwrap_or(false);
         let label = if online {
             ui_kit::tf!("Disconnect {}", "断开 {}", c.name)

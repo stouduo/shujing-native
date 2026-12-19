@@ -4948,14 +4948,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
         }
         TabAction::ExportCsv { tab_id } => {
             if let Some(t) = app.table_tab(&tab_id) {
-                match export_csv_to_file(t) {
-                    Ok(Some(path)) => {
-                        let msg = ui_kit::tf!("Exported to {path}", "已导出到 {path}");
-                        app.toast_error(msg);
-                    }
-                    Ok(None) => {}
-                    Err(e) => app.toast_error(e),
-                }
+                export_csv_bg(&t.columns, &t.rows, app.event_tx.clone());
             }
         }
         TabAction::ExportSql { tab_id } => {
@@ -5714,23 +5707,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
                 return;
             }
             let default_name = format!("query-results-{}.json", q.active_set + 1);
-            let Some(path) = rfd::FileDialog::new()
-                .set_file_name(&default_name)
-                .add_filter("JSON", &["json"])
-                .save_file()
-            else {
-                return;
-            };
-            let json = export_rows_json(&r.columns, &r.rows);
-            match std::fs::write(&path, json) {
-                Ok(_) => {
-                    let msg = ui_kit::tf!("Exported to {}", "已导出到 {}", path.display());
-                    app.toast_error(msg);
-                }
-                Err(e) => {
-                    app.toast_error(format!("{}: {e}", ui_kit::t!("Write failed", "写入失败")))
-                }
-            }
+            export_json_bg(&r.columns, &r.rows, &default_name, app.event_tx.clone());
         }
         TabAction::ExportQueryCsv { tab_id } => {
             let Some(tab) = app.tabs.iter().find(|t| t.id == tab_id) else {
@@ -5745,14 +5722,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
             if r.columns.is_empty() {
                 return;
             }
-            match export_csv_with_dialog(&r.columns, &r.rows) {
-                Ok(Some(path)) => {
-                    let msg = ui_kit::tf!("Exported to {path}", "已导出到 {path}");
-                    app.toast_error(msg);
-                }
-                Ok(None) => {}
-                Err(e) => app.toast_error(e),
-            }
+            export_csv_bg(&r.columns, &r.rows, app.event_tx.clone());
         }
         TabAction::RedisLoadMore { tab_id, key } => app.redis_fetch_detail_more(&tab_id, &key),
         TabAction::DeleteRows { tab_id, ris } => {
@@ -5878,25 +5848,63 @@ pub fn export_rows_csv_to<R: RowAccess + ?Sized>(
     Ok(path.display().to_string())
 }
 
-/// 带保存对话框的导出:用户取消返回 Ok(None)(不算错误,不弹 toast)。
-/// 此前直接写临时目录,用户连文件去哪了都不知道
-pub fn export_csv_with_dialog<R: RowAccess + ?Sized>(
+/// 后台导出公共尾:拼串+写盘+回报事件全在后台线程。UI 线程只付一次
+/// RowStore 克隆过桥(memcpy,几 ms)——此前 MB 级 JSON/CSV 的格式化与
+/// 写盘都在 UI 线程,大结果导出时整帧卡住
+pub fn export_bg_write<R: RowAccess + Clone + Send + 'static>(
+    columns: Vec<String>,
+    rows: R,
+    path: std::path::PathBuf,
+    as_json: bool,
+    tx: std::sync::mpsc::Sender<BgEvent>,
+) {
+    crate::net::spawn(async move {
+        let result = if as_json {
+            let json = export_rows_json(&columns, &rows);
+            std::fs::write(&path, json)
+                .map(|_| path.display().to_string())
+                .map_err(|e| ui_kit::tf!("Export failed: {e}", "导出失败: {e}"))
+        } else {
+            export_rows_csv_to(&columns, &rows, &path)
+        };
+        let _ = tx.send(BgEvent::ExportDone { result });
+    });
+}
+
+/// 带保存对话框的后台 CSV 导出:对话框必须在 UI 线程弹,拿到路径后
+/// 数据克隆过桥、拼串写盘全部后台。返回 false = 用户取消(不提示)
+pub fn export_csv_bg<R: RowAccess + Clone + Send + 'static>(
     columns: &[String],
     rows: &R,
-) -> Result<Option<String>, String> {
+    tx: std::sync::mpsc::Sender<BgEvent>,
+) -> bool {
     let Some(path) = rfd::FileDialog::new()
         .set_file_name("export.csv")
         .add_filter("CSV", &["csv"])
         .save_file()
     else {
-        return Ok(None);
+        return false;
     };
-    export_rows_csv_to(columns, rows, &path).map(Some)
+    export_bg_write(columns.to_vec(), rows.clone(), path, false, tx);
+    true
 }
 
-/// 导出表页当前结果(带保存对话框)
-pub fn export_csv_to_file(tab: &TableTab) -> Result<Option<String>, String> {
-    export_csv_with_dialog(&tab.columns, &tab.rows)
+/// 带保存对话框的后台 JSON 导出(查询结果集用,文件名带结果集序号)
+pub fn export_json_bg<R: RowAccess + Clone + Send + 'static>(
+    columns: &[String],
+    rows: &R,
+    default_name: &str,
+    tx: std::sync::mpsc::Sender<BgEvent>,
+) -> bool {
+    let Some(path) = rfd::FileDialog::new()
+        .set_file_name(default_name)
+        .add_filter("JSON", &["json"])
+        .save_file()
+    else {
+        return false;
+    };
+    export_bg_write(columns.to_vec(), rows.clone(), path, true, tx);
+    true
 }
 
 // ---------------------------------------------------------------- 连接弹窗
@@ -6533,9 +6541,9 @@ impl eframe::App for ShujingApp {
         }
         if !self.auto_connect_done {
             self.auto_connect_done = true;
-            let conns = self.conns.clone();
-            for c in conns {
-                self.toggle_connect(&c);
+            let conns = std::rc::Rc::clone(&self.conns);
+            for c in conns.iter() {
+                self.toggle_connect(c);
             }
         }
         if !self.update_check_done {
@@ -6962,7 +6970,7 @@ impl eframe::App for ShujingApp {
             match action {
                 Some(ConnAction::Save(info)) => match self.service.save_connection(info.clone()) {
                     Ok(conns) => {
-                        self.conns = conns;
+                        self.conns = std::rc::Rc::new(conns);
                         self.conn_modal = None;
                     }
                     Err(e) => {
