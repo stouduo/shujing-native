@@ -178,6 +178,18 @@ pub fn export_parquet(
     rows: &[Vec<Option<String>>],
     path: &Path,
 ) -> Result<u64, String> {
+    export_parquet_from(columns, rows, path)
+}
+
+// 大文本列的值和非空标记仅在当前行组内有效。
+const EXPORT_GROUP_ROWS: usize = 8192;
+
+/// 类型推断扫描整列，后续所有行组使用同一份 schema。
+pub fn export_parquet_from<R: crate::RowAccess + ?Sized>(
+    columns: &[String],
+    rows: &R,
+    path: &Path,
+) -> Result<u64, String> {
     use parquet::basic::{Repetition, Type as PType};
     use parquet::data_type::{ByteArray, ByteArrayType, DoubleType, Int32Type, Int64Type};
     use parquet::file::properties::WriterProperties;
@@ -192,13 +204,13 @@ pub fn export_parquet(
         Str,
     }
 
-    let infer_kind = |vals: Vec<Option<&String>>| -> ColKind {
+    let n = rows.row_count();
+
+    let infer_kind = |ci| -> ColKind {
         let mut kind = ColKind::I32;
-        for v in vals.into_iter().flatten() {
+        for v in (0..n).filter_map(|r| rows.cell_str(r, ci)) {
+            // 空字符串是有效值，不能跳过，否则非空标记与数值列长度不一致。
             let t = v.trim();
-            if t.is_empty() {
-                continue;
-            }
             let next = match kind {
                 ColKind::I32 => {
                     if t.parse::<i32>().is_ok() {
@@ -237,15 +249,7 @@ pub fn export_parquet(
         kind
     };
 
-    let kinds: Vec<ColKind> = (0..columns.len())
-        .map(|ci| {
-            infer_kind(
-                rows.iter()
-                    .map(|r| r.get(ci).and_then(|c| c.as_ref()))
-                    .collect(),
-            )
-        })
-        .collect();
+    let kinds: Vec<ColKind> = (0..columns.len()).map(infer_kind).collect();
 
     let mut fields: Vec<std::sync::Arc<SchemaType>> = Vec::new();
     for (i, name) in columns.iter().enumerate() {
@@ -278,73 +282,46 @@ pub fn export_parquet(
         std::sync::Arc::new(props),
     )
     .map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
-    let mut rg = writer
-        .next_row_group()
-        .map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
+    // 空表也保留一个空行组，和之前的文件布局一致。
+    for start in (0..n.max(1)).step_by(EXPORT_GROUP_ROWS) {
+        let end = (start + EXPORT_GROUP_ROWS).min(n);
+        let values = |ci| (start..end).filter_map(move |r| rows.cell_str(r, ci));
+        let mut rg = writer
+            .next_row_group()
+            .map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
 
-    let n = rows.len();
-    for (ci, col_name) in columns.iter().enumerate() {
-        let mut col = rg
-            .next_column()
-            .map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?
-            .ok_or_else(|| i18n::tf!("Parquet column missing: {col_name}", "Parquet 列缺失: {col_name}"))?;
-        let def: Vec<i16> = rows.iter().map(|r| if r.get(ci).and_then(|c| c.as_ref()).is_some() { 1i16 } else { 0i16 }).collect();
-        match kinds[ci] {
-            ColKind::I32 => {
-                let vals: Vec<i32> = rows
-                    .iter()
-                    .filter_map(|r| match r.get(ci).and_then(|c| c.as_ref()) {
-                        Some(v) => v.trim().parse::<i32>().ok(),
-                        None => None,
-                    })
-                    .collect();
-                col.typed::<Int32Type>()
-                    .write_batch(&vals, Some(&def), None)
-                    .map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
-                col.close().map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
+        for (ci, col_name) in columns.iter().enumerate() {
+            let mut col = rg
+                .next_column()
+                .map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?
+                .ok_or_else(|| i18n::tf!("Parquet column missing: {col_name}", "Parquet 列缺失: {col_name}"))?;
+            let def: Vec<i16> = (start..end)
+                .map(|r| i16::from(rows.cell_str(r, ci).is_some()))
+                .collect();
+            // 类型已由上面的完整扫描确认。解析失败要报错，不能漏掉非 NULL 值。
+            macro_rules! write_numbers {
+                ($rust:ty, $parquet:ty) => {{
+                    let vals = values(ci)
+                        .map(|v| v.trim().parse::<$rust>())
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|e| e.to_string())?;
+                    col.typed::<$parquet>().write_batch(&vals, Some(&def), None)
+                }};
             }
-            ColKind::I64 => {
-                let vals: Vec<i64> = rows
-                    .iter()
-                    .filter_map(|r| match r.get(ci).and_then(|c| c.as_ref()) {
-                        Some(v) => v.trim().parse::<i64>().ok(),
-                        None => None,
-                    })
-                    .collect();
-                col.typed::<Int64Type>()
-                    .write_batch(&vals, Some(&def), None)
-                    .map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
-                col.close().map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
+            match kinds[ci] {
+                ColKind::I32 => write_numbers!(i32, Int32Type),
+                ColKind::I64 => write_numbers!(i64, Int64Type),
+                ColKind::F64 => write_numbers!(f64, DoubleType),
+                ColKind::Str => {
+                    let vals: Vec<_> = values(ci).map(ByteArray::from).collect();
+                    col.typed::<ByteArrayType>().write_batch(&vals, Some(&def), None)
+                }
             }
-            ColKind::F64 => {
-                let vals: Vec<f64> = rows
-                    .iter()
-                    .filter_map(|r| match r.get(ci).and_then(|c| c.as_ref()) {
-                        Some(v) => v.trim().parse::<f64>().ok(),
-                        None => None,
-                    })
-                    .collect();
-                col.typed::<DoubleType>()
-                    .write_batch(&vals, Some(&def), None)
-                    .map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
-                col.close().map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
-            }
-            ColKind::Str => {
-                let vals: Vec<ByteArray> = rows
-                    .iter()
-                    .filter_map(|r| match r.get(ci).and_then(|c| c.as_ref()) {
-                        Some(v) => Some(ByteArray::from(v.clone().into_bytes())),
-                        None => None,
-                    })
-                    .collect();
-                col.typed::<ByteArrayType>()
-                    .write_batch(&vals, Some(&def), None)
-                    .map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
-                col.close().map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
-            }
+            .map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
+            col.close().map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
         }
+        rg.close().map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
     }
-    let _ = rg.close();
     writer
         .close()
         .map_err(|e| i18n::tf!("Parquet write failed: {e}", "Parquet 写入失败: {e}"))?;
@@ -353,6 +330,31 @@ pub fn export_parquet(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn export_preserves_types_across_groups_and_empty_tables() {
+        let path = std::env::temp_dir().join(format!("sj-groups-{}.parquet", std::process::id()));
+        let columns = ["n".to_owned(), "text".to_owned(), "nulls".to_owned()];
+        let mut rows = crate::RowStore::new();
+        export_parquet_from(&columns, &rows, &path).unwrap();
+        let empty = preview(&path, 10).unwrap();
+        assert_eq!(empty.total_rows, 0);
+        assert_eq!(empty.columns, columns);
+        for _ in 0..EXPORT_GROUP_ROWS {
+            rows.push_row([Some("1"), Some("42"), None]);
+        }
+        rows.push_row([Some("3000000000"), Some(""), None]);
+        rows.push_row([None, Some("最后一行"), None]);
+        export_parquet_from(&columns, &rows, &path).unwrap();
+        let data = preview(&path, rows.len()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(data.row_groups, 2);
+        assert_eq!(data.column_types, ["bigint", "string", "int"]);
+        assert_eq!(data.rows.len(), rows.len());
+        assert_eq!(data.rows[EXPORT_GROUP_ROWS - 1][1].as_deref(), Some("42"));
+        assert_eq!(data.rows[EXPORT_GROUP_ROWS], [Some("3000000000".into()), Some("".into()), None]);
+        assert_eq!(data.rows[EXPORT_GROUP_ROWS + 1], [None, Some("最后一行".into()), None]);
+    }
+
     /// 导出→预览往返:列类型要标出来(int/double/string);字符串列带 UTF8 注解
     #[test]
     fn preview_reports_column_types_roundtrip() {

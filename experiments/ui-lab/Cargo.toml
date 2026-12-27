@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "shujing-ui-lab"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+libc = { version = "0.2", optional = true }
+shujing-core = { path = "../../crates/core", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+rusqlite = { version = "0.33", features = ["bundled"] }
+tempfile = "3"
+cpui = { version = "=0.4.3", optional = true }
+gpui = { version = "=0.2.2", default-features = false, features = ["runtime_shaders"], optional = true }
+unicode-segmentation = "1.12"
+
+[[bin]]
+name = "shujing-cpui"
+path = "src/bin/cpui.rs"
+required-features = ["cpui"]
+
+[[bin]]
+name = "shujing-gpui"
+path = "src/bin/gpui.rs"
+required-features = ["gpui"]
+
+[profile.release]
+strip = true
+opt-level = 2
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[features]
+# Native benchmark hooks are excluded from both packaged applications.
+profile-ui = ["dep:libc"]

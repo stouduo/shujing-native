@@ -12,9 +12,38 @@ pub fn export_xlsx(
     rows: &[Vec<Option<String>>],
     path: &str,
 ) -> Result<(), String> {
+    export_xlsx_from(columns, rows, path)
+}
+
+/// 直接从原始行存储写入工作表，保留不等长行和精度规则。
+pub fn export_xlsx_from<R: crate::RowAccess + ?Sized>(
+    columns: &[String],
+    rows: &R,
+    path: impl AsRef<std::path::Path>,
+) -> Result<(), String> {
+    // 该版本写工作表临时文件失败时可能 panic，转为可由 UI 展示的导出错误。
+    let path = path.as_ref();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        write_sheet(columns, rows, path)
+    }))
+    .map_err(|_| {
+        i18n::t!(
+            "Excel export interrupted. Check temporary space and file permissions.",
+            "Excel 导出中断，请检查临时目录空间和文件权限。"
+        )
+        .to_string()
+    })?
+}
+
+fn write_sheet<R: crate::RowAccess + ?Sized>(
+    columns: &[String],
+    rows: &R,
+    path: &std::path::Path,
+) -> Result<(), String> {
     use rust_xlsxwriter::{Format, Workbook};
     let mut wb = Workbook::new();
-    let sheet = wb.add_worksheet();
+    // 严格按行向前写。已完成的行落到匿名临时文件，文本内联，不维护全表字符串字典。
+    let sheet = wb.add_worksheet_with_constant_memory();
     sheet.set_name("Sheet1").map_err(es)?;
     let head_fmt = Format::new().set_bold();
     for (c, name) in columns.iter().enumerate() {
@@ -22,9 +51,9 @@ pub fn export_xlsx(
             .write_with_format(0, c as u16, name, &head_fmt)
             .map_err(es)?;
     }
-    for (r, row) in rows.iter().enumerate() {
-        for (c, v) in row.iter().enumerate() {
-            let Some(v) = v else { continue };
+    for r in 0..rows.row_count() {
+        for c in 0..rows.row_len(r) {
+            let Some(v) = rows.cell_str(r, c) else { continue };
             if numeric_roundtrip(v) {
                 sheet
                     .write_number(r as u32 + 1, c as u16, v.parse::<f64>().unwrap())

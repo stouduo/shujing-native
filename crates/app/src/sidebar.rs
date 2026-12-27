@@ -6,7 +6,7 @@ use ui_kit::theme::RespTip;
 use crate::app::{BgEvent, ConnModal, ShujingApp, TabKind};
 use crate::net;
 use crate::{icons, theme};
-use egui::{Align, Color32, Layout, RichText, Sense, Vec2};
+use egui::{Color32, RichText, Sense, Vec2};
 
 // ---------------------------------------------------------------- 树网格
 
@@ -208,27 +208,6 @@ impl ShujingApp {
                     ],
                     egui::Stroke::new(1.0, theme::c().border),
                 );
-                // 底部渐隐:滚动内容在底缘淡出(评审:硬截断生硬,下方还有内容不可感知)
-                let p = theme::c();
-                let fade_h = 26.0;
-                let bands = 6;
-                for i in 0..bands {
-                    let a = (i as f32 / bands as f32) * 210.0;
-                    let band = egui::Rect::from_min_max(
-                        egui::pos2(r.left(), r.bottom() - fade_h * (i + 1) as f32 / bands as f32),
-                        egui::pos2(r.right(), r.bottom() - fade_h * i as f32 / bands as f32),
-                    );
-                    ui.painter().rect_filled(
-                        band,
-                        0,
-                        egui::Color32::from_rgba_premultiplied(
-                            (p.panel.r() as f32 * a / 255.0) as u8,
-                            (p.panel.g() as f32 * a / 255.0) as u8,
-                            (p.panel.b() as f32 * a / 255.0) as u8,
-                            a as u8,
-                        ),
-                    );
-                }
             });
     }
 
@@ -312,23 +291,26 @@ impl ShujingApp {
         let p = theme::c();
         let w = ui.available_width();
 
-        // 表搜索(原型常驻)
-        theme::search_box(
+        // 改关键词时从顶部展示结果。
+        let search = theme::search_box(
             ui,
             "side-table-search",
             &mut self.table_filter,
-            ui_kit::t!("Search tables", "搜索表"),
+            ui_kit::t!("Search objects", "搜索表、视图和程序对象"),
             w,
         );
         ui.add_space(6.0);
 
         // 底部栏(版本+主题)固定高度,滚动区让出空间
         let bottom_bar_h = 30.0;
-        egui::ScrollArea::vertical()
+        let mut scroll = egui::ScrollArea::vertical()
             .id_salt("sidebar-scroll")
             .auto_shrink([false, false])
-            .max_height((ui.available_height() - bottom_bar_h).max(40.0))
-            .show(ui, |ui| {
+            .max_height((ui.available_height() - bottom_bar_h).max(40.0));
+        if search.changed() {
+            scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        let output = scroll.show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let _ = ctx;
 
@@ -535,7 +517,7 @@ impl ShujingApp {
                 // 本帧行矩形表:拖拽落位按松手坐标在此表内找目标行
                 ui.memory_mut(|m| {
                     m.data
-                        .insert_temp(egui::Id::new("conn-drag-rects"), conn_rects.clone())
+                        .insert_temp(egui::Id::new("conn-drag-rects"), conn_rects)
                 });
                 if self.conns.is_empty() {
                     ui.add_space(20.0);
@@ -549,6 +531,16 @@ impl ShujingApp {
                     );
                 }
             });
+
+        // 只有下方仍有内容时才提示可滚动，渐隐不能覆盖固定版本栏。
+        let r = output.inner_rect;
+        if output.state.offset.y + r.height() + 1.0 < output.content_size.y {
+            for i in 0..8 {
+                let y = r.bottom() - 2.0 * i as f32;
+                let band = egui::Rect::from_x_y_ranges(r.x_range(), y - 2.0..=y);
+                ui.painter().rect_filled(band, 0, theme::tint(p.panel, (8 - i) * 24));
+            }
+        }
 
         // 底部栏:版本号(有新版时变成可点的下载入口)。外观切换只在顶部工具栏
         ui.add_space(3.0);
@@ -744,7 +736,7 @@ impl ShujingApp {
                         let _ = tx.send(BgEvent::TablesLoaded {
                             conn_id: cid,
                             database: Some(db),
-                            tables: tables.unwrap_or_default(),
+                            tables: crate::app::DbObjects::prepare(tables.unwrap_or_default()).await,
                         });
                     }
                 });
@@ -900,194 +892,133 @@ impl ShujingApp {
         }
     }
 
-    /// 侧栏树可见行判定(表 + 中间件控制台伪条目);视图/程序对象走各自分组。
-    /// 此前同一长谓词在 draw_tree 里抄了三遍
-    fn is_tree_row(m: &shujing_core::TableMeta) -> bool {
-        m.kind == "table"
-            || m.kind.starts_with("redis-db:")
-            || m.kind.starts_with("kafka-console:")
-            || m.kind.starts_with("rabbit-console:")
-            || m.kind.starts_with("mqtt-console")
-            || m.kind.starts_with("kv-console:")
-    }
-
-    /// 连接下的库/表子树。`depth` 是连接行的深度(未分组 0 / 分组内 1):
-    /// 库头 = depth+1,表行与对象组 = depth+2,组里的视图/程序对象 = depth+3
+    /// 连接下的库/表子树。深度从连接行起算，库头 +1、表和分组 +2、组内对象 +3。
     fn draw_tree(&mut self, ui: &mut egui::Ui, conn_id: &str, online: bool, depth: u8) {
-        if !online {
-            return;
-        }
-        // 只克隆轻量字段。此前整棵 tables_by_db 深克隆(每个库的全部表元数据),
-        // 千表库下每帧几千次分配;展开库的行数据按需收集(名/类/属主三元组)
-        let Some((mut databases, expanded, loading)) = self.trees.get(conn_id).map(|t| {
-            (
-                t.databases.clone(),
-                t.expanded_db.clone(),
-                t.loading,
-            )
-        }) else {
+        let Some(tree) = self.trees.get(conn_id).filter(|_| online) else {
             return;
         };
-        // 库筛选:只显示勾选的库
-        if let Some(visible) = self
-            .trees
-            .get(conn_id)
-            .and_then(|t| t.visible_dbs.clone())
-        {
+        let mut databases = tree.databases.clone();
+        if let Some(visible) = &tree.visible_dbs {
             databases.retain(|db| visible.contains(db));
         }
+        let expanded = tree.expanded_db.clone();
+        let loading = tree.loading;
         let filter = self.table_filter.to_lowercase();
-        let searching = !filter.is_empty();
-
-        if searching {
-            // 搜索:跨库收集匹配 (库, 名, 类),借树只读收集、画行可变,两段分开
-            let mut matched: Vec<(String, String, String)> = Vec::new();
-            for db in &databases {
-                if let Some(tables) = self
-                    .trees
-                    .get(conn_id)
-                    .and_then(|t| t.tables_by_db.get(db))
-                {
-                    for m in tables {
-                        if m.name.to_lowercase().contains(&filter) {
-                            matched.push((db.clone(), m.name.clone(), m.kind.clone()));
-                        }
-                    }
-                }
+        let mut matched = false;
+        let mut unloaded = false;
+        for db in databases {
+            if filter.is_empty() && expanded.as_ref() != Some(&db) {
+                ui.push_id(("dbcol", conn_id, &db), |ui| {
+                    self.draw_db_collapsed(ui, conn_id, &db, depth + 1);
+                });
+                continue;
             }
-            let shown = matched.len();
-            let mut idx = 0usize;
-            while idx < matched.len() {
-                let db = matched[idx].0.clone();
+            // 克隆快照句柄，点击事件可修改树，当前帧行下标始终对应原快照。
+            let objects = self.trees.get(conn_id).and_then(|t| t.tables_by_db.get(&db)).cloned();
+            if !filter.is_empty() {
+                let Some(objects) = objects else {
+                    unloaded = true;
+                    continue;
+                };
+                let hits = objects.search(&filter);
+                if hits.is_empty() {
+                    continue;
+                }
+                matched = true;
                 ui.add_space(2.0);
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::hover());
                 self.note_row("searchdb", depth + 1, rect);
-                let db_str = db.clone();
-                ui.painter().text(
-                    egui::pos2(rect.left() + tree_text(depth + 1), rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    db_str,
-                    egui::FontId::proportional(theme::fs_px(12.0)),
-                    theme::c().muted,
+                let start = rect.left() + tree_text(depth + 1);
+                let p = theme::c();
+                let count = ui.painter().text(
+                    egui::pos2(rect.right() - 4.0, rect.center().y),
+                    egui::Align2::RIGHT_CENTER, hits.len().to_string(), theme::mono(11.0), p.muted,
                 );
-                while idx < matched.len() && matched[idx].0 == db {
-                    let (_, name, kind) = matched[idx].clone();
-                    ui.push_id(("tblrow", conn_id, &db, &name), |ui| {
-                        self.draw_table_row(ui, conn_id, &db, &name, &kind, depth + 2);
+                let g = icons::text_galley(
+                    ui.painter(), &db, egui::FontId::proportional(theme::fs_px(12.0)),
+                    Color32::PLACEHOLDER, count.left() - start - 8.0,
+                );
+                ui.painter().galley(
+                    egui::pos2(start, rect.center().y - g.size().y / 2.0), g, p.text2,
+                );
+                self.draw_objects(ui, conn_id, &db, &objects, &hits, depth + 2);
+                continue;
+            }
+            let count = objects.as_ref().map_or(0, |o| o.tables().len());
+            ui.push_id(("dbhdr", conn_id, &db), |ui| {
+                self.draw_db_header(ui, conn_id, &db, loading, count, depth + 1);
+            });
+            if let Some(objects) = objects {
+                self.draw_objects(ui, conn_id, &db, &objects, objects.tables(), depth + 2);
+                for (group, label, indices) in [
+                    ("view", ui_kit::t!("Views", "视图"), objects.views()),
+                    ("prog", ui_kit::t!("Program Objects", "程序对象"), objects.programs()),
+                ] {
+                    if indices.is_empty() {
+                        continue;
+                    }
+                    let key = format!("{db}|{group}");
+                    let open = self.trees.get(conn_id)
+                        .and_then(|t| t.groups_open.get(&key)).copied().unwrap_or(false);
+                    ui.push_id(("grp", conn_id, &key), |ui| {
+                        self.draw_group_header(ui, conn_id, &key, label, indices.len(), open, depth + 2);
                     });
-                    idx += 1;
+                    if open {
+                        self.draw_objects(ui, conn_id, &db, &objects, indices, depth + 3);
+                    }
                 }
             }
-            if shown == 0 {
-                ui.add_space(8.0);
-                // 未展开的库表清单未加载,搜索够不到:明示而不是谎报"无匹配"
-                let unloaded = databases.iter().any(|d| {
-                    self.trees
-                        .get(conn_id)
-                        .map(|t| !t.tables_by_db.contains_key(d))
-                        .unwrap_or(false)
-                });
-                let hint = if unloaded {
-                    ui_kit::t!(
-                        "No matching tables (only loaded databases are searched; expand other databases in the tree to widen the search)",
-                        "无匹配表(仅搜索已加载的库;在树中展开其余库可扩大范围)"
-                    )
-                } else {
-                    ui_kit::t!("No matching tables", "无匹配表")
-                };
-                ui.label(RichText::new(hint).size(theme::fs_px(12.0)).color(theme::c().muted));
-            }
-            return;
+            ui.add_space(6.0);
         }
-
-        for db in databases {
-            let is_open = expanded.as_deref() == Some(db.as_str());
-            if is_open {
-                // 展开库的行数据:(名, 类, 属主)。只收集这一个库,其余库只画收起行
-                let entries: Vec<(String, String, Option<String>)> = self
-                    .trees
-                    .get(conn_id)
-                    .and_then(|t| t.tables_by_db.get(&db))
-                    .map(|tables| {
-                        tables
-                            .iter()
-                            .map(|m| (m.name.clone(), m.kind.clone(), m.owner.clone()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let table_count = entries.iter().filter(|(_, k, _)| Self::is_tree_row_kind(k)).count();
-                ui.push_id(("dbhdr", conn_id, &db), |ui| {
-                self.draw_db_header(ui, conn_id, &db, loading, table_count, depth + 1);
-            });
-                for (name, kind, _) in &entries {
-                    if Self::is_tree_row_kind(kind) {
-                        ui.push_id(("tblrow", conn_id, &db, name), |ui| {
-                                    self.draw_table_row(ui, conn_id, &db, name, kind, depth + 2);
-                                });
-                    }
-                }
-                let view_open_key = format!("{db}|view");
-                let prog_open_key = format!("{db}|prog");
-                let views: Vec<&(String, String, Option<String>)> = entries
-                    .iter()
-                    .filter(|(_, k, _)| k == "view")
-                    .collect();
-                if !views.is_empty() {
-                    let open = self
-                        .trees
-                        .get(conn_id)
-                        .and_then(|t| t.groups_open.get(&view_open_key).copied())
-                        .unwrap_or(false);
-                    ui.push_id(("grp", conn_id, &view_open_key), |ui| {
-                    self.draw_group_header(ui, conn_id, &view_open_key, ui_kit::t!("Views", "视图"), views.len(), open, depth + 2);
-                });
-                    if open {
-                        for (name, kind, _) in views {
-                            ui.push_id(("tblrow", conn_id, &db, name), |ui| {
-                                self.draw_table_row(ui, conn_id, &db, name, kind, depth + 3);
-                            });
-                        }
-                    }
-                }
-                let progs: Vec<&(String, String, Option<String>)> = entries
-                    .iter()
-                    .filter(|(_, k, _)| matches!(k.as_str(), "trigger" | "function" | "procedure"))
-                    .collect();
-                if !progs.is_empty() {
-                    let open = self
-                        .trees
-                        .get(conn_id)
-                        .and_then(|t| t.groups_open.get(&prog_open_key).copied())
-                        .unwrap_or(false);
-                    ui.push_id(("grp", conn_id, &prog_open_key), |ui| {
-                    self.draw_group_header(ui, conn_id, &prog_open_key, ui_kit::t!("Program Objects", "程序对象"), progs.len(), open, depth + 2);
-                });
-                    if open {
-                        for (name, kind, owner) in progs {
-                            ui.push_id(("progrow", conn_id, &db, name, kind), |ui| {
-                                self.draw_prog_row(ui, conn_id, &db, name, kind, owner.as_deref(), depth + 3);
-                            });
-                        }
-                    }
-                }
-                ui.add_space(6.0);
+        if !filter.is_empty() && !matched {
+            ui.add_space(8.0);
+            let hint = if unloaded {
+                ui_kit::t!(
+                    "No matches in loaded databases. Expand another database to search it.",
+                    "已加载的库中没有匹配项。展开其他库可继续搜索。"
+                )
             } else {
-                ui.push_id(("dbcol", conn_id, &db), |ui| {
-                self.draw_db_collapsed(ui, conn_id, &db, depth + 1);
-            });
-            }
+                ui_kit::t!("No matching objects", "没有匹配的对象")
+            };
+            ui.label(RichText::new(hint).size(theme::fs_px(12.0)).color(theme::c().muted));
         }
     }
 
-    /// is_tree_row 的字符串版(行数据已收集成 kind 字符串)
-    fn is_tree_row_kind(kind: &str) -> bool {
-        kind == "table"
-            || kind.starts_with("redis-db:")
-            || kind.starts_with("kafka-console:")
-            || kind.starts_with("rabbit-console:")
-            || kind.starts_with("mqtt-console")
-            || kind.starts_with("kv-console:")
+    /// 与工具箱和连接共用同一个滚动区，不能在组内嵌套 ScrollArea。
+    /// 跳过的行仍占据高度和自动 ID，滚动时后续行的按下/松开能命中同一控件。
+    fn draw_objects(
+        &mut self,
+        ui: &mut egui::Ui,
+        conn_id: &str,
+        db: &str,
+        objects: &crate::app::DbObjects,
+        indices: &[usize],
+        depth: u8,
+    ) {
+        debug_assert_eq!(ui.spacing().item_spacing.y, 0.0);
+        let h = theme::tree_row_h();
+        let top = ui.next_widget_position().y;
+        let clip = ui.clip_rect();
+        let first = (((clip.top() - top) / h).floor() as usize).saturating_sub(1).min(indices.len());
+        let end = (((clip.bottom() - top) / h).ceil() as usize).saturating_add(1).min(indices.len());
+        ui.add_space(first as f32 * h);
+        ui.skip_ahead_auto_ids(first);
+        for &index in &indices[first..end] {
+            let m = &objects.all()[index];
+            if crate::app::is_program(&m.kind) {
+                ui.push_id(("progrow", conn_id, db, &m.name, &m.kind), |ui| {
+                    self.draw_prog_row(ui, conn_id, db, &m.name, &m.kind, m.owner.as_deref(), depth);
+                });
+            } else {
+                ui.push_id(("tblrow", conn_id, db, &m.name), |ui| {
+                    self.draw_table_row(ui, conn_id, db, &m.name, &m.kind, depth);
+                });
+            }
+        }
+        let tail = indices.len() - end;
+        ui.add_space(tail as f32 * h);
+        ui.skip_ahead_auto_ids(tail);
     }
 
     /// 对象分组头(chevron + 标签 + 数量;程序对象组带"＋新建")
@@ -1252,6 +1183,10 @@ impl ShujingApp {
             // 右侧留给类型标签(最宽 PROC ≈22)+ 8px 边距 + 4px 间隔
             rect.width() - tree_text(depth) - 34.0,
         );
+        if icons::text_galley_elided(&g, name) {
+            resp.clone().tip(name.to_owned());
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
         // 程序对象行没有图标:文字直接落在自己深度的文字列
         ui.painter().galley(
             egui::pos2(rect.left() + tree_text(depth), rect.center().y - g.size().y / 2.0),
@@ -1524,14 +1459,7 @@ impl ShujingApp {
             .trees
             .get(conn_id)
             .and_then(|t| t.tables_by_db.get(db))
-            .map(|v| {
-                v.iter()
-                    .filter(|m| m.kind == "table" || m.kind.starts_with("redis-db:") || m.kind.starts_with("kafka-console:")
-                        || m.kind.starts_with("rabbit-console:")
-                        || m.kind.starts_with("mqtt-console")
-                        || m.kind.starts_with("kv-console:"))
-                    .count()
-            });
+            .map(|objects| objects.tables().len());
         if let Some(count) = count {
             let g = ui.painter().layout_no_wrap(
                 format!("{count}"),
@@ -1614,9 +1542,8 @@ impl ShujingApp {
         let p = theme::c();
         // 行类型由调用方带入(树收集时已带):此前每行每帧都在当前库的全部表里
         // 线性反查自己的元数据——N 张表 = 每帧 O(N²) 次字符串比较 + N 次 clone
-        let redis_kind = kind.to_string();
         // ── 中间件控制台伪条目分流(Rabbit/MQTT/KV 与 Kafka 同模板)──
-        if let Some(rest) = redis_kind.strip_prefix("rabbit-console:") {
+        if let Some(rest) = kind.strip_prefix("rabbit-console:") {
             let _ = rest;
             ui.push_id(("rabbitconsole", conn_id), |ui| {
                 let (rect, resp) = ui.allocate_exact_size(
@@ -1658,7 +1585,7 @@ impl ShujingApp {
             });
             return;
         }
-        if let Some(rest) = redis_kind.strip_prefix("mqtt-console") {
+        if let Some(rest) = kind.strip_prefix("mqtt-console") {
             let _ = rest;
             ui.push_id(("mqttconsole", conn_id), |ui| {
                 let (rect, resp) = ui.allocate_exact_size(
@@ -1700,7 +1627,7 @@ impl ShujingApp {
             });
             return;
         }
-        if let Some(rest) = redis_kind.strip_prefix("kv-console:") {
+        if let Some(rest) = kind.strip_prefix("kv-console:") {
             let _ = rest;
             ui.push_id(("kvconsole", conn_id), |ui| {
                 let (rect, resp) = ui.allocate_exact_size(
@@ -1742,7 +1669,7 @@ impl ShujingApp {
             });
             return;
         }
-        if let Some(rest) = redis_kind.strip_prefix("kafka-console:") {
+        if let Some(rest) = kind.strip_prefix("kafka-console:") {
             let _ = rest;
             ui.push_id(("kafkaconsole", conn_id), |ui| {
                 // Kafka 控制台行:主题图标+行文字,点击开控制台标签
@@ -1785,7 +1712,7 @@ impl ShujingApp {
             });
             return;
         }
-        if let Some(rest) = redis_kind.strip_prefix("redis-db:") {
+        if let Some(rest) = kind.strip_prefix("redis-db:") {
             let mut parts = rest.splitn(2, ':');
             let idx: u8 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
             let keys: u64 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -1795,7 +1722,7 @@ impl ShujingApp {
             });
             return;
         }
-        let is_view = redis_kind == "view";
+        let is_view = kind == "view";
         let active = self
             .active_tab_info()
             .map(|(c, t, d)| c == conn_id && t == name && d == Some(db))
@@ -1852,6 +1779,10 @@ impl ShujingApp {
             Color32::PLACEHOLDER,
             rect.width() - tree_text(depth) - 8.0,
         );
+        if icons::text_galley_elided(&g, name) {
+            resp.clone().tip(name.to_owned());
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
         ui.painter().galley(
             egui::pos2(rect.left() + tree_text(depth), rect.center().y - g.size().y / 2.0),
             g,
@@ -2262,7 +2193,7 @@ impl ShujingApp {
             let _ = tx.send(BgEvent::TablesLoaded {
                 conn_id: cid,
                 database: Some(db2),
-                tables: tables.unwrap_or_default(),
+                tables: crate::app::DbObjects::prepare(tables.unwrap_or_default()).await,
             });
         });
     }
@@ -2284,7 +2215,7 @@ impl ShujingApp {
             let _ = tx.send(BgEvent::TablesLoaded {
                 conn_id: cid,
                 database: Some(db),
-                tables: tables.unwrap_or_default(),
+                tables: crate::app::DbObjects::prepare(tables.unwrap_or_default()).await,
             });
         });
     }

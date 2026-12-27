@@ -50,6 +50,10 @@ duckdb = { version = "1.20001.0", features = ["bundled"] }
 # 官方插件资产 gzip 解压(批次127;纯 rust 后端)
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
+# Shujing's small Metal mesh upload patch, based on the locked upstream release.
+[patch.crates-io]
+egui-wgpu = { path = "vendor/egui-wgpu" }
+
 [profile.release]
 strip = true
 lto = true

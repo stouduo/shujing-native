@@ -1,0 +1,12 @@
+shujing-cpui [motion] scale=2 samples=240 advanced=240 last=558 hz=60.0 p50_ms=16.67 p95_ms=16.79 over25=0 cpu_percent=41.3 cpu_ms_per_update=6.88
+shujing-gpui [motion] scale=2 samples=240 advanced=240 last=557 hz=60.0 p50_ms=16.67 p95_ms=17.57 over25=0 cpu_percent=33.1 cpu_ms_per_update=5.51
+shujing-cpui start_to_first_row_ms=226.6 idle_cpu_pct=0.032 idle_mib=42.2 binary_mib=19.10
+shujing-gpui start_to_first_row_ms=235.4 idle_cpu_pct=0.561 idle_mib=93.6 binary_mib=18.70
+shujing-cpui [motion] scale=2 samples=240 advanced=240 last=558 hz=60.0 p50_ms=16.67 p95_ms=16.76 over25=0 cpu_percent=42.2 cpu_ms_per_update=7.03
+shujing-gpui [motion] scale=2 samples=240 advanced=240 last=557 hz=60.0 p50_ms=16.66 p95_ms=17.57 over25=0 cpu_percent=32.4 cpu_ms_per_update=5.40
+shujing-cpui start_to_first_row_ms=201.4 idle_cpu_pct=0.035 idle_mib=42.5 binary_mib=19.10
+shujing-gpui start_to_first_row_ms=176.4 idle_cpu_pct=0.627 idle_mib=93.7 binary_mib=18.70
+shujing-gpui [motion] scale=2 samples=240 advanced=240 last=557 hz=60.0 p50_ms=16.67 p95_ms=17.55 over25=0 cpu_percent=33.2 cpu_ms_per_update=5.52
+shujing-cpui [motion] scale=2 samples=240 advanced=240 last=558 hz=60.0 p50_ms=16.66 p95_ms=16.71 over25=0 cpu_percent=50.9 cpu_ms_per_update=8.49
+shujing-gpui start_to_first_row_ms=197.0 idle_cpu_pct=0.596 idle_mib=75.9 binary_mib=18.70
+shujing-cpui start_to_first_row_ms=180.9 idle_cpu_pct=0.033 idle_mib=42.4 binary_mib=19.10

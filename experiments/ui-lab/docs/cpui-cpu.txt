@@ -1,0 +1,71 @@
+[baseline] idle_cpu_pct=0.048
+[lab] tables=10 rows=10000 first=10001
+[scroll] round=1
+[interval] updates=60 seconds=1.0000 cpu_pct=40.53
+[interval] updates=120 seconds=1.0000 cpu_pct=50.33
+[interval] updates=180 seconds=1.0000 cpu_pct=50.72
+[interval] updates=240 seconds=1.0000 cpu_pct=50.00
+[interval] updates=300 seconds=1.0000 cpu_pct=51.83
+[interval] updates=360 seconds=0.9999 cpu_pct=49.47
+[interval] updates=420 seconds=1.0000 cpu_pct=48.88
+[interval] updates=480 seconds=0.9999 cpu_pct=48.83
+[interval] updates=540 seconds=1.0001 cpu_pct=45.08
+[interval] updates=600 seconds=1.0000 cpu_pct=51.35
+[interval] updates=660 seconds=1.0001 cpu_pct=46.01
+[interval] updates=720 seconds=0.9999 cpu_pct=51.39
+[interval] updates=780 seconds=1.0000 cpu_pct=50.69
+[interval] updates=840 seconds=1.0001 cpu_pct=52.01
+[interval] updates=900 seconds=0.9999 cpu_pct=49.10
+[interval] updates=960 seconds=1.0000 cpu_pct=50.34
+[interval] updates=1020 seconds=1.0000 cpu_pct=49.93
+[interval] updates=1080 seconds=1.0000 cpu_pct=50.65
+[interval] updates=1140 seconds=1.0000 cpu_pct=52.14
+[interval] updates=1200 seconds=1.0001 cpu_pct=50.61
+[motion] scale=2 samples=1200 advanced=1200 last=2478 hz=60.0 p50_ms=16.67 p95_ms=16.71 over25=0 cpu_percent=49.5 cpu_ms_per_update=8.25
+[pause] round=1 first_second_pct=0.077 idle_cpu_pct=0.006
+[scroll] round=2
+[interval] updates=60 seconds=1.0000 cpu_pct=49.27
+[interval] updates=120 seconds=1.0000 cpu_pct=49.06
+[interval] updates=180 seconds=0.9999 cpu_pct=42.95
+[interval] updates=240 seconds=0.9999 cpu_pct=39.56
+[interval] updates=300 seconds=1.0002 cpu_pct=36.73
+[interval] updates=360 seconds=1.0000 cpu_pct=49.07
+[interval] updates=420 seconds=1.0000 cpu_pct=51.08
+[interval] updates=480 seconds=1.0000 cpu_pct=48.18
+[interval] updates=540 seconds=1.0000 cpu_pct=51.52
+[interval] updates=600 seconds=0.9999 cpu_pct=50.65
+[interval] updates=660 seconds=1.0000 cpu_pct=51.55
+[interval] updates=720 seconds=1.0000 cpu_pct=52.61
+[interval] updates=780 seconds=1.0000 cpu_pct=48.20
+[interval] updates=840 seconds=1.0000 cpu_pct=51.21
+[interval] updates=900 seconds=1.0000 cpu_pct=51.79
+[interval] updates=960 seconds=0.9999 cpu_pct=46.00
+[interval] updates=1020 seconds=1.0000 cpu_pct=45.72
+[interval] updates=1080 seconds=1.0000 cpu_pct=47.71
+[interval] updates=1140 seconds=1.0000 cpu_pct=50.57
+[interval] updates=1200 seconds=1.0000 cpu_pct=52.35
+[motion] scale=2 samples=1200 advanced=1200 last=2478 hz=60.0 p50_ms=16.67 p95_ms=16.71 over25=0 cpu_percent=48.3 cpu_ms_per_update=8.05
+[pause] round=2 first_second_pct=0.063 idle_cpu_pct=0.010
+[scroll] round=3
+[interval] updates=60 seconds=1.0000 cpu_pct=48.78
+[interval] updates=120 seconds=1.0000 cpu_pct=48.13
+[interval] updates=180 seconds=1.0000 cpu_pct=50.41
+[interval] updates=240 seconds=1.0000 cpu_pct=50.91
+[interval] updates=300 seconds=1.0000 cpu_pct=49.49
+[interval] updates=360 seconds=1.0000 cpu_pct=48.54
+[interval] updates=420 seconds=1.0000 cpu_pct=48.71
+[interval] updates=480 seconds=1.0000 cpu_pct=50.52
+[interval] updates=540 seconds=1.0000 cpu_pct=50.79
+[interval] updates=600 seconds=1.0001 cpu_pct=51.55
+[interval] updates=660 seconds=1.0000 cpu_pct=49.22
+[interval] updates=720 seconds=1.0000 cpu_pct=48.26
+[interval] updates=780 seconds=0.9999 cpu_pct=51.44
+[interval] updates=840 seconds=1.0000 cpu_pct=51.61
+[interval] updates=900 seconds=1.0000 cpu_pct=52.02
+[interval] updates=960 seconds=1.0000 cpu_pct=49.32
+[interval] updates=1020 seconds=1.0000 cpu_pct=51.06
+[interval] updates=1080 seconds=1.0000 cpu_pct=51.60
+[interval] updates=1140 seconds=0.9999 cpu_pct=50.81
+[interval] updates=1200 seconds=1.0002 cpu_pct=50.98
+[motion] scale=2 samples=1200 advanced=1200 last=2478 hz=60.0 p50_ms=16.67 p95_ms=16.71 over25=0 cpu_percent=50.2 cpu_ms_per_update=8.37
+[pause] round=3 first_second_pct=0.066 idle_cpu_pct=0.003

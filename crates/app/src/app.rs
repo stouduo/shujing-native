@@ -1,10 +1,13 @@
 //! 数镜原生版界面:状态 + 异步事件消费 + 数据加载。
 
 use crate::net;
-use egui::Color32;
 use shujing_core::edits::{page_clause, page_table_ref};
 use shujing_core::{ConnInfo, Service};
+mod catalog;
+mod session;
 mod state;
+
+pub use catalog::{is_program, DbObjects};
 
 pub use state::*;
 use std::collections::HashMap;
@@ -20,72 +23,25 @@ pub(crate) static SYSTEM_THEME_DARK: std::sync::atomic::AtomicBool =
 /// 0 = 未启用。作用同上:替代旧的 1Hz 空转帧。
 pub(crate) static BACKUP_DUE_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
+/// 取数线程在投递前收紧表页，避免批量打开时队列暂存大量未压缩的字符串。
+/// 首次绘制或编辑时才展开；结果被丢弃或标签被关闭时无须解压。
+pub struct LoadedTablePage {
+    columns: Vec<String>,
+    rows: shujing_core::TableRows,
+    elapsed_ms: u64,
+}
+
+impl From<shujing_core::ExecResult> for LoadedTablePage {
+    fn from(result: shujing_core::ExecResult) -> Self {
+        Self {
+            columns: result.columns,
+            rows: shujing_core::TableRows::deferred(result.rows),
+            elapsed_ms: result.elapsed_ms,
+        }
+    }
+}
+
 /// 一次异步操作的完成事件(由 tokio 后台任务投递,帧循环消费)
-// ---------------------------------------------------------------- 会话持久化
-
-#[derive(serde::Serialize, serde::Deserialize, Default)]
-struct SessionData {
-    #[serde(default)]
-    tabs: Vec<SessionTab>,
-    #[serde(default)]
-    active: usize,
-    #[serde(default)]
-    online: Vec<String>,
-    #[serde(default)]
-    expanded: HashMap<String, String>,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum SessionTab {
-    Table {
-        conn: String,
-        table: String,
-        database: Option<String>,
-        /// 冻结的前 N 个可见列(旧档缺省 0)
-        #[serde(default)]
-        frozen: usize,
-        /// 列头拖动重排的列顺序(旧档缺省 = 自然顺序)
-        #[serde(default)]
-        col_order: Vec<String>,
-    },
-    Structure {
-        conn: String,
-        table: String,
-        database: Option<String>,
-    },
-    Query {
-        conn: String,
-        sql: String,
-        #[serde(default)]
-        history: Vec<String>,
-        /// 执行前的会话库(None=连接默认库)
-        #[serde(default)]
-        database: Option<String>,
-    },
-    Designer {
-        conn: String,
-        database: Option<String>,
-        table: Option<String>,
-        table_name: String,
-    },
-    Redis {
-        conn: String,
-        db: u8,
-    },
-    Er {
-        conn: String,
-        database: Option<String>,
-    },
-    Ddl {
-        conn: String,
-        database: Option<String>,
-        name: String,
-        #[serde(rename = "obj_kind")]
-        kind: String,
-    },
-}
-
 pub enum BgEvent {
     /// 官方插件 latest 版本查询完成(批次127)
     DriverLatest(Result<String, String>),
@@ -299,7 +255,7 @@ pub enum BgEvent {
     TablesLoaded {
         conn_id: String,
         database: Option<String>,
-        tables: Vec<shujing_core::TableMeta>,
+        tables: DbObjects,
     },
     DatabasesLoaded {
         conn_id: String,
@@ -308,7 +264,7 @@ pub enum BgEvent {
     RowsLoaded {
         tab_id: String,
         seq: u64,
-        result: Result<shujing_core::ExecResult, String>,
+        result: Result<LoadedTablePage, String>,
         sql: String,
     },
     CountLoaded {
@@ -347,7 +303,7 @@ pub enum BgEvent {
     },
     AutoTables {
         conn_id: String,
-        tables: Vec<shujing_core::TableMeta>,
+        tables: DbObjects,
     },
     TestDone {
         result: Result<String, String>,
@@ -457,7 +413,7 @@ pub enum BgEvent {
     },
     /// 自动补全:某表的列名(懒加载)
     AcColumnsDone {
-        key: String,
+        key: ColumnKey,
         cols: Vec<String>,
     },
     /// 一次性 SQL 执行完成(导入 SQL 文件),成功提示用 msg
@@ -536,10 +492,6 @@ pub struct ShujingApp {
     pub follow_system_theme: bool,
     /// 帧计数(跟随系统外观的低频轮询用)
     pub frame_count: u64,
-    /// 上次向系统归还堆空闲页的墙钟 ms(节流 2s;见 net::trim_heap)
-    pub heap_trim_last_ms: i64,
-    /// 上一帧的标签数:减少 = 刚关了标签,顺手归还一次堆空闲页
-    pub prev_tab_count: usize,
     pub auto_connect_done: bool,
     /// 启动更新检查只发一次
     pub update_check_done: bool,
@@ -556,16 +508,8 @@ pub struct ShujingApp {
     pub import: Option<ImportState>,
     pub new_table: Option<NewTableState>,
     pub global_search: Option<GlobalSearchState>,
-    /// SQL 自动补全的列名缓存(键 "conn|db|table",懒加载)
-    pub ac_columns: std::collections::HashMap<String, Vec<String>>,
-    /// ac_columns 变更版本号(写入递增):查询页补全快照缓存失效判定
-    pub ac_rev: u64,
-    /// 查询页补全快照缓存:(版本, 前缀键, 过滤结果)——免每帧 filter+深拷贝
-    pub ac_cache: Option<(
-        u64,
-        String,
-        std::sync::Arc<std::collections::HashMap<String, Vec<String>>>,
-    )>,
+    /// SQL 自动补全列名。空列表表示正在加载。
+    pub ac_columns: HashMap<ColumnKey, Vec<String>>,
     pub confirm: Option<ConfirmState>,
     /// 会话持久化
     pub snippets: std::sync::Arc<Vec<String>>,
@@ -599,8 +543,8 @@ pub struct ShujingApp {
     /// 工具箱组在侧栏的展开状态(默认收起:常驻可见,点开见工具树;
     /// 仅本会话)
     pub toolbox_open: bool,
-    /// 上一帧的活动标签:变化即用户切换/新开了标签 → 自动离开工具箱视图
-    pub last_active_tab: Option<usize>,
+    /// 上次显示的表页，使用稳定 ID 以支持关闭、拖动和重排标签。
+    pub last_table_id: Option<String>,
     pub plugin_manager_open: bool,
     /// 插件列表缓存:每帧 scan_drivers 是磁盘 IO;开弹窗/重扫/装完插件才重扫
     pub plugin_drivers_cache: Option<Vec<shujing_core::plugins::DriverPlugin>>,
@@ -630,10 +574,11 @@ pub struct ShujingApp {
     pub theme_toggle_requested: bool,
     pub session_dirty: bool,
     pub last_session_save: Option<std::time::Instant>,
-    pub session_restored: bool,
-    pub pending_online: Vec<String>,
+    /// 从会话恢复但还没有请求数据的标签，首次激活并且连接就绪后再加载。
+    pub restoring_tabs: std::collections::HashSet<String>,
+    pub closed_editors: Vec<(String, usize)>,
     pub pending_expanded: HashMap<String, String>,
-    pub last_session_sig: (usize, usize, bool, usize, Vec<Option<String>>),
+    pub last_session_sig: (usize, usize, u64),
 }
 
 pub enum PendingAction {
@@ -670,10 +615,10 @@ impl ShujingApp {
             conns.len()
         );
         let (event_tx, events) = std::sync::mpsc::channel();
-        let mut dark = Self::load_dark_pref(&config_dir);
         let settings = std::fs::read_to_string(config_dir.join("settings.json"))
             .ok()
             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+        let mut dark = Self::load_dark_pref(settings.as_ref());
         let auto_backup = settings
             .as_ref()
             .and_then(|v| v.get("autoBackup"))
@@ -763,8 +708,6 @@ impl ShujingApp {
             new_table: None,
             global_search: None,
             ac_columns: Default::default(),
-            ac_rev: 0,
-            ac_cache: None,
             confirm: None,
             snippets,
             settings_open: false,
@@ -786,7 +729,7 @@ impl ShujingApp {
             query_history: None,
             toolbox: Default::default(),
             toolbox_open: false,
-            last_active_tab: None,
+            last_table_id: None,
             plugin_manager_open: false,
             plugin_drivers_cache: None,
             plugin_latest: None,
@@ -804,15 +747,13 @@ impl ShujingApp {
             theme_toggle_requested: false,
             session_dirty: false,
             last_session_save: None,
-            session_restored: false,
-            pending_online: vec![],
+            restoring_tabs: Default::default(),
+            closed_editors: vec![],
             pending_expanded: HashMap::new(),
-            last_session_sig: (0, 0, false, 0, vec![]),
+            last_session_sig: (0, 0, 0),
             dark_mode: dark,
             follow_system_theme: follow_system,
             frame_count: 0,
-            heap_trim_last_ms: 0,
-            prev_tab_count: 0,
             auto_connect_done: false,
             update_check_done: false,
             shot: std::env::var("SHUJING_SCREENSHOT")
@@ -1140,15 +1081,23 @@ impl ShujingApp {
         ctx.set_fonts(fonts);
     }
 
-    /// 只读 mmap 并故意泄漏以获得 'static 生命周期(进程存续期内映射常驻)
+    /// 不同字重常指向同一个 TTC，同一份系统字体只保留一份只读映射。
     fn mmap_static(path: &str) -> Option<&'static [u8]> {
+        use std::sync::{Mutex, OnceLock};
+        static FILES: OnceLock<Mutex<HashMap<String, &'static [u8]>>> = OnceLock::new();
+        let mut files = FILES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(bytes) = files.get(path) {
+            return Some(*bytes);
+        }
         let file = std::fs::File::open(path).ok()?;
+        // SAFETY: 只映射应用内写死的系统字体，进程内只读，生命周期覆盖所有 egui 窗口。
         let mmap = unsafe { memmap2::Mmap::map(&file).ok()? };
-        let leaked = Box::leak(Box::new(mmap));
-        Some(unsafe { std::slice::from_raw_parts(leaked.as_ptr(), leaked.len()) })
+        let bytes: &'static [u8] = Box::leak(Box::new(mmap));
+        files.insert(path.to_owned(), bytes);
+        Some(bytes)
     }
 
-    fn load_dark_pref(config_dir: &std::path::Path) -> bool {
+    fn load_dark_pref(settings: Option<&serde_json::Value>) -> bool {
         // 优先级:环境变量 > 配置文件 > 默认深色
         if let Ok(t) = std::env::var("SHUJING_THEME") {
             if t.eq_ignore_ascii_case("light") {
@@ -1158,10 +1107,7 @@ impl ShujingApp {
                 return true;
             }
         }
-        let path = config_dir.join("settings.json");
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        settings
             .and_then(|v| v.get("dark").and_then(|d| d.as_bool()))
             .unwrap_or(true)
     }
@@ -2662,6 +2608,22 @@ impl ShujingApp {
             })
     }
 
+    /// 每帧只比较一次 ID。仅在真正换页时查找上一个标签；正在编辑的页保持原样。
+    pub(crate) fn park_previous_table(&mut self) {
+        let active = self.tabs.get(self.active_tab)
+            .filter(|t| matches!(t.kind, TabKind::Table(_)))
+            .map(|t| t.id.as_str());
+        if active == self.last_table_id.as_deref() {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.last_table_id, active.map(str::to_owned));
+        if let Some(t) = previous.as_deref().and_then(|id| self.table_tab_mut(id)) {
+            if t.editing.is_none() && t.changes.is_empty() && t.rows.park() {
+                net::request_trim();
+            }
+        }
+    }
+
     pub fn table_tab_mut(&mut self, tab_id: &str) -> Option<&mut TableTab> {
         self.tabs
             .iter_mut()
@@ -2805,6 +2767,7 @@ impl ShujingApp {
 
     /// 拉取结构填充设计器列快照(编辑模式初始 + 保存后刷新)
     pub fn load_designer_structure(&mut self, tab_id: &str) {
+        self.restoring_tabs.remove(tab_id);
         let tab_id = tab_id.to_string();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
@@ -2859,6 +2822,7 @@ impl ShujingApp {
     }
 
     pub fn load_ddl(&mut self, tab_id: &str) {
+        self.restoring_tabs.remove(tab_id);
         let tab_id = tab_id.to_string();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
@@ -2920,6 +2884,7 @@ impl ShujingApp {
 
     /// 拉 ER 图数据:表清单 + 全部结构(上限 40 张)+ 外键
     pub fn load_er(&mut self, tab_id: &str) {
+        self.restoring_tabs.remove(tab_id);
         let tab_id = tab_id.to_string();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
@@ -3025,6 +2990,7 @@ impl ShujingApp {
 
     /// SCAN 一页 key(count=200,与 dbclient 一致)
     pub fn redis_scan(&mut self, tab_id: &str, reset: bool) {
+        self.restoring_tabs.remove(tab_id);
         let tab_id = tab_id.to_string();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
@@ -3310,7 +3276,7 @@ impl ShujingApp {
                 pk_checked: false,
                 result_gen: 0,
                 result_lineage: None,
-                q_changes: vec![],
+                q_changes: Default::default(),
                 q_changes_set: 0,
                 q_editing: None,
                 q_draft: String::new(),
@@ -3348,7 +3314,14 @@ impl ShujingApp {
                     _ => {}
                 }
             }
-            self.tabs.remove(idx);
+            let removed = self.tabs.remove(idx);
+            self.restoring_tabs.remove(&removed.id);
+            if let TabKind::Query(q) = &removed.kind {
+                self.closed_editors.push((removed.id.clone(), q.results.len()));
+            }
+            drop(removed);
+            net::request_trim();
+            self.mark_session_dirty();
             // 关闭活动标签之前的标签时,活动下标要跟着左移;否则会静默切到错误的标签
             if idx < self.active_tab {
                 self.active_tab -= 1;
@@ -3372,42 +3345,49 @@ impl ShujingApp {
     }
 
     pub fn close_tabs_for_connection(&mut self, conn_id: &str) {
-        let mut removed_before_active = 0usize;
-        let mut i = 0usize;
-        while i < self.tabs.len() {
-            let belongs = match &self.tabs[i].kind {
-                TabKind::Table(t) => t.conn_id == conn_id,
-                TabKind::Structure(t) => t.conn_id == conn_id,
-                TabKind::Query(q) => q.conn_id == conn_id,
-                TabKind::Designer(d) => d.conn_id == conn_id,
-                TabKind::Redis(r) => r.conn_id == conn_id,
-                TabKind::Er(e) => e.conn_id == conn_id,
-                TabKind::Ddl(d) => d.conn_id == conn_id,
-                TabKind::Kafka(k) => k.conn_id == conn_id,
-                TabKind::Rabbit(r) => r.conn_id == conn_id,
-                TabKind::Mqtt(m) => m.conn_id == conn_id,
-                TabKind::Kv(k) => k.conn_id == conn_id,
-                TabKind::Session(s) => s.conn_id == conn_id,
-                // 工具页不挂任何连接,关连接时不牵连
-                TabKind::Tool(_) => false,
-            };
-            if belongs {
-                if i < self.active_tab {
-                    removed_before_active += 1;
+        self.ac_columns.retain(|k, _| k.conn_id != conn_id);
+        self.pending_expanded.remove(conn_id);
+        net::request_trim();
+        let active = self.active_tab;
+        let mut before = 0;
+        let mut index = 0;
+        self.tabs.retain(|tab| {
+            let remove = tab.connection_id() == Some(conn_id);
+            if remove {
+                before += usize::from(index < active);
+                self.restoring_tabs.remove(&tab.id);
+                if let TabKind::Query(q) = &tab.kind {
+                    self.closed_editors.push((tab.id.clone(), q.results.len()));
                 }
-                self.tabs.remove(i);
-            } else {
-                i += 1;
             }
+            index += 1;
+            !remove
+        });
+        self.active_tab = active.saturating_sub(before).min(self.tabs.len().saturating_sub(1));
+        self.mark_session_dirty();
+    }
+
+    /// 关闭查询后清理 egui 持久化的撤销栈，切换标签时仍保留编辑状态。
+    pub(crate) fn release_closed_editors(&mut self, ctx: &egui::Context) {
+        if self.closed_editors.is_empty() {
+            return;
         }
-        self.active_tab = self
-            .active_tab
-            .saturating_sub(removed_before_active)
-            .min(self.tabs.len().saturating_sub(1));
+        ctx.data_mut(|data| {
+            for (tab_id, count) in self.closed_editors.drain(..) {
+                for i in 0..count {
+                    let grid_id = crate::query::result_grid_id(&tab_id, i);
+                    crate::grid::release_result(data, &grid_id, true);
+                }
+                let id = crate::query::editor_id(&tab_id);
+                data.remove::<egui::text_edit::TextEditState>(id);
+                data.remove::<bool>(id.with("completion-dismissed"));
+            }
+        });
     }
 
     /// 拉取表数据标签的分页数据(LIMIT/OFFSET [+ ORDER BY]);首次同时拉主键
     pub fn load_rows(&mut self, tab_id: &str) {
+        self.restoring_tabs.remove(tab_id);
         let tab_id = tab_id.to_string();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
@@ -3523,7 +3503,7 @@ impl ShujingApp {
             let _ = tx.send(BgEvent::RowsLoaded {
                 tab_id: tab_id.clone(),
                 seq,
-                result,
+                result: result.map(LoadedTablePage::from),
                 sql,
             });
             if run_count || heal {
@@ -3618,8 +3598,8 @@ impl ShujingApp {
             let _ = tx.send(BgEvent::RowsLoaded {
                 tab_id: tab_id.clone(),
                 seq,
-                result,
-                    sql: String::new(),
+                result: result.map(LoadedTablePage::from),
+                sql: String::new(),
             });
             if run_count || heal {
                 let total = service
@@ -3637,6 +3617,7 @@ impl ShujingApp {
     }
 
     pub fn load_structure(&mut self, tab_id: &str) {
+        self.restoring_tabs.remove(tab_id);
         let tab_id = tab_id.to_string();
         let tx = self.event_tx.clone();
         let service = self.service.clone();
@@ -3695,6 +3676,7 @@ impl ShujingApp {
         q.history.retain(|h| h != &sql);
         q.history.insert(0, sql.clone());
         q.history.truncate(20);
+        self.session_dirty = true;
         let max_rows = q.max_rows.max(1);
         let conn_name = self
             .conns
@@ -3890,6 +3872,7 @@ impl ShujingApp {
         q.history.retain(|h| h != &cmd);
         q.history.insert(0, cmd.clone());
         q.history.truncate(20);
+        self.session_dirty = true;
         let conn_id = q.conn_id.clone();
         let conn_name = self
             .conns
@@ -4353,7 +4336,7 @@ impl ShujingApp {
             .map(|t| {
                 t.tables_by_db
                     .values()
-                    .flat_map(|ts| ts.iter().map(|m| m.name.clone()))
+                    .flat_map(|ts| ts.all().iter().map(|m| m.name.clone()))
                     .collect()
             })
             .unwrap_or_default();
@@ -4965,7 +4948,7 @@ impl ShujingApp {
                 t.tables_by_db
                     .get(conn_db.as_deref().unwrap_or(""))
                     .map(|ts| {
-                        ts.iter()
+                        ts.all().iter()
                             .filter(|m| m.kind == "table")
                             .map(|m| m.name.clone())
                             .collect()
@@ -5406,375 +5389,6 @@ impl ShujingApp {
         }
     }
 
-    pub fn mark_session_dirty(&mut self) {
-        self.session_dirty = true;
-    }
-
-    fn session_path(&self) -> std::path::PathBuf {
-        self.config_dir.join("session.json")
-    }
-
-    pub fn save_session(&mut self) {
-        // 压测(AUTOOPEN)/自截图入口不落盘:否则调试进程退出时会把用户真实会话覆盖成临时标签。
-        // 判据与 restore_session 一致直接看环境变量:测试夹具会把 autoopen_done 置 true
-        if self.shot.is_some() || std::env::var("SHUJING_AUTOOPEN").is_ok() {
-            return;
-        }
-        let mut tabs = Vec::new();
-        // active 必须是"保存下来的标签列表"里的下标:原样存 self.active_tab 时,
-        // 排在活动标签之前的 Tool/Kafka/Rabbit 等不入会话的标签会让恢复后落到别的标签。
-        let mut active_saved = 0usize;
-        for (i, t) in self.tabs.iter().enumerate() {
-            let before = tabs.len();
-            match &t.kind {
-                // 工具页不入会话(重启后从侧栏工具箱树重开)
-                TabKind::Tool(_) => {}
-                TabKind::Table(x) => tabs.push(SessionTab::Table {
-                    conn: x.conn_id.clone(),
-                    table: x.table.clone(),
-                    database: x.database.clone(),
-                    frozen: x.frozen_vis,
-                    col_order: x.col_order.clone(),
-                }),
-                TabKind::Structure(x) => tabs.push(SessionTab::Structure {
-                    conn: x.conn_id.clone(),
-                    table: x.table.clone(),
-                    database: x.database.clone(),
-                }),
-                TabKind::Query(q) => tabs.push(SessionTab::Query {
-                    conn: q.conn_id.clone(),
-                    sql: q.sql.clone(),
-                    history: q.history.clone(),
-                    database: q.database.clone(),
-                }),
-                TabKind::Designer(d) => tabs.push(SessionTab::Designer {
-                    conn: d.conn_id.clone(),
-                    database: d.database.clone(),
-                    table: d.original_table.clone(),
-                    table_name: d.table_name.clone(),
-                }),
-                TabKind::Redis(r) => tabs.push(SessionTab::Redis {
-                    conn: r.conn_id.clone(),
-                    db: r.db,
-                }),
-                TabKind::Er(e) => tabs.push(SessionTab::Er {
-                    conn: e.conn_id.clone(),
-                    database: e.database.clone(),
-                }),
-                // Kafka/Rabbit/MQTT/会话面板/工具箱不入会话(重启后重开)
-                TabKind::Kafka(_) => {}
-                TabKind::Rabbit(_) => {}
-                TabKind::Mqtt(_) => {}
-                TabKind::Kv(_) => {}
-                TabKind::Session(_) => {}
-                TabKind::Ddl(d) => tabs.push(SessionTab::Ddl {
-                    conn: d.conn_id.clone(),
-                    database: d.database.clone(),
-                    name: d.name.clone(),
-                    kind: d.kind.clone(),
-                }),
-            }
-            // 活动标签本身不入会话(工具/Kafka/…):取它之前最近的一个入会话标签
-            if tabs.len() > before && i <= self.active_tab {
-                active_saved = tabs.len() - 1;
-            }
-        }
-        let data = SessionData {
-            tabs,
-            active: active_saved,
-            online: self
-                .trees
-                .iter()
-                .filter(|(_, t)| t.online)
-                .map(|(id, _)| id.clone())
-                .collect(),
-            expanded: self
-                .trees
-                .iter()
-                .filter_map(|(id, t)| t.expanded_db.clone().map(|db| (id.clone(), db)))
-                .collect(),
-        };
-        if let Ok(json) = serde_json::to_string_pretty(&data) {
-            let _ = std::fs::write(self.session_path(), json);
-        }
-        self.session_dirty = false;
-        self.last_session_save = Some(std::time::Instant::now());
-    }
-
-    /// 距上次保存超过 1 秒且有变更时落盘(update 循环调用)。
-    /// 处于 1 秒节流期内尚未落盘时返回剩余等待时长,供调用方排一帧到期唤醒
-    /// (去掉 1Hz 空转帧后空闲不再有帧,不排就会把这次变更拖到下次交互)
-    pub fn save_session_if_due(&mut self) -> Option<std::time::Duration> {
-        if !self.session_dirty {
-            return None;
-        }
-        let throttle = std::time::Duration::from_secs(1);
-        match self.last_session_save {
-            Some(t) => {
-                let elapsed = t.elapsed();
-                if elapsed >= throttle {
-                    self.save_session();
-                    None
-                } else {
-                    Some((throttle - elapsed).max(std::time::Duration::from_millis(1)))
-                }
-            }
-            None => {
-                self.save_session();
-                None
-            }
-        }
-    }
-
-    /// 启动时恢复会话(标签结构/在线连接/展开库);压测模式跳过
-    pub fn restore_session(&mut self) -> bool {
-        if std::env::var("SHUJING_AUTOOPEN").is_ok() {
-            return false;
-        }
-        let Ok(json) = std::fs::read_to_string(self.session_path()) else {
-            return false;
-        };
-        let Ok(data) = serde_json::from_str::<SessionData>(&json) else {
-            return false;
-        };
-        let mut loaders: Vec<(String, String)> = Vec::new(); // (tab_id, kind)
-        for st in &data.tabs {
-            match st {
-                SessionTab::Table {
-                    conn,
-                    table,
-                    database,
-                    frozen,
-                    col_order,
-                } => {
-                    let mut tab = TableTab::new(conn.clone(), table.clone(), database.clone());
-                    tab.frozen_vis = *frozen;
-                    tab.col_order = col_order.clone();
-                    let id = format!("t{}", rand_suffix());
-                    self.tabs.push(Tab {
-                        id: id.clone(),
-                        title: tab.table.clone(),
-                        kind: TabKind::Table(tab),
-                    });
-                    loaders.push((id.clone(), "table".into()));
-                }
-                SessionTab::Structure {
-                    conn,
-                    table,
-                    database,
-                } => {
-                    let id = format!("s{}", rand_suffix());
-                    self.tabs.push(Tab {
-                        id: id.clone(),
-                        title: format!("{table} {}", ui_kit::t!("Structure", "结构")),
-                        kind: TabKind::Structure(StructureTab {
-                            conn_id: conn.clone(),
-                            table: table.clone(),
-                            database: database.clone(),
-                            data: None,
-                            fks: vec![],
-                            loading: true,
-                            error: None,
-                        }),
-                    });
-                    loaders.push((id.clone(), "structure".into()));
-                }
-                SessionTab::Query {
-                    conn,
-                    sql,
-                    history,
-                    database,
-                } => {
-                    self.query_seq += 1;
-                    let id = format!("q{}", rand_suffix());
-                    // 旧会话里可能存着绑到中间件/MongoDB 连接的查询标签(当时入口没按
-                    // 类型限制):还原成未选连接,SQL 文本保留——否则留着的是一个点运行
-                    // 才报"无 SQL 执行面"的标签
-                    let conn = if self.conn_can_query(conn) { conn.clone() } else { String::new() };
-                    self.tabs.push(Tab {
-                        id: id.clone(),
-                        title: format!("{} {}", ui_kit::t!("Query", "查询"), self.query_seq),
-                        kind: TabKind::Query(QueryTab {
-                            conn_id: conn.clone(),
-                            database: database.clone(),
-                            max_rows: crate::app::DEFAULT_QUERY_MAX_ROWS,
-                            sql: sql.clone(),
-                            history: history.clone(),
-                            results: vec![],
-                            active_set: 0,
-                            running: false,
-                            error: None,
-                            optimize: None,
-                            result_table: None,
-                            result_conn_id: None,
-                            result_sql: None,
-                            result_db: None,
-                            result_pk: vec![],
-                            pk_checked: false,
-                            result_gen: 0,
-                            result_lineage: None,
-                            q_changes: vec![],
-                q_changes_set: 0,
-                            q_editing: None,
-                            q_draft: String::new(),
-                            ac: None,
-                            q_frozen: 0,
-                            lint_cache: None,
-                            col_comments: Default::default(),
-                        }),
-                    });
-                }
-                SessionTab::Designer {
-                    conn,
-                    database,
-                    table,
-                    table_name,
-                } => {
-                    let id = format!("d{}", rand_suffix());
-                    self.tabs.push(Tab {
-                        id: id.clone(),
-                        title: match table {
-                            Some(t) => format!("{} {t}", ui_kit::t!("Design", "设计")),
-                            None => ui_kit::t!("New Table", "新表").to_string(),
-                        },
-                        kind: TabKind::Designer(DesignerTab {
-                            conn_id: conn.clone(),
-                            database: database.clone(),
-                            original_table: table.clone(),
-                            table_name: table_name.clone(),
-                            columns: if table.is_some() {
-                                vec![]
-                            } else {
-                                vec![DesignerColumn {
-                                    name: "id".into(),
-                                    data_type: "INTEGER".into(),
-                                    nullable: false,
-                                    pk: true,
-                                    auto_inc: true,
-                                    ..Default::default()
-                                }]
-                            },
-                            baseline: vec![],
-                            loaded: table.is_none(),
-                            loading: table.is_some(),
-                            saving: false,
-                            error: None,
-                            info: None,
-                        }),
-                    });
-                    if table.is_some() {
-                        loaders.push((id.clone(), "designer".into()));
-                    }
-                }
-                SessionTab::Redis { conn, db } => {
-                    let id = format!("r{}", rand_suffix());
-                    self.tabs.push(Tab {
-                        id: id.clone(),
-                        title: format!("db{db}"),
-                        kind: TabKind::Redis(RedisTab {
-                            stream_add_text: String::new(),
-                            stream_groups: None,
-                            stream_busy: false,
-                            shown_cache: None,
-                            keys_rev: 0,
-                            conn_id: conn.clone(),
-                            db: *db,
-                            pattern: "*".to_string(),
-                            cursor: 0,
-                            keys: vec![],
-                            selected_key: None,
-                            detail: None,
-                            detail_loading: false,
-            detail_more_loading: false,
-            detail_gen: 0,
-                            scanning: false,
-                            pending_scan: None,
-                            error: None,
-                            key_types: HashMap::new(),
-                            key_ttls: HashMap::new(),
-                            sort: 0,
-                            op_running: false,
-                            new_key: None,
-                            analyze: None,
-                            rename_draft: None,
-                            ttl_draft: None,
-                            edit_value: None,
-                            member_add: None,
-                            member_set_hash: false,
-                            list_edit: None,
-                        }),
-                    });
-                    loaders.push((id.clone(), "redis".into()));
-                }
-                SessionTab::Er { conn, database } => {
-                    let id = format!("e{}", rand_suffix());
-                    self.tabs.push(Tab {
-                        id: id.clone(),
-                        title: ui_kit::t!("ER Diagram", "ER 图").to_string(),
-                        kind: TabKind::Er(ErTab {
-                            conn_id: conn.clone(),
-                            database: database.clone(),
-                            loading: true,
-                            error: None,
-                            tables: vec![],
-                            structures: Default::default(),
-                            fks: vec![],
-                            zoom: 0.9,
-                            pan: egui::vec2(60.0, 40.0),
-                            positions: Default::default(),
-                            fit_done: false,
-                            fit_tries: 0,
-                        last_fit_size: egui::Vec2::ZERO,
-                            dragging_node: None,
-                            refit: false,
-                            layout_cache: None,
-                        }),
-                    });
-                    loaders.push((id.clone(), "er".into()));
-                }
-                SessionTab::Ddl {
-                    conn,
-                    database,
-                    name,
-                    kind,
-                } => {
-                    let id = format!("o{}", rand_suffix());
-                    self.tabs.push(Tab {
-                        id: id.clone(),
-                        title: format!("{name} DDL"),
-                        kind: TabKind::Ddl(DdlTab {
-                            conn_id: conn.clone(),
-                            database: database.clone(),
-                            name: name.clone(),
-                            kind: kind.clone(),
-                            ddl: None,
-                            loading: true,
-                            error: None,
-                        }),
-                    });
-                    loaders.push((id.clone(), "ddl".into()));
-                }
-            }
-        }
-        // 触发各标签的数据加载
-        for (id, kind) in loaders {
-            match kind.as_str() {
-                "table" => self.load_rows(&id),
-                "structure" => self.load_structure(&id),
-                "designer" => self.load_designer_structure(&id),
-                "redis" => self.redis_scan(&id, true),
-                "er" => self.load_er(&id),
-                "ddl" => self.load_ddl(&id),
-                _ => {}
-            }
-        }
-        self.active_tab = data.active.min(self.tabs.len().saturating_sub(1));
-        self.pending_online = data.online.clone();
-        self.pending_expanded = data.expanded.clone();
-        self.session_restored = !data.tabs.is_empty() || !data.online.is_empty();
-        self.session_restored
-    }
-
     /// 应用筛选栏(字段/自由模式)
     pub fn apply_filter_bar(&mut self, tab_id: &str) {
         let dialect = self
@@ -5925,7 +5539,7 @@ impl ShujingApp {
             eprintln!("[autoopen] tables={}", tables.len());
             let _ = tx.send(BgEvent::AutoTables {
                 conn_id: info.id,
-                tables,
+                tables: crate::app::DbObjects::prepare(tables).await,
             });
         });
     }
@@ -5945,12 +5559,11 @@ impl ShujingApp {
                         tree.online = true;
                         tree.version = version;
                         self.apply_saved_db_filter(&conn_id);
-                        // 启动竞态自愈:会话恢复的标签可能在连接完成前就发起加载,
-                        // 失败后错误一直挂着("连接未建立或已断开")。连接建立即自动重载。
-                        // 表以外的标签同样中招(实机复现:恢复后结构页一直报连接未建立)
+                        // 重连时修复之前失败的标签，尚未激活的会话标签仍按需加载。
                         let stale: Vec<(String, &'static str)> = self
                             .tabs
                             .iter()
+                            .filter(|t| !self.restoring_tabs.contains(&t.id))
                             .filter_map(|t| match &t.kind {
                                 TabKind::Table(tb) => (tb.conn_id == conn_id
                                     && tb.changes.is_empty()
@@ -6028,6 +5641,7 @@ impl ShujingApp {
                     }
                     Err(e) => {
                         self.trees.remove(&conn_id);
+                        self.restore_connection_error(&conn_id, &e);
                         self.toast_error(format!("{}: {e}", ui_kit::t!("Connection Failed", "连接失败")));
                     }
                 },
@@ -6074,7 +5688,7 @@ impl ShujingApp {
                                 let _ = tx.send(BgEvent::TablesLoaded {
                                     conn_id: cid,
                                     database: Some(db),
-                                    tables: tables.unwrap_or_default(),
+                                    tables: crate::app::DbObjects::prepare(tables.unwrap_or_default()).await,
                                 });
                             });
                         }
@@ -6118,7 +5732,7 @@ impl ShujingApp {
                             Ok(r) => {
                                 t.last_elapsed_ms = Some(r.elapsed_ms);
                                 t.columns = r.columns;
-                                t.rows = r.rows.to_vecs();
+                                t.rows = r.rows;
                                 t.rows_gen = t.rows_gen.wrapping_add(1);
                                 t.error = None; // 成功加载清掉陈旧错误(如启动竞态期的"连接未建立")
                             }
@@ -6246,6 +5860,12 @@ impl ShujingApp {
                             q.running = false;
                             match result {
                                 Ok(rs) => {
+                                    ctx.data_mut(|data| {
+                                        for i in 0..q.results.len() {
+                                            let id = crate::query::result_grid_id(&tab_id, i);
+                                            crate::grid::release_result(data, &id, i >= rs.len());
+                                        }
+                                    });
                                     q.results = rs;
                                     q.active_set = 0;
                                     q.q_changes.clear();
@@ -6353,12 +5973,12 @@ impl ShujingApp {
                     if tree.expanded_db.is_none() {
                         tree.expanded_db = Some("main".to_string());
                     }
-                    tree.tables_by_db.insert("main".to_string(), tables.clone());
-                    let names: Vec<String> = tables
+                    let names: Vec<String> = tables.all()
                         .iter()
                         .filter(|m| m.kind == "table")
                         .map(|m| m.name.clone())
                         .collect();
+                    tree.tables_by_db.insert("main".to_string(), tables);
                     let struct_first = std::env::var("SHUJING_OPEN_STRUCT")
                         .ok()
                         .and_then(|_| names.first().cloned());
@@ -7255,7 +6875,7 @@ impl ShujingApp {
                                         let _ = tx.send(BgEvent::TablesLoaded {
                                             conn_id: c2,
                                             database: Some(db),
-                                            tables,
+                                            tables: crate::app::DbObjects::prepare(tables).await,
                                         });
                                     });
                                 }
@@ -7336,7 +6956,7 @@ impl ShujingApp {
                         let _ = tx.send(BgEvent::TablesLoaded {
                             conn_id: c2,
                             database: db,
-                            tables,
+                            tables: crate::app::DbObjects::prepare(tables).await,
                         });
                     });
                     // 编辑模式:刷新列快照,避免重复执行 ALTER
@@ -7629,13 +7249,15 @@ impl ShujingApp {
                     }
                 }
                 BgEvent::AcColumnsDone { key, cols } => {
+                    if !self.ac_columns.contains_key(&key) {
+                        continue; // 连接已断开，丢弃迟到的列信息
+                    }
                     // 空=拉取失败:移除占位让下次输入重试(否则永远显示"加载中")
                     if cols.is_empty() {
                         self.ac_columns.remove(&key);
                     } else {
                         self.ac_columns.insert(key, cols);
                     }
-                    self.ac_rev += 1;
                 }
                 BgEvent::QueryPkDone {
                     tab_id,
@@ -7777,22 +7399,11 @@ impl ShujingApp {
         if dirty {
             ctx.request_repaint();
             // 结果集落地会替换/释放旧数据:空闲时 malloc 不主动归还页,这里补一次
-            self.trim_heap();
+            net::request_trim();
         }
     }
 
-    /// 归还堆空闲页(至多 2s 一次)。空闲的进程零分配,malloc 会一直攥着刚释放的页
-    /// (实测 600 个标签加载完:活对象 34MB,malloc 常驻 112MB;归还后与旧包持平)
-    pub(crate) fn trim_heap(&mut self) {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        if net::trim_due(now_ms, self.heap_trim_last_ms, 2_000) {
-            self.heap_trim_last_ms = now_ms;
-            net::trim_heap();
-        }
-    }
+
 }
 
 /// 该连接是否用 MySQL 反引号引注标识符(SQLite 接受反引号,Postgres 必须双引号)

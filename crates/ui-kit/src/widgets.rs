@@ -271,11 +271,11 @@ pub fn suggested_widths(rows: &[Vec<Option<String>>], columns: &[String]) -> Vec
 /// 免投影版本:直接在全量行上按可见列下标采样(避免每帧深拷贝整页数据)。
 /// 表数据页的两行列头右侧要让出排序箭头 + 漏斗(36pt),名称另加 20pt 余量
 pub fn suggested_widths_vis(
-    rows: &[Vec<Option<String>>],
+    rows: &(impl CellRows + ?Sized),
     columns: &[String],
     vis_idx: &[usize],
 ) -> Vec<f32> {
-    let sample = rows.iter().take(80);
+    let sample = 0..rows.cell_row_count().min(80);
     vis_idx
         .iter()
         .map(|&i| {
@@ -283,7 +283,7 @@ pub fn suggested_widths_vis(
             let head = text_width(c) + 30.0;
             let data = sample
                 .clone()
-                .filter_map(|r| r.get(i).and_then(|v| v.as_deref()))
+                .filter_map(|r| rows.cell_str(r, i))
                 .map(text_width)
                 .fold(0.0_f32, f32::max);
             (head.max(data) + 26.0).clamp(84.0, 720.0)
@@ -368,28 +368,39 @@ pub fn paint_grid_cell_text(
     changed: bool,
     numeric: bool,
 ) {
-    let p = crate::theme::c();
-    {
-        let color = crate::icons::cell_text_color(shown, changed);
-        let g = crate::icons::text_galley(
-            painter,
-            crate::icons::cell_text(shown, 4000),
-            egui::FontId::proportional(crate::theme::fs_data()),
-            color,
-            rect.width() - 24.0,
-        );
-        let x = if numeric && shown.is_some() {
-            rect.right() - 12.0 - g.size().x
-        } else {
-            rect.left() + 12.0
-        };
-        painter.galley(
-            egui::pos2(x, rect.center().y - g.size().y / 2.0),
-            g,
-            color,
-        );
+    paint_grid_value(painter, rect, shown, changed, numeric, 4000);
+}
+
+/// 完整可见的格子用同一个表体裁剪区，让 egui 合并相邻网格的绘制指令。
+/// 保留字形实际边界检查，防止超宽字形、组合字符或极窄列侵入相邻格。
+pub fn paint_grid_value(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    shown: Option<&str>,
+    changed: bool,
+    numeric: bool,
+    max_chars: usize,
+) {
+    let color = crate::icons::cell_text_color(shown, changed);
+    let g = crate::icons::text_galley(
+        painter,
+        crate::icons::cell_text(shown, max_chars),
+        egui::FontId::proportional(crate::theme::fs_data()),
+        color,
+        rect.width() - 24.0,
+    );
+    let x = if numeric && shown.is_some() {
+        rect.right() - 12.0 - g.size().x
+    } else {
+        rect.left() + 12.0
+    };
+    let pos = egui::pos2(x, rect.center().y - g.size().y / 2.0);
+    if rect.shrink(1.0).contains_rect(g.mesh_bounds.translate(pos.to_vec2())) {
+        painter.galley(pos, g, color);
+    } else {
+        painter.with_clip_rect(rect).galley(pos, g, color);
     }
-    vline(painter, rect, p.row_line);
+    vline(painter, rect, crate::theme::c().row_line);
 }
 /// 行号格:行号右对齐 + 右竖线
 pub fn paint_grid_rowno(painter: &egui::Painter, rect: egui::Rect, rowno: usize) {
@@ -592,12 +603,13 @@ pub fn tool_menu<R>(
     let opened = ui.memory(|m| m.is_popup_open(popup_id));
     let g = tool_text(ui, label);
     // 箭头紧贴内容(图标-only 时按钮才不会中间空一截,看着像两个按钮)
-    let w = 8.0
-        + if icon.is_some() { ICON_SIZE + 5.0 } else { 0.0 }
-        + g.as_ref().map_or(0.0, |g| g.size().x)
-        + 2.0
-        + 13.0
-        + 5.0;
+    let w = if label.is_empty() {
+        TOOL_H
+    } else {
+        8.0 + if icon.is_some() { ICON_SIZE + 5.0 } else { 0.0 }
+            + g.as_ref().map_or(0.0, |g| g.size().x)
+            + 20.0
+    };
     let (rect, resp, hot) = tool_face(ui, w);
     let col = if hot || opened { p.text } else { p.text2 };
     let cy = rect.center().y;

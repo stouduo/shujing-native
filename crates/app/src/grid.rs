@@ -4,6 +4,11 @@
 //! 交互也与表数据页同一套(键盘/粘贴/焦点锁的辅助函数放在这里,两处共用):
 //! 点/拖/⇧ 矩形选区,方向键/Tab/翻页移动,⌘C 复制、⌘A 全选,右键复制菜单,
 //! 双击/回车查看完整内容;可编辑结果集另有回车编辑、⌘V 粘贴、Delete 置 NULL。
+mod changes;
+mod clipboard;
+use changes::DisplayRows;
+pub(crate) use changes::PendingChanges;
+pub(crate) use clipboard::{copy_requested, parse_clipboard, rows_tsv, selection_tsv_vis};
 use ui_kit::theme::RespTip;
 
 use crate::theme;
@@ -11,19 +16,11 @@ use egui::{Color32, Sense};
 use egui_extras::{Column, TableBuilder};
 use std::cell::Cell;
 
-/// 网格只读行访问抽象:同时支持 `RowStore`(查询结果集,扁平字符串池零拷贝)
-/// 与 `[Vec<Option<String>>]`(Parquet/Kafka/表页小批量数据)
-pub trait RowAccess {
-    fn row_count(&self) -> usize;
-    fn cell_str(&self, row: usize, col: usize) -> Option<&str>;
-    fn has_cell(&self, row: usize, col: usize) -> bool {
-        row < self.row_count()
-    }
-}
+pub use shujing_core::RowAccess;
 
 /// 包一层本 crate 的类型来实现 ui-kit 的 CellRows(孤儿规则:不能直接给 core 的 RowStore 实现
 /// 别家 crate 的 trait)。列宽/对齐启发式经它直接借用数据源,逐帧零分配
-struct Cells<'a, R: ?Sized>(&'a R);
+pub(crate) struct Cells<'a, R: ?Sized>(pub(crate) &'a R);
 
 impl<R: RowAccess + ?Sized> theme::CellRows for Cells<'_, R> {
     fn cell_row_count(&self) -> usize {
@@ -31,67 +28,6 @@ impl<R: RowAccess + ?Sized> theme::CellRows for Cells<'_, R> {
     }
     fn cell_str(&self, row: usize, col: usize) -> Option<&str> {
         self.0.cell_str(row, col)
-    }
-}
-
-impl RowAccess for shujing_core::RowStore {
-    #[inline]
-    fn row_count(&self) -> usize {
-        self.len()
-    }
-    #[inline]
-    fn cell_str(&self, row: usize, col: usize) -> Option<&str> {
-        self.cell(row, col)
-    }
-    #[inline]
-    fn has_cell(&self, row: usize, col: usize) -> bool {
-        row < self.len() && col < self.row_len(row)
-    }
-}
-
-/// Arc 共享的结果集走同一套绘制/导出泛型(克隆 ExecResult 是浅拷贝)
-impl RowAccess for std::sync::Arc<shujing_core::RowStore> {
-    #[inline]
-    fn row_count(&self) -> usize {
-        self.len()
-    }
-    #[inline]
-    fn cell_str(&self, row: usize, col: usize) -> Option<&str> {
-        self.cell(row, col)
-    }
-    #[inline]
-    fn has_cell(&self, row: usize, col: usize) -> bool {
-        row < self.len() && col < self.row_len(row)
-    }
-}
-
-impl RowAccess for [Vec<Option<String>>] {
-    #[inline]
-    fn row_count(&self) -> usize {
-        self.len()
-    }
-    #[inline]
-    fn cell_str(&self, row: usize, col: usize) -> Option<&str> {
-        self.get(row).and_then(|r| r.get(col)).and_then(|c| c.as_deref())
-    }
-    #[inline]
-    fn has_cell(&self, row: usize, col: usize) -> bool {
-        self.get(row).is_some_and(|r| col < r.len())
-    }
-}
-
-impl RowAccess for Vec<Vec<Option<String>>> {
-    #[inline]
-    fn row_count(&self) -> usize {
-        self.len()
-    }
-    #[inline]
-    fn cell_str(&self, row: usize, col: usize) -> Option<&str> {
-        self.as_slice().cell_str(row, col)
-    }
-    #[inline]
-    fn has_cell(&self, row: usize, col: usize) -> bool {
-        self.as_slice().has_cell(row, col)
     }
 }
 
@@ -190,19 +126,6 @@ pub(crate) fn move_cell(
     }
 }
 
-/// 剪贴板文本 → 行 × 列(换行分行、制表符分列;去掉首尾空行与行尾 \r)
-pub(crate) fn parse_clipboard(text: &str) -> Vec<Vec<String>> {
-    text.trim_matches('\n')
-        .split('\n')
-        .map(|line| {
-            line.trim_end_matches('\r')
-                .split('\t')
-                .map(str::to_string)
-                .collect()
-        })
-        .collect()
-}
-
 /// 选区两端归一化为(左上,右下)
 pub(crate) fn norm_range(r: ((usize, usize), (usize, usize))) -> ((usize, usize), (usize, usize)) {
     let ((r1, c1), (r2, c2)) = r;
@@ -256,8 +179,14 @@ pub(crate) fn reset_double_click(ctx: &egui::Context, key: egui::Id) {
 }
 
 /// 单元格的交互感度:可点(右键菜单)但不参与 Tab 焦点遍历——网格自己有一个焦点位
-fn cell_sense() -> Sense {
+pub(crate) fn cell_sense() -> Sense {
     Sense::click() - Sense::focusable_noninteractive()
+}
+
+/// egui 0.31 的 context_menu 会把 click 的焦点位加回来。只在触发和已展开时调用，
+/// 否则滚动经过的每个临时 ID 都会进入焦点导航缓存。
+pub(crate) fn cell_menu_needed(resp: &egui::Response) -> bool {
+    resp.secondary_clicked() || resp.context_menu_opened()
 }
 
 // ---------------------------------------------------------------- 选中态与命中
@@ -301,6 +230,8 @@ impl GridSel {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct GridCols {
     pub order: Vec<String>,
+    // 记录重排时的自然列位置。同名输出列（例如 JOIN 的两个 id）也只能各出现一次。
+    positions: Vec<usize>,
     /// 自适应的可视列(下一帧该列按内容宽画一帧,Column::exact 会把宽度写进
     /// egui_extras 的状态持久化),用后即清
     pub autofit: Option<usize>,
@@ -340,9 +271,68 @@ fn cols_id(id_salt: &str) -> egui::Id {
     egui::Id::new(("grid-cols", id_salt))
 }
 
+#[cfg(test)]
 fn load_cols(ctx: &egui::Context, id_salt: &str) -> GridCols {
     ctx.memory(|m| m.data.get_temp::<GridCols>(cols_id(id_salt)))
         .unwrap_or_default()
+}
+
+/// 表结构变化后按列名恢复，每个自然列下标最多取一次，其余列保持原顺序。
+pub(crate) fn ordered_columns(columns: &[String], order: &[String]) -> Vec<usize> {
+    if order.is_empty() {
+        return (0..columns.len()).collect();
+    }
+    let mut by_name = std::collections::HashMap::<&str, Vec<usize>>::new();
+    for (i, name) in columns.iter().enumerate().rev() {
+        by_name.entry(name).or_default().push(i);
+    }
+    let mut used = vec![false; columns.len()];
+    let mut indices = Vec::with_capacity(columns.len());
+    for name in order {
+        if let Some(i) = by_name.get_mut(name.as_str()).and_then(Vec::pop) {
+            used[i] = true;
+            indices.push(i);
+        }
+    }
+    indices.extend((0..columns.len()).filter(|&i| !used[i]));
+    indices
+}
+
+impl GridCols {
+    fn visible(&self, columns: &[String]) -> Vec<usize> {
+        if self.positions.len() == columns.len()
+            && self.positions.iter().zip(&self.order).all(|(&i, name)| columns.get(i) == Some(name))
+        {
+            self.positions.clone()
+        } else {
+            ordered_columns(columns, &self.order)
+        }
+    }
+}
+
+pub(crate) fn natural_column(ctx: &egui::Context, id: &str, columns: &[String], col: usize) -> usize {
+    ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<GridCols>(cols_id(id));
+        if state.order.is_empty() {
+            col
+        } else {
+            state.visible(columns).get(col).copied().unwrap_or(col)
+        }
+    })
+}
+
+pub(crate) fn copy_with_headers(
+    ctx: &egui::Context,
+    id: &str,
+    result: &shujing_core::ExecResult,
+    changes: Option<&PendingChanges>,
+) {
+    let columns = &result.columns;
+    if let Some(range) = selection(ctx, id, (result.rows.len(), columns.len())) {
+        let vis = ctx.data_mut(|d| d.get_temp_mut_or_default::<GridCols>(cols_id(id)).visible(columns));
+        let rows = DisplayRows { rows: &result.rows, columns, changes };
+        ctx.copy_text(selection_tsv_vis(columns, &rows, &vis, range, true));
+    }
 }
 
 fn store_cols(ctx: &egui::Context, id_salt: &str, cols: GridCols) {
@@ -535,7 +525,7 @@ pub(crate) fn fill_cells(
 pub(crate) fn paste_cells(
     shape: (usize, usize),
     (r0, c0): (usize, usize),
-    block: &[Vec<String>],
+    block: &[Vec<&str>],
 ) -> (Vec<(usize, usize, String)>, Option<(usize, usize)>) {
     let mut out = Vec::new();
     let mut last = None;
@@ -549,50 +539,12 @@ pub(crate) fn paste_cells(
             if cc >= shape.1 {
                 break;
             }
-            out.push((rr, cc, val.clone()));
+            out.push((rr, cc, (*val).to_owned()));
             last = Some((rr, cc));
         }
     }
     (out, last)
 }
-
-/// 选区 → TSV,选区列坐标是显示序(vis 把它映射回自然列)。重排后显示序里的
-/// 连续区间在自然序里可能不连续,必须按 vis 逐列取
-pub(crate) fn selection_tsv_vis<R: RowAccess + ?Sized>(
-    columns: &[String],
-    rows: &R,
-    vis: &[usize],
-    ((r1, c1), (r2, c2)): ((usize, usize), (usize, usize)),
-    headers: bool,
-) -> String {
-    let cols: Vec<usize> = (c1..=c2).filter_map(|c| vis.get(c).copied()).collect();
-    let mut lines = Vec::new();
-    if headers {
-        lines.push(
-            cols.iter()
-                .map(|&i| columns[i].as_str())
-                .collect::<Vec<_>>()
-                .join("\t"),
-        );
-    }
-    for ri in r1..=r2.min(rows.row_count().saturating_sub(1)) {
-        if rows.row_count() == 0 {
-            break;
-        }
-        let cells: Vec<String> = cols
-            .iter()
-            .map(|&i| {
-                rows.cell_str(ri, i)
-                    .unwrap_or("NULL")
-                    .replace('\t', " ")
-                    .replace('\n', " ")
-            })
-            .collect();
-        lines.push(cells.join("\t"));
-    }
-    lines.join("\n")
-}
-
 
 fn copy_selection<R: RowAccess + ?Sized>(
     ctx: &egui::Context,
@@ -613,21 +565,6 @@ fn copy_selection<R: RowAccess + ?Sized>(
     }
 }
 
-/// 单元格显示值:有待保存改动取改动(包括改成 NULL),否则取原始值
-/// 单元格显示值:有待保存改动取改动(包括改成 NULL),否则取原始值。
-/// 两边都借用自更长寿的数据(改动表 / 结果集),逐格绘制零分配
-fn shown_cell<'a>(
-    changes: &'a [(usize, String, Option<String>)],
-    orig: Option<&'a str>,
-    ri: usize,
-    col: &str,
-) -> Option<&'a str> {
-    match changes.iter().find(|(r, cn, _)| *r == ri && cn == col) {
-        Some((_, _, nv)) => nv.as_deref(),
-        None => orig,
-    }
-}
-
 /// 单元格右键菜单(只读与可编辑网格共用)。右键落在多格选区内时,复制作用于整个选区
 #[allow(clippy::too_many_arguments)]
 fn cell_menu<R: RowAccess + ?Sized>(
@@ -644,7 +581,7 @@ fn cell_menu<R: RowAccess + ?Sized>(
     out: &GridOut,
 ) {
     let ctx = ui.ctx().clone();
-    let mut act = |ui: &mut egui::Ui| {
+    let act = |ui: &mut egui::Ui| {
         ui.close_menu();
     };
     if sel.is_some_and(|s| s.spanning() && s.contains(ri, ci_vis)) {
@@ -758,7 +695,20 @@ fn cell_editor(
 #[derive(Clone)]
 struct ViewState {
     col: String,
-    text: String,
+    // egui 读取临时状态时会 Clone；长文本仅在用户复制时才需要另一份 String。
+    text: std::sync::Arc<str>,
+}
+
+/// egui 的临时状态不会随标签自动销毁。重查时保留列布局，移除过期的全文。
+pub(crate) fn release_result(data: &mut egui::util::IdTypeMap, id: &str, removed: bool) {
+    data.remove::<ViewState>(view_id(id));
+    if removed {
+        data.remove::<GridCols>(cols_id(id));
+        data.remove::<GridMetaCache>(meta_id(id));
+        data.remove::<GridSel>(sel_id(id));
+        data.remove::<(usize, usize, bool)>(reveal_id(id));
+        data.remove::<f32>(egui::Id::new(("grid-hscroll", id)));
+    }
 }
 
 /// "查看完整内容"弹窗:长文本被列宽截断时用(只读网格双击/回车,或右键菜单打开)
@@ -783,7 +733,7 @@ fn draw_view_modal(ctx: &egui::Context, id_salt: &str) {
                 .show(ui, |ui| {
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(&v.text)
+                            egui::RichText::new(v.text.as_ref())
                                 .font(theme::mono(12.0))
                                 .color(p.cell_text),
                         )
@@ -805,7 +755,7 @@ fn draw_view_modal(ctx: &egui::Context, id_salt: &str) {
             });
         });
     if copy_it {
-        ctx.copy_text(v.text.clone());
+        ctx.copy_text(v.text.to_string());
     }
     if close || modal.should_close() {
         ctx.memory_mut(|m| {
@@ -818,7 +768,7 @@ fn draw_view_modal(ctx: &egui::Context, id_salt: &str) {
 
 /// 可编辑结果集的编辑态(与调用方共享;只读网格传 None)
 struct EditFields<'a> {
-    changes: &'a [(usize, String, Option<String>)],
+    changes: &'a PendingChanges,
     editing: &'a mut Option<(usize, usize)>,
     draft: &'a mut String,
 }
@@ -837,12 +787,6 @@ struct GridOut {
     refocus: Cell<bool>,
 }
 
-static NONE_CELL: Option<String> = None;
-
-/// 画结果网格。`esc_to` = 网格持焦时按 Esc 把焦点交给谁(查询页交给 SQL 编辑器;
-/// None = 只放开焦点)。返回 (请求开始编辑的格, 要写入的格);只读网格两者皆空
-#[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 /// 结果网格的列宽/数值列缓存(按网格 id 存):启发式采样 80 行 + 数值判定解析
 /// 200 行,表数据页早已缓存,这里此前每帧全量重算(宽结果集滚动/悬停时
 /// 每帧几毫秒纯浪费)。行数或列签名变了才重算
@@ -882,23 +826,8 @@ fn grid_meta_sig<R: RowAccess + ?Sized>(
     hasher.finish()
 }
 
-/// 改动索引:(行号 → 列名集合),替代逐格线性扫 changes。
-/// 批量粘贴/填充会一次记下成百上千处改动,此前每个可见格每帧都要
-/// 把全部改动比对一遍(万格×千改动=千万次字符串比较/帧)
-type ChangedIx = std::collections::HashMap<usize, std::collections::HashSet<String>>;
-
-fn build_changed_ix(changes: &[(usize, String, Option<String>)]) -> ChangedIx {
-    let mut m: ChangedIx = Default::default();
-    for (r, c, _) in changes {
-        m.entry(*r).or_default().insert(c.clone());
-    }
-    m
-}
-
-fn has_changed(ix: &ChangedIx, ri: usize, col: &str) -> bool {
-    ix.get(&ri).is_some_and(|s| s.contains(col))
-}
-
+/// 只读和可编辑结果共用。列宽推断使用原始数据，编辑、绘制和复制读取当前显示值。
+#[allow(clippy::too_many_arguments)]
 fn draw_grid<R: RowAccess + ?Sized>(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -947,24 +876,11 @@ fn draw_grid<R: RowAccess + ?Sized>(
     let mut sel = load_sel(ui.ctx(), id_salt, shape);
     // 列顺序(列头拖动重排)→ 显示序 vis(元素是自然列下标)。col_order 只含现存列,
     // 结果集换列(名字对不上)时整段作废回自然序;schema 新列排尾部
-    let mut cols_st = load_cols(ui.ctx(), id_salt);
+    // 取出状态，帧末再存回，避免每帧克隆全部列名。
+    let mut cols_st = ui.ctx().data_mut(|d| d.remove_temp::<GridCols>(cols_id(id_salt))).unwrap_or_default();
     let col_autofit_req = cols_st.autofit.take();
     let col_carry = cols_st.carry.take();
-    let vis: Vec<usize> = if cols_st.order.is_empty() {
-        (0..columns.len()).collect()
-    } else {
-        let mut v: Vec<usize> = cols_st
-            .order
-            .iter()
-            .filter_map(|n| columns.iter().position(|c| c == n))
-            .collect();
-        for i in 0..columns.len() {
-            if !v.contains(&i) {
-                v.push(i);
-            }
-        }
-        v
-    };
+    let vis = cols_st.visible(columns);
     // 精确宽度帧:重排后列宽跟着列走(整排)/ 双击列缘的自适应(只这一列,其余列照旧
     // 保留状态里的宽度,手拖过的不会被顺手重置)。Column::exact 把宽度写进 egui_extras
     // 的状态持久化,下一帧起恢复 initial+可拖
@@ -990,10 +906,11 @@ fn draw_grid<R: RowAccess + ?Sized>(
     let editing_rendered = Cell::new(false);
     let out = GridOut::default();
     let mut commits: Vec<(usize, usize, String)> = Vec::new();
-    let changed_ix = edits
-        .as_ref()
-        .map(|e| build_changed_ix(e.changes))
-        .unwrap_or_default();
+    let rows = &DisplayRows {
+        rows,
+        columns,
+        changes: edits.as_ref().map(|e| e.changes).filter(|c| !c.is_empty()),
+    };
     // 右键菜单会拿走焦点,关掉时却不还(Esc / 点到别处 / 点了菜单项都一样),键盘导航就此失效。
     // 这里逐帧记"本网格的菜单开着吗",从开到关的那一帧把焦点交还网格。
     // 菜单只能从指针所在处打开:平时只问指针下那一格,上一帧有菜单时才逐格问
@@ -1001,9 +918,8 @@ fn draw_grid<R: RowAccess + ?Sized>(
     let menu_open_last = ui
         .memory(|m| m.data.get_temp::<bool>(menu_key))
         .unwrap_or(false);
-    let pointer_here = ui
-        .input(|i| i.pointer.latest_pos())
-        .is_some_and(|pt| outer.contains(pt));
+    let hover_pos = ui.input(|i| i.pointer.latest_pos());
+    let pointer_here = hover_pos.is_some_and(|pt| outer.contains(pt));
     let menu_open = Cell::new(false);
 
     // 结果网格和表数据页共用同一套横向滚动条策略:常驻、实体、高可见度
@@ -1083,20 +999,18 @@ fn draw_grid<R: RowAccess + ?Sized>(
                         );
                         let resp = ui.allocate_rect(rect, Sense::click());
                         // 悬停提示:列名/类型 + 字段注释(单表查询时随结构拉取)
-                        let mut tip = format!(
-                            "{}\n{}",
-                            columns[ci],
-                            theme::type_at(column_types, ci)
-                        );
-                        if let Some(cm) = col_comments
-                            .and_then(|m| m.get(&columns[ci]))
-                            .map(|s| s.trim())
-                            .filter(|s| !s.is_empty())
-                        {
-                            tip.push('\n');
-                            tip.push_str(cm);
+                        if resp.hovered() {
+                            let mut tip = format!("{}\n{}", columns[ci], theme::type_at(column_types, ci));
+                            if let Some(cm) = col_comments
+                                .and_then(|m| m.get(&columns[ci]))
+                                .map(|s| s.trim())
+                                .filter(|s| !s.is_empty())
+                            {
+                                tip.push('\n');
+                                tip.push_str(cm);
+                            }
+                            resp.clone().tip(tip);
                         }
-                        resp.clone().tip(tip);
                         grid_header_freeze_menu(&resp, vw, vis.len(), frozen, grid_id);
                     });
                 }
@@ -1112,9 +1026,10 @@ fn draw_grid<R: RowAccess + ?Sized>(
                 let ws = body.widths().to_vec();
                 actual_widths.set(ws.clone());
                 let brect = body.max_rect();
+                let batch = body_painter.with_clip_rect(brect);
                 // 行悬停:每格用自身矩形判定(跨行累积并工会点亮悬停行下方全部行)
-                let hovers = |ui: &egui::Ui, rect: egui::Rect| {
-                    ui.input(|i| i.pointer.latest_pos())
+                let hovers = |rect: egui::Rect| {
+                    hover_pos
                         .map(|pt| {
                             pt.y >= rect.top()
                                 && pt.y < rect.bottom()
@@ -1129,7 +1044,7 @@ fn draw_grid<R: RowAccess + ?Sized>(
                     row.col(|ui| {
                         let rect = ui.max_rect();
                         row_y.set(rect.top());
-                        theme::paint_grid_row_bg(ui.painter(), rect, ri, hovers(ui, rect), false);
+                        theme::paint_grid_row_bg(ui.painter(), rect, ri, hovers(rect), false);
                         theme::paint_grid_rowno(ui.painter(), rect, ri + 1);
                     });
                     for (vw, &ci) in vis.iter().enumerate() {
@@ -1150,9 +1065,18 @@ fn draw_grid<R: RowAccess + ?Sized>(
                             if !ui.is_rect_visible(rect) && !editing_here {
                                 return;
                             }
-                            let painter = ui.painter().with_clip_rect(rect);
-                            let changed = has_changed(&changed_ix, ri, col);
-                            theme::paint_grid_row_bg(&painter, rect, ri, hovers(ui, rect), changed);
+                            let clipped;
+                            let painter = if !editing_here
+                                && batch.clip_rect().contains_rect(rect)
+                                && ui.clip_rect().contains_rect(rect)
+                            {
+                                &batch
+                            } else {
+                                clipped = ui.painter().with_clip_rect(rect);
+                                &clipped
+                            };
+                            let (shown, changed) = rows.display(ri, ci);
+                            theme::paint_grid_row_bg(painter, rect, ri, hovers(rect), changed);
                             if editing_here {
                                 editing_rendered.set(true);
                                 let e = edits.as_mut().unwrap();
@@ -1175,14 +1099,8 @@ fn draw_grid<R: RowAccess + ?Sized>(
                                     out.refocus.set(true);
                                 }
                             } else {
-                                let shown = shown_cell(
-                                    edits.as_ref().map_or(&[], |e| e.changes),
-                                    rows.cell_str(ri, ci),
-                                    ri,
-                                    col,
-                                );
                                 theme::paint_grid_cell_text(
-                                    &painter,
+                                    painter,
                                     rect,
                                     col,
                                     shown,
@@ -1190,21 +1108,23 @@ fn draw_grid<R: RowAccess + ?Sized>(
                                     numeric[ci],
                                 );
                                 let resp = ui.allocate_rect(rect, cell_sense());
-                                let _ = resp.clone().context_menu(|ui| {
-                                    cell_menu(
-                                        ui,
-                                        columns,
-                                        rows,
-                                        &vis,
-                                        sel,
-                                        ri,
-                                        ci,
-                                        vw,
-                                        shown,
-                                        edits.is_some(),
-                                        &out,
-                                    );
-                                });
+                                if cell_menu_needed(&resp) {
+                                    resp.context_menu(|ui| {
+                                        cell_menu(
+                                            ui,
+                                            columns,
+                                            rows,
+                                            &vis,
+                                            sel,
+                                            ri,
+                                            ci,
+                                            vw,
+                                            shown,
+                                            edits.is_some(),
+                                            &out,
+                                        );
+                                    });
+                                }
                                 if menu_open_last || (pointer_here && resp.contains_pointer()) {
                                     if resp.context_menu_opened() {
                                         menu_open.set(true);
@@ -1216,7 +1136,7 @@ fn draw_grid<R: RowAccess + ?Sized>(
                     // 末尾占位列:延续行底色
                     row.col(|ui| {
                         let rect = ui.max_rect();
-                        theme::paint_grid_row_bg(ui.painter(), rect, ri, hovers(ui, rect), false);
+                        theme::paint_grid_row_bg(ui.painter(), rect, ri, hovers(rect), false);
                     });
                     geom.vis_rows.push((ri, row_y.get()));
                 });
@@ -1471,6 +1391,7 @@ fn draw_grid<R: RowAccess + ?Sized>(
                 if let Some(t) = nearest_boundary(pt) {
                     if let Some(v) = reorder_vis(&vis, src, t) {
                         // 显示序列里搬一格,列名固化回 order
+                        cols_st.positions.clone_from(&v);
                         cols_st.order = v.iter().map(|&ci| columns[ci].clone()).collect();
                         // 宽度跟着列走:下一帧按新显示序把各列原宽度搬到新位置
                         cols_st.carry = carry_by_vis(ws.get(1..).unwrap_or(&[]), &vis, &v);
@@ -1499,17 +1420,6 @@ fn draw_grid<R: RowAccess + ?Sized>(
     let nat_of = |c: usize| vis.get(c).copied().unwrap_or(c);
     // 现值(优先待保存改动):取原始值会让回车静默撤销改动
     let current = |r: usize, c: usize| -> String {
-        let Some(col) = columns.get(c) else {
-            return String::new();
-        };
-        if !rows.has_cell(r, c) {
-            return String::new();
-        }
-        if let Some(e) = edits.as_ref() {
-            if let Some((_, _, v)) = e.changes.iter().find(|(r2, c2, _)| *r2 == r && c2 == col) {
-                return v.clone().unwrap_or_default();
-            }
-        }
         rows.cell_str(r, c).unwrap_or_default().to_string()
     };
     if let Some((ri, ci)) = dbl_cell {
@@ -1546,7 +1456,7 @@ fn draw_grid<R: RowAccess + ?Sized>(
             sel = Some(GridSel::new((0, 0), (rows.row_count() - 1, last_col), shape));
         }
         // 单格原样 / 矩形选区 TSV
-        if cmd(egui::Key::C) {
+        if ui.input(copy_requested) {
             if let Some(s) = sel {
                 copy_selection(ui.ctx(), columns, rows, &vis, s);
             }
@@ -1643,22 +1553,22 @@ fn draw_grid<R: RowAccess + ?Sized>(
     // 只是暂存改动,保存前不会碰数据库
     if editable {
         if let Some(text) = paste {
-            let block = parse_clipboard(&text);
             // 锚点:选区左上角
             if let Some((r0, c0)) = sel.map(|s| s.norm().0) {
+                let block = parse_clipboard(&text, (shape.0.saturating_sub(r0), shape.1.saturating_sub(c0)));
                 let single = block.len() == 1 && block[0].len() == 1;
                 if single && sel.is_some_and(|s| s.spanning()) {
                     // 单值贴进多格选区 = 填充整个选区(走和"打字后回车"同一条路)
                     commits.extend(fill_cells(
                         sel.map_or(((r0, c0), (r0, c0)), GridSel::norm),
-                        &block[0][0],
+                        block[0][0],
                     ));
                 } else {
                     let (cells, last) = paste_cells(shape, (r0, c0), &block);
                     if let Some(last) = last {
                         sel = Some(GridSel::new((r0, c0), last, shape));
                     }
-                    commits.extend(cells);
+                    commits = cells;
                 }
             }
         }
@@ -1675,6 +1585,10 @@ fn draw_grid<R: RowAccess + ?Sized>(
         }
     }
 
+    // 粘贴、清空或键盘导航会结束连续点击。否则紧接着从同格拖选会误进编辑。
+    if !commits.is_empty() || moved.is_some() {
+        reset_double_click(ui.ctx(), dbl_key);
+    }
     if let Some(req) = moved {
         ui.memory_mut(|m| m.data.insert_temp(reveal_id(id_salt), req));
     }
@@ -1750,7 +1664,7 @@ fn draw_grid<R: RowAccess + ?Sized>(
     if let Some((col, text)) = out.view.take() {
         ui.memory_mut(|m| {
             m.data
-                .insert_temp(view_id(id_salt), ViewState { col, text })
+                .insert_temp(view_id(id_salt), ViewState { col, text: text.into() })
         });
     }
     if let Some((r, c)) = open_view {
@@ -1762,7 +1676,7 @@ fn draw_grid<R: RowAccess + ?Sized>(
                         view_id(id_salt),
                         ViewState {
                             col: col.clone(),
-                            text: rows.cell_str(r, nat).unwrap_or_default().to_string(),
+                            text: rows.cell_str(r, nat).unwrap_or_default().into(),
                         },
                     )
                 });
@@ -1773,10 +1687,9 @@ fn draw_grid<R: RowAccess + ?Sized>(
     store_cols(ui.ctx(), id_salt, cols_st);
     ui.spacing_mut().item_spacing = old_spacing;
     // 出了这个函数,列一律是自然列下标(调用方按列名记改动/回写)
-    let commits = commits
-        .into_iter()
-        .map(|(r, c, v)| (r, nat_of(c), v))
-        .collect();
+    for (_, col, _) in &mut commits {
+        *col = nat_of(*col);
+    }
     (start_edit, commits)
 }
 
@@ -1809,14 +1722,13 @@ pub fn result_rows<R: RowAccess + ?Sized>(
 /// 可编辑结果集(查询回写):双击/回车进入编辑,改动以 (行号,列名,新值) 记在 changes。
 /// 返回 (请求开始编辑的格, 要写入的格);开始编辑由调用方置 draft,写入由调用方记 changes
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 pub fn result_rows_editable<R: RowAccess + ?Sized>(
     ui: &mut egui::Ui,
     id_salt: &str,
     columns: &[String],
     column_types: &[String],
     rows: &R,
-    changes: &[(usize, String, Option<String>)],
+    changes: &PendingChanges,
     editing: &mut Option<(usize, usize)>,
     draft: &mut String,
     frozen: &mut usize,
@@ -1955,7 +1867,6 @@ fn grid_header_freeze_menu(
 /// 查询结果网格的冻结覆盖层:横向滚动时把行号+前 N 列钉在视口左侧重绘。
 /// 表头、数据格与底层同一套绘制;交互(选中/右键菜单/双击/编辑框)也一致
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 fn draw_frozen_grid_overlay<R: RowAccess + ?Sized>(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -1963,7 +1874,7 @@ fn draw_frozen_grid_overlay<R: RowAccess + ?Sized>(
     vis: &[usize],
     column_types: &[String],
     numeric: &[bool],
-    rows: &R,
+    rows: &DisplayRows<'_, R>,
     frozen: &mut usize,
     offset_x: f32,
     prev_hscroll: f32,
@@ -1983,10 +1894,6 @@ fn draw_frozen_grid_overlay<R: RowAccess + ?Sized>(
     if frozen_n == 0 || offset_x <= 0.5 {
         return;
     }
-    let changed_ix = edits
-        .as_ref()
-        .map(|e| build_changed_ix(e.changes))
-        .unwrap_or_default();
     let frozen_ws: Vec<f32> = (0..frozen_n)
         .map(|v| widths.get(1 + v).copied().unwrap_or(120.0))
         .collect();
@@ -2058,7 +1965,7 @@ fn draw_frozen_grid_overlay<R: RowAccess + ?Sized>(
             let w = frozen_ws[vw];
             let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, theme::row_h()));
             let cp = painter.with_clip_rect(rect);
-            let changed = has_changed(&changed_ix, ri, col);
+            let (shown, changed) = rows.display(ri, ci);
             theme::paint_grid_row_bg(&cp, rect, ri, hovered, changed);
             // 编辑框归属:横向滚动时冻结列的编辑框由覆盖层持有(与底层互斥)
             let editing_here =
@@ -2079,32 +1986,28 @@ fn draw_frozen_grid_overlay<R: RowAccess + ?Sized>(
                     out.refocus.set(true);
                 }
             } else {
-                let shown = shown_cell(
-                    edits.as_ref().map_or(&[], |e| e.changes),
-                    rows.cell_str(ri, ci),
-                    ri,
-                    col,
-                );
                 let resp = ui.interact(
                     rect,
                     egui::Id::new(("qfz-c", id_salt, ri, vw)),
                     cell_sense(),
                 );
-                let _ = resp.clone().context_menu(|ui| {
-                    cell_menu(
-                        ui,
-                        columns,
-                        rows,
-                        vis,
-                        sel,
-                        ri,
-                        ci,
-                        vw,
-                        shown,
-                        edits.is_some(),
-                        out,
-                    );
-                });
+                if cell_menu_needed(&resp) {
+                    resp.context_menu(|ui| {
+                        cell_menu(
+                            ui,
+                            columns,
+                            rows,
+                            vis,
+                            sel,
+                            ri,
+                            ci,
+                            vw,
+                            shown,
+                            edits.is_some(),
+                            out,
+                        );
+                    });
+                }
                 if menu_open_last || (pointer_here && resp.contains_pointer()) {
                     if resp.context_menu_opened() {
                         menu_open.set(true);
@@ -2345,12 +2248,12 @@ mod tests {
     #[test]
     fn clipboard_parses_rows_and_cells() {
         assert_eq!(
-            parse_clipboard("a\tb\nc\td\r\n"),
+            parse_clipboard("a\tb\nc\td\r\n", (2, 2)),
             vec![vec!["a", "b"], vec!["c", "d"]]
         );
-        assert_eq!(parse_clipboard("单格"), vec![vec!["单格"]]);
+        assert_eq!(parse_clipboard("单格", (1, 1)), vec![vec!["单格"]]);
         // 空单元格保留(贴进去 = 置 NULL),不塌成少一列
-        assert_eq!(parse_clipboard("\tb\n\n"), vec![vec!["", "b"]]);
+        assert_eq!(parse_clipboard("\tb\n\n", (2, 2)), vec![vec!["", "b"]]);
     }
 
     /// 指针 → 单元格:行号列/表头/表尾/占位列都不算;横向滚动按内容坐标换算;
@@ -2460,6 +2363,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn duplicate_output_names_keep_distinct_column_indices() {
+        let names = ["id", "value", "id"].map(String::from);
+        let state = GridCols {
+            order: ["id", "id", "value"].map(String::from).into(),
+            positions: vec![2, 0, 1],
+            ..Default::default()
+        };
+        assert_eq!(state.visible(&names), vec![2, 0, 1]);
+        let updated = ["name", "id", "value", "id"].map(String::from);
+        assert_eq!(state.visible(&updated), vec![1, 3, 2, 0]);
+        assert_eq!(state.visible(&updated[..3]), vec![1, 2, 0]);
+    }
+
     /// 显示序列重排:源列搬到目标边界;落在自己两侧的边界 = 原地不动
     #[test]
     fn reorder_vis_moves_column_to_boundary() {
@@ -2504,41 +2421,28 @@ mod tests {
             &[Some("2"), Some("乙")],
             &[Some("3"), None],
         ]);
-        let changes = vec![
-            (0usize, "name".to_string(), None),
-            (1usize, "name".to_string(), Some("丙".to_string())),
-            (2usize, "name".to_string(), Some("丁".to_string())),
-        ];
-        assert_eq!(shown_cell(&changes, data[0][1].as_deref(), 0, "name"), None);
-        assert_eq!(
-            shown_cell(&changes, data[1][1].as_deref(), 1, "name"),
-            Some("丙")
-        );
-        // 本来就是 NULL、被改成有值
-        assert_eq!(
-            shown_cell(&changes, data[2][1].as_deref(), 2, "name"),
-            Some("丁")
-        );
-        // 没有改动的格取原始值
-        assert_eq!(
-            shown_cell(&changes, data[0][0].as_deref(), 0, "id"),
-            Some("1")
-        );
+        let mut changes = PendingChanges::default();
+        changes.edit_query(0, "name", Some("甲"), None);
+        changes.edit_query(1, "name", Some("乙"), Some("丙".into()));
+        changes.edit_query(2, "name", None, Some("丁".into()));
+        let displayed = DisplayRows { rows: &data, columns: &cols, changes: Some(&changes) };
+        assert_eq!(displayed.cell_str(0, 1), None);
+        assert_eq!(displayed.cell_str(1, 1), Some("丙"));
+        assert_eq!(displayed.cell_str(2, 1), Some("丁"));
+        assert_eq!(displayed.cell_str(0, 0), Some("1"));
+        assert_eq!(selection_tsv_vis(&cols, &displayed, &[1, 0], ((0, 0), (2, 1)), true),
+            "name\tid\nNULL\t1\n丙\t2\n丁\t3");
+        assert_eq!(data[0][1].as_deref(), Some("甲"));
     }
 
     #[test]
     fn paste_and_fill_produce_per_cell_writes() {
-        let blk = |v: &[&[&str]]| -> Vec<Vec<String>> {
-            v.iter()
-                .map(|line| line.iter().map(|s| s.to_string()).collect())
-                .collect()
-        };
         // 2×3 的块贴到 3×3 结果集的 (2,1):越界的行、列丢弃
         let (cells, last) =
-            paste_cells((3, 3), (2, 1), &blk(&[&["a", "b", "c"], &["d", "e", "f"]]));
+            paste_cells((3, 3), (2, 1), &[vec!["a", "b", "c"], vec!["d", "e", "f"]]);
         assert_eq!(cells, vec![(2, 1, "a".into()), (2, 2, "b".into())]);
         assert_eq!(last, Some((2, 2)));
-        let (cells, last) = paste_cells((3, 3), (0, 0), &blk(&[&["a", "b"], &["c", "d"]]));
+        let (cells, last) = paste_cells((3, 3), (0, 0), &[vec!["a", "b"], vec!["c", "d"]]);
         assert_eq!(cells.len(), 4);
         assert_eq!(last, Some((1, 1)));
         // 空块什么都不写
@@ -2559,6 +2463,25 @@ mod tests {
     }
 
     /// 选中态按网格 id 存取;结果集形状变了(重新查询)旧选区作废
+    #[test]
+    fn releasing_a_result_drops_large_preview_and_keeps_only_live_layouts() {
+        let ctx = egui::Context::default();
+        let id = "grid-memory";
+        let text: std::sync::Arc<str> = "正文".repeat(8192).into();
+        let weak = std::sync::Arc::downgrade(&text);
+        ctx.data_mut(|d| {
+            d.insert_temp(view_id(id), ViewState { col: "msg".into(), text });
+            d.insert_temp(cols_id(id), GridCols::default());
+        });
+        assert!(debug_view_open(&ctx, id));
+        ctx.data_mut(|d| release_result(d, id, false));
+        assert!(weak.upgrade().is_none());
+        assert!(!debug_view_open(&ctx, id));
+        assert!(ctx.data(|d| d.get_temp::<GridCols>(cols_id(id))).is_some());
+        ctx.data_mut(|d| release_result(d, id, true));
+        assert!(ctx.data(|d| d.get_temp::<GridCols>(cols_id(id))).is_none());
+    }
+
     #[test]
     fn selection_is_stored_per_grid_and_invalidated_by_shape() {
         let ctx = egui::Context::default();

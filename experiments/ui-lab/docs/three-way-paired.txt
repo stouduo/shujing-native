@@ -1,0 +1,36 @@
+[app] shujing-gpui pair=1
+shujing-gpui [motion] scale=2 samples=240 advanced=240 last=557 hz=60.0 p50_ms=16.69 p95_ms=18.52 over25=0 cpu_percent=33.2 cpu_ms_per_update=5.54
+[app] shujing-egui-probe pair=1
+shujing-egui-probe [motion] scale=2 samples=240 advanced=240 last=560 hz=60.0 p50_ms=16.66 p95_ms=17.04 over25=0 cpu_percent=22.2 cpu_ms_per_update=3.70
+[app] shujing-cpui pair=1
+shujing-cpui [motion] scale=2 samples=240 advanced=240 last=558 hz=60.0 p50_ms=16.66 p95_ms=16.83 over25=0 cpu_percent=49.6 cpu_ms_per_update=8.27
+[app] shujing-gpui pair=2
+shujing-gpui [motion] scale=2 samples=240 advanced=240 last=557 hz=60.0 p50_ms=16.67 p95_ms=18.42 over25=0 cpu_percent=31.3 cpu_ms_per_update=5.21
+[app] shujing-cpui pair=2
+shujing-cpui [motion] scale=2 samples=240 advanced=240 last=558 hz=60.0 p50_ms=16.67 p95_ms=16.92 over25=0 cpu_percent=50.0 cpu_ms_per_update=8.34
+[app] shujing-egui-probe pair=2
+shujing-egui-probe [motion] scale=2 samples=240 advanced=240 last=560 hz=60.0 p50_ms=16.66 p95_ms=17.09 over25=0 cpu_percent=21.6 cpu_ms_per_update=3.60
+[app] shujing-egui-probe pair=3
+shujing-egui-probe [motion] scale=2 samples=240 advanced=240 last=560 hz=60.0 p50_ms=16.65 p95_ms=17.05 over25=0 cpu_percent=21.6 cpu_ms_per_update=3.60
+[app] shujing-gpui pair=3
+shujing-gpui [motion] scale=2 samples=240 advanced=240 last=557 hz=60.0 p50_ms=16.66 p95_ms=18.49 over25=0 cpu_percent=33.1 cpu_ms_per_update=5.52
+[app] shujing-cpui pair=3
+shujing-cpui [motion] scale=2 samples=240 advanced=240 last=558 hz=60.0 p50_ms=16.67 p95_ms=16.73 over25=0 cpu_percent=48.4 cpu_ms_per_update=8.07
+[app] shujing-egui-probe pair=4
+shujing-egui-probe [motion] scale=2 samples=240 advanced=240 last=560 hz=60.0 p50_ms=16.66 p95_ms=16.98 over25=0 cpu_percent=21.6 cpu_ms_per_update=3.60
+[app] shujing-cpui pair=4
+shujing-cpui [motion] scale=2 samples=240 advanced=240 last=558 hz=60.0 p50_ms=16.67 p95_ms=16.80 over25=0 cpu_percent=49.9 cpu_ms_per_update=8.32
+[app] shujing-gpui pair=4
+shujing-gpui [motion] scale=2 samples=240 advanced=240 last=557 hz=60.0 p50_ms=16.68 p95_ms=18.42 over25=0 cpu_percent=32.7 cpu_ms_per_update=5.46
+[app] shujing-cpui pair=5
+shujing-cpui [motion] scale=2 samples=240 advanced=240 last=558 hz=60.0 p50_ms=16.67 p95_ms=16.74 over25=0 cpu_percent=47.4 cpu_ms_per_update=7.89
+[app] shujing-gpui pair=5
+shujing-gpui [motion] scale=2 samples=240 advanced=240 last=557 hz=60.0 p50_ms=16.67 p95_ms=18.46 over25=0 cpu_percent=32.9 cpu_ms_per_update=5.49
+[app] shujing-egui-probe pair=5
+shujing-egui-probe [motion] scale=2 samples=240 advanced=240 last=560 hz=60.0 p50_ms=16.66 p95_ms=17.05 over25=0 cpu_percent=21.8 cpu_ms_per_update=3.63
+[app] shujing-cpui pair=6
+shujing-cpui [motion] scale=2 samples=240 advanced=240 last=558 hz=60.0 p50_ms=16.66 p95_ms=16.73 over25=0 cpu_percent=49.4 cpu_ms_per_update=8.23
+[app] shujing-egui-probe pair=6
+shujing-egui-probe [motion] scale=2 samples=240 advanced=240 last=560 hz=60.0 p50_ms=16.66 p95_ms=17.09 over25=0 cpu_percent=21.1 cpu_ms_per_update=3.52
+[app] shujing-gpui pair=6
+shujing-gpui [motion] scale=2 samples=240 advanced=240 last=557 hz=60.0 p50_ms=16.66 p95_ms=18.39 over25=0 cpu_percent=33.2 cpu_ms_per_update=5.54

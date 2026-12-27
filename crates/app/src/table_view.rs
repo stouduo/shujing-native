@@ -1,12 +1,15 @@
 //! 表数据网格视图 + 标签栏 + 连接弹窗 + eframe::App 实现。
 //! egui 即时模式惯例:绘制函数返回"动作",由 update 循环执行(避免 self 双重借用)。
+mod footer;
+
 use ui_kit::theme::RespTip;
 
 use crate::app::{BgEvent, ConnModal, RedisOp, ShujingApp, TabKind, TableTab};
+use crate::export::{export_rows_json, Format as ExportFormat};
 use crate::net;
 use crate::query;
 use crate::structure;
-use crate::grid::{RowAccess,
+use crate::grid::{PendingChanges, RowAccess, rows_tsv, selection_tsv_vis,
     key_motion, move_cell, norm_range, parse_clipboard, range_tint, GridMotion,
     EDIT_FOCUS_KEYS, GRID_FOCUS_KEYS,
 };
@@ -115,8 +118,9 @@ pub enum TabAction {
         tab_id: String,
         size: usize,
     },
-    ExportCsv {
+    ExportFile {
         tab_id: String,
+        format: ExportFormat,
     },
     ExportSql {
         tab_id: String,
@@ -129,20 +133,6 @@ pub enum TabAction {
     },
     RunQuery {
         tab_id: String,
-    },
-    ExportQueryCsv {
-        tab_id: String,
-    },
-    /// 导出 Excel(表页/查询页共用,弹保存框)
-    ExportXlsx {
-        suggest: String,
-        columns: Vec<String>,
-        rows: Vec<Vec<Option<String>>>,
-    },
-    ExportParquet {
-        suggest: String,
-        columns: Vec<String>,
-        rows: Vec<Vec<Option<String>>>,
     },
     DeleteRow {
         tab_id: String,
@@ -170,8 +160,7 @@ pub enum TabAction {
     },
     /// 自动补全:懒加载某表列名
     AcLoadColumns {
-        tab_id: String,
-        table: String,
+        key: crate::app::ColumnKey,
     },
     /// 从结构页跳设计器(结构页拿不到 app,经动作中转)
     OpenDesigner {
@@ -298,10 +287,6 @@ pub enum TabAction {
         tab_id: String,
     },
     MongoImport {
-        tab_id: String,
-    },
-    /// 导出查询结果集为 JSON 文件
-    ExportQueryJson {
         tab_id: String,
     },
     /// 打开「结果存为新表」命名弹窗
@@ -531,6 +516,9 @@ pub enum ConnAction {
 // ---------------------------------------------------------------- 标签栏
 
 pub(crate) fn draw_tabs(app: &mut ShujingApp, ctx: &egui::Context) {
+    if app.tabs.is_empty() {
+        return;
+    }
     let p = theme::c();
     let mut activate: Option<usize> = None;
     let mut close: Option<usize> = None;
@@ -1210,7 +1198,8 @@ pub(crate) fn draw_table_view(
     tab_id: &str,
     tab: &mut TableTab,
     conns: &[shujing_core::ConnInfo],
-) -> Vec<TabAction>  {    let mut actions = Vec::new();
+) -> Vec<TabAction> {
+    let mut actions = Vec::new();
     let tab_id_s = tab_id.to_string();
     let p = theme::c();
     let mysql_quote_flag = crate::app::mysql_quote(conns, &tab.conn_id);
@@ -1435,7 +1424,7 @@ pub(crate) fn draw_table_view(
                             if theme::menu_item(ui, &ui_kit::t!("Copy page as TSV", "复制本页为 TSV")).clicked() {
                                 toolbar_copy = Some(export_rows_text(
                                     tab.columns.as_slice(),
-                                    tab.rows.as_slice(),
+                                    tab.rows.view(),
                                     '\t',
                                 ));
                                 ui.close_menu();
@@ -1445,7 +1434,7 @@ pub(crate) fn draw_table_view(
                             {
                                 toolbar_copy = Some(export_rows_markdown(
                                     tab.columns.as_slice(),
-                                    tab.rows.as_slice(),
+                                    tab.rows.view(),
                                 ));
                                 ui.close_menu();
                             }
@@ -1454,7 +1443,7 @@ pub(crate) fn draw_table_view(
                             {
                                 toolbar_copy = Some(export_rows_json(
                                     tab.columns.as_slice(),
-                                    tab.rows.as_slice(),
+                                    tab.rows.view(),
                                 ));
                                 ui.close_menu();
                             }
@@ -1464,7 +1453,7 @@ pub(crate) fn draw_table_view(
                                 toolbar_copy = Some(export_rows_inserts(
                                     &tab.table,
                                     tab.columns.as_slice(),
-                                    tab.rows.as_slice(),
+                                    tab.rows.view(),
                                     dialect_flag,
                                 ));
                                 ui.close_menu();
@@ -1585,288 +1574,21 @@ pub(crate) fn draw_table_view(
         });
     }
 
-    // ---- 底部状态栏(34pt):共 N 行 | 已筛选 | 耗时;右侧翻页
-    let mut clear_filter = false;
-    let mut page_size_req: Option<usize> = None;
-    egui::TopBottomPanel::bottom("table_pager")
-        .show_separator_line(false)
-        .exact_height(theme::footer_h())
-        .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin {
-            left: 14,
-            right: 12,
-            top: 0,
-            bottom: 0,
-        }))
-        .show(ctx, |ui| {
-            theme::hairline_top(ui);
-            ui.horizontal_centered(|ui| {
-                let compact_footer = ui.available_width() < 1000.0;
-                // 面包屑(批次131:从表格上方的独立行并入状态栏):连接 / 库 › 表;
-                // 错误与加载中一并挪来——原内容头整行删除,表格上方只剩一条工具栏
-                if !compact_footer {
-                    if let Some(cn) = conns.iter().find(|c| c.id == tab.conn_id) {
-                        ui.label(RichText::new(&cn.name).size(theme::fs_px(11.5)).color(p.muted));
-                        ui.label(RichText::new("/").size(theme::fs_px(11.5)).color(p.muted));
-                    }
-                }
-                if let Some(db) = tab.database.as_deref().filter(|d| !d.is_empty()) {
-                    ui.label(RichText::new(db).size(theme::fs_px(11.5)).color(p.muted));
-                    ui.label(RichText::new("›").size(theme::fs_px(11.5)).color(p.muted));
-                }
-                ui.label(RichText::new(&tab.table).size(theme::fs_px(11.5)).color(p.text));
-                if let Some(err) = &tab.error {
-                    let resp = ui.label(
-                        RichText::new(icons::clip(err, 60)).size(theme::fs_px(11.5)).color(p.red),
-                    );
-                    resp.tip(err.clone());
-                }
-                if tab.loading {
-                    ui.add(egui::Spinner::new().size(theme::fs_px(11.0)).color(p.muted));
-                }
-                theme::vsep(ui);
-                // 固定宽度槽位:COUNT(*) 异步到达时文本从"行数未知"变"共 1,234,567 行",
-                // 若随内容伸缩会把右侧「每页 N ▾/清除筛选」顶走几十 px——按压中的
-                // 点击落空。固定槽位,文本左对齐画在槽内
-                let total_text = match tab.total {
-                    Some(t) => {
-                        ui_kit::tf!("{} rows", "共 {} 行", icons::thousands(t))
-                    }
-                    None => ui_kit::t!("Unknown rows", "行数未知").to_string(),
-                };
-                let (slot, _) = ui.allocate_exact_size(egui::vec2(92.0, 18.0), Sense::hover());
-                ui.painter().text(
-                    slot.left_top() + egui::vec2(0.0, slot.height() / 2.0),
-                    egui::Align2::LEFT_CENTER,
-                    total_text,
-                    egui::FontId::proportional(theme::fs_px(11.5)),
-                    p.text2,
-                );
-                // 列数(DBX 式:行数后紧跟列数与耗时)
-                let shown_cols = tab
-                    .columns
-                    .iter()
-                    .filter(|c| !tab.hidden_cols.contains(c))
-                    .count();
-                ui.label(
-                    RichText::new(format!(
-                        "{} {}",
-                        shown_cols,
-                        ui_kit::t!("cols", "列")
-                    ))
-                    .size(theme::fs_px(11.5))
-                    .color(p.text2),
-                );
-                if let Some(ms) = tab.last_elapsed_ms {
-                    theme::vsep(ui);
-                    ui.label(RichText::new(format!("{ms} ms")).size(theme::fs_px(11.5)).color(p.text2));
-                }
-                // SQL 预览(DBX 式):底栏中段显示当前数据对应的 SQL,mono 灰字可截断,
-                // 悬停看全句——用户能随时知道表格当前"凭什么条件/排序"取数
-                if !tab.load_sql.is_empty() && !compact_footer {
-                    theme::vsep(ui);
-                    let (slot, resp) =
-                        ui.allocate_exact_size(egui::vec2(320.0, 18.0), Sense::hover());
-                    let clip_sql = icons::clip(&tab.load_sql, 66);
-                    ui.painter().text(
-                        slot.left_top() + egui::vec2(0.0, slot.height() / 2.0),
-                        egui::Align2::LEFT_CENTER,
-                        clip_sql,
-                        theme::mono(11.0),
-                        p.muted,
-                    );
-                    resp.tip(&tab.load_sql);
-                }
-                if let Some(f) = tab.active_filter.clone() {
-                    theme::vsep(ui);
-                    let clip = if compact_footer { 10 } else { 20 };
-                    ui.label(
-                        RichText::new(ui_kit::tf!("Filtered \"{}\"", "已筛选「{}」", icons::clip(&f, clip)))
-                        .size(theme::fs_px(11.5))
-                        .color(p.accent),
-                    );
-                    let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), Sense::click());
-                    if resp.hovered() {
-                        ui.painter()
-                            .rect_filled(rect, egui::CornerRadius::same(theme::radius_small() as u8), p.elevated);
-                    }
-                    icons::paint_close(
-                        ui.painter(),
-                        rect.center(),
-                        3.2,
-                        if resp.hovered() { p.text } else { p.muted },
-                    );
-                    resp.clone().tip(ui_kit::t!("Clear Filter", "清除筛选"));
-                    if resp.clicked() {
-                        clear_filter = true;
-                    }
-                }
-                if !tab.changes.is_empty() {
-                    theme::vsep(ui);
-                    ui.label(
-                        RichText::new(ui_kit::tf!("{} unsaved", "{} 处未保存", tab.changes.len()))
-                        .size(theme::fs_px(11.5))
-                        .color(p.green),
-                    );
-                }
-                if let Some(r) = tab.sel_range {
-                    let ((r1, c1), (r2, c2)) = norm_range(r);
-                    if r2 > r1 || c2 > c1 {
-                        theme::vsep(ui);
-                        let msg = ui_kit::tf!("Selected {}×{}", "已选 {}×{}", r2 - r1 + 1, c2 - c1 + 1);
-                        ui.label(RichText::new(msg).size(theme::fs_px(11.5)).color(p.accent))
-                            .tip(ui_kit::t!(
-                                "Type and press Enter to fill · ⌘C copy · ⌘V paste (block from the top-left cell, or fill the selection) · Delete for NULL",
-                                "输入值回车填充 · ⌘C 复制 · ⌘V 粘贴(整块从左上角贴入,单值则填充整个选区)· Delete 置 NULL"
-                            ));
-                    }
-                } else if tab.multi_sel.len() > 1 {
-                    theme::vsep(ui);
-                    let msg = ui_kit::tf!("Selected {} rows", "已选 {} 行", tab.multi_sel.len());
-                    ui.label(RichText::new(msg).size(theme::fs_px(11.5)).color(p.accent))
-                        .tip(ui_kit::t!(
-                            "⌘C copy · right-click a row for batch delete",
-                            "⌘C 复制 · 行右键批量删除"
-                        ));
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let total_pages = tab
-                        .total
-                        .map(|t| (t.div_ceil(tab.page_size as u64) as usize).max(1));
-                    let at_first = tab.page <= 1;
-                    let at_last = match total_pages {
-                        Some(n) => tab.page >= n,
-                        None => tab.rows.len() < tab.page_size,
-                    };
-                    let next = icons::chevron(ui, false, if at_last { p.muted } else { p.text2 });
-                    if !at_last && next.clicked() {
-                        actions.push(TabAction::SetPage {
-                            tab_id: tab_id_s.clone(),
-                            page: tab.page + 1,
-                        });
-                    }
-                    // 页码可编辑:大表几百页,只有前后翻页不够用(点入/回车跳到第 N 页)
-                    let page_edit_id = egui::Id::new(("page-jump", &tab_id_s));
-                    let mut editing_page = ui
-                        .memory(|m| m.data.get_temp::<(bool, String)>(page_edit_id))
-                        .unwrap_or((false, String::new()));
-                    let (editing, page_draft) = (&mut editing_page.0, &mut editing_page.1);
-                    let label = match total_pages {
-                        Some(n) => format!("{} / {n}", tab.page),
-                        None => format!("{}", tab.page),
-                    };
-                    if *editing {
-                        // 带边框的输入框夹在箭头按钮的 4px 节奏里视觉贴死:前后各垫 4px
-                        ui.add_space(4.0);
-                        let resp = ui.add_sized(egui::vec2(46.0, 20.0), egui::TextEdit::singleline(page_draft).font(theme::mono(11.5)));
-                        ui.add_space(4.0);
-                        resp.request_focus();
-                        let commit = resp.lost_focus()
-                            || ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                        if commit || cancel {
-                            if commit && !page_draft.trim().is_empty() {
-                                if let Ok(n) = page_draft.trim().parse::<usize>() {
-                                    if n >= 1 {
-                                        let target = match total_pages {
-                                            Some(total) => n.min(total),
-                                            None => n,
-                                        };
-                                        if target != tab.page {
-                                            actions.push(TabAction::SetPage {
-                                                tab_id: tab_id_s.clone(),
-                                                page: target,
-                                            });
-                                        }
-                                    }
-                                }
-                            }
-                            *editing = false;
-                            page_draft.clear();
-                        }
-                    } else {
-                        let (lrect, lresp) =
-                            ui.allocate_exact_size(egui::vec2(64.0, 20.0), egui::Sense::click());
-                        ui.painter().rect_filled(
-                            lrect,
-                            egui::CornerRadius::same(theme::radius_small() as u8),
-                            if lresp.hovered() { p.input_bg } else { egui::Color32::TRANSPARENT },
-                        );
-                        ui.painter().text(
-                            lrect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            &label,
-                            egui::FontId::proportional(theme::fs_px(12.0)),
-                            if lresp.hovered() { p.text } else { p.text2 },
-                        );
-                        if total_pages.is_some() {
-                            lresp.clone().tip(ui_kit::t!(
-                                "Click to jump to a page",
-                                "点击输入页码跳转"
-                            ));
-                        }
-                        let lresp = lresp.on_hover_cursor(egui::CursorIcon::Text);
-                        if lresp.clicked() && total_pages.is_some() {
-                            *editing = true;
-                            page_draft.clear();
-                        }
-                    }
-                    ui.memory_mut(|m| m.data.insert_temp(page_edit_id, editing_page));
-                    let prev = icons::chevron(ui, true, if at_first { p.muted } else { p.text2 });
-                    if !at_first && prev.clicked() {
-                        actions.push(TabAction::SetPage {
-                            tab_id: tab_id_s.clone(),
-                            page: tab.page.saturating_sub(1),
-                        });
-                    }
-                    // 每页行数(DBX 式"100 行/页 ▾")
-                    theme::vsep(ui);
-                    let size_opts = [50usize, 100, 200, 500];
-                    let size_label = ui_kit::tf!("{} rows / page", "{} 行/页", tab.page_size);
-                    let _ = theme::tool_menu(ui, None, &size_label, "", |ui| {
-                        ui.set_min_width(90.0);
-                        for n in size_opts {
-                            let label = ui_kit::tf!("{n} rows", "{n} 行");
-                            if theme::menu_item_ex(ui, &label, tab.page_size == n, false, true)
-                                .clicked()
-                            {
-                                if tab.page_size != n {
-                                    page_size_req = Some(n);
-                                }
-                                ui.close_menu();
-                            }
-                        }
-                    });
-                });
-            });
-        });
-    // 底栏导出菜单:CSV / Excel / SQL
+    footer::draw(ctx, tab_id, tab, conns, &mut actions);
+    // 工具栏导出菜单:CSV / Excel / SQL
     match export {
-        Some(0) => actions.push(TabAction::ExportCsv {
+        Some(0) => actions.push(TabAction::ExportFile {
             tab_id: tab_id_s.clone(),
+            format: ExportFormat::Csv,
         }),
-        Some(1) => actions.push(TabAction::ExportXlsx {
-            suggest: format!("{}.xlsx", tab.table),
-            columns: tab.columns.clone(),
-            rows: tab.rows.clone(),
+        Some(1) => actions.push(TabAction::ExportFile {
+            tab_id: tab_id_s.clone(),
+            format: ExportFormat::Xlsx,
         }),
         Some(2) => actions.push(TabAction::ExportSql {
             tab_id: tab_id_s.clone(),
         }),
         _ => {}
-    }
-    if clear_filter {
-        actions.push(TabAction::ApplyTableFilter {
-            tab_id: tab_id_s.clone(),
-            filter: None,
-        });
-    }
-    if let Some(size) = page_size_req {
-        actions.push(TabAction::SetPageSize {
-            tab_id: tab_id_s.clone(),
-            size,
-        });
     }
 
     // ---- 筛选栏(字段/自由两种模式)
@@ -2075,8 +1797,6 @@ pub(crate) fn draw_table_view(
             tab.detail = false;
         } else {
             let (sr, _) = tab.selected.unwrap();
-            let row_vals = tab.rows[sr].clone();
-            let cols = tab.columns.clone();
             let row_no = sr + 1;
             let mut close_detail = false;
             egui::SidePanel::right("row_detail_panel")
@@ -2090,7 +1810,7 @@ pub(crate) fn draw_table_view(
                         .inner_margin(egui::Margin::same(12)),
                 )
                 .show(ctx, |ui| {
-                    close_detail = detail_body(ui, &tab_id_s, &cols, &row_vals, row_no);
+                    close_detail = detail_body(ui, &tab_id_s, &tab.columns, tab.rows.view(), row_no);
                 });
             // Esc 关闭详情;输入框聚焦时不抢(避免打断编辑中的 Esc 取消)
             let editing_any = matches!(tab.editing, Some(_));
@@ -2151,21 +1871,7 @@ pub(crate) fn draw_table_view(
             // 可视列 → 全量列映射:ScrollArea 闭包与外层(commit 映射/⌘C)共用一份。
             // 顺序:col_order(列头拖动重排)优先,仅含现存的列;schema 新增列排尾部;
             // 隐藏列在最后过滤(隐藏/顺序两个正交维度)
-            let order_full: Vec<usize> = if tab.col_order.is_empty() {
-                (0..columns.len()).collect()
-            } else {
-                let mut v: Vec<usize> = tab
-                    .col_order
-                    .iter()
-                    .filter_map(|n| columns.iter().position(|c| c == n))
-                    .collect();
-                for i in 0..columns.len() {
-                    if !v.contains(&i) {
-                        v.push(i);
-                    }
-                }
-                v
-            };
+            let order_full = crate::grid::ordered_columns(columns, &tab.col_order);
             // 可视列在 order_full 里的槽位(列头拖动重排时隐藏列的槽位不动)
             let vis_slots: Vec<usize> = order_full
                 .iter()
@@ -2209,6 +1915,7 @@ pub(crate) fn draw_table_view(
             // 表格实际渲染列宽(body.widths(),含用户拖宽;供覆盖层对齐)
             let actual_widths = std::cell::Cell::new(Vec::<f32>::new());
             {
+                let rows = rows.view();
                 let sc = &mut sort_click;
                 let cr = &mut commit;
                 let pointer = ui.input(|i| i.pointer.latest_pos());
@@ -2218,7 +1925,7 @@ pub(crate) fn draw_table_view(
                 // 该值只作 Column::initial 首帧值,行数据变化无需重算;
                 // 隐藏/重排改变可视序列,长度不符即失效;重排另有显式清缓存)
                 if tab.base_widths.len() != vis_idx.len() {
-                    tab.base_widths = theme::suggested_widths_vis(rows, columns, &vis_idx);
+                    tab.base_widths = theme::suggested_widths_vis(&crate::grid::Cells(rows), columns, &vis_idx);
                 }
                 let col_widths = theme::fitted_from_base(tab.base_widths.clone(), ui.available_width());
                 // 精确宽度帧:重排后列宽跟着列走(整排)/ 双击列缘的自适应(只这一列,其余列
@@ -2562,7 +2269,7 @@ pub(crate) fn draw_table_view(
                 });
             }
             if let Some(col) = col_stat_col {
-                tab.col_stats = Some(crate::app::compute_col_stats(&col, rows, columns));
+                tab.col_stats = Some(crate::app::compute_col_stats(&col, rows.view(), columns));
             }
 
             if let Some(sel) = new_selection {
@@ -2721,12 +2428,7 @@ pub(crate) fn draw_table_view(
             if let Some((r, c)) = edit_start {
                 if !pk_cols.is_empty() {
                     if let Some(&full) = vis_idx.get(c) {
-                        *draft = rows
-                            .get(r)
-                            .and_then(|row| row.get(full))
-                            .cloned()
-                            .flatten()
-                            .unwrap_or_default();
+                        *draft = rows.view().cell_str(r, full).unwrap_or_default().to_owned();
                         *editing = Some((r, c));
                     }
                 }
@@ -2749,14 +2451,14 @@ pub(crate) fn draw_table_view(
                     }
                 }
                 if let Some(text) = paste {
-                    let block = parse_clipboard(&text);
                     // 锚点:选区左上角,没有选区就是当前格
                     let anchor = sel_range.map(|r| norm_range(r).0).or(*selected);
-                    let single = block.len() == 1 && block[0].len() == 1;
-                    if let (Some((r0, c0)), true) = (anchor, !block.is_empty()) {
+                    if let Some((r0, c0)) = anchor {
+                        let block = parse_clipboard(&text, (rows.len().saturating_sub(r0), vis_idx.len().saturating_sub(c0)));
+                        let single = block.len() == 1 && block[0].len() == 1;
                         if single && sel_spanning {
                             // 单值贴进多格选区 = 填充整个选区(走和"打字后回车"同一条路)
-                            commit = Some((r0, c0, block[0][0].clone()));
+                            commit = Some((r0, c0, block[0][0].to_owned()));
                         } else if let Some(last) = paste_block(
                             rows,
                             columns,
@@ -2779,64 +2481,20 @@ pub(crate) fn draw_table_view(
             if release_focus {
                 ui.memory_mut(|mem| mem.surrender_focus(grid_id));
             }
-            if copy_text.is_none() && editing.is_none() && !field_focused {
-                if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::C)) && sel_spanning
-                {
-                    // 矩形选区:复制 行×可见列 TSV
-                    if let Some(r) = *sel_range {
-                        let ((r1, c1), (r2, c2)) = norm_range(r);
-                        let mut lines = Vec::new();
-                        for ri in r1..=r2.min(rows.len().saturating_sub(1)) {
-                            if let Some(row) = rows.get(ri) {
-                                let cells: Vec<String> = (c1..=c2)
-                                    .filter_map(|ci| vis_idx.get(ci))
-                                    .filter_map(|&vi| row.get(vi))
-                                    .map(|v| {
-                                        v.as_deref()
-                                            .unwrap_or("NULL")
-                                            .replace('\t', " ")
-                                            .replace('\n', " ")
-                                    })
-                                    .collect();
-                                lines.push(cells.join("\t"));
-                            }
-                        }
-                        copy_text = Some(lines.join("\n"));
-                    }
-                } else if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::C))
-                    && multi_sel.len() > 1
-                {
-                    // 多选:复制整行 TSV(可见列)
-                    let lines: Vec<String> = multi_sel
-                        .iter()
-                        .filter_map(|&ri| rows.get(ri))
-                        .map(|r| {
-                            vis_idx
-                                .iter()
-                                .filter_map(|&vi| r.get(vi))
-                                .map(|v| {
-                                    v.as_deref()
-                                        .unwrap_or("NULL")
-                                        .replace('\t', " ")
-                                        .replace('\n', " ")
-                                })
-                                .collect::<Vec<_>>()
-                                .join("\t")
-                        })
-                        .collect();
-                    copy_text = Some(lines.join("\n"));
-                } else if let Some((sr, sc)) = *selected {
-                    if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::C)) {
-                        // selected 存的是可视列下标,须映射回全量列(隐藏列存在时两者不同)
-                        let full_sc = vis_idx.get(sc).copied().unwrap_or(sc);
-                        if let Some(r) = rows.get(sr) {
-                            if let Some(v) = r.get(full_sc) {
-                                // NULL 单元格复制为 "NULL" 文本(此前静默不复制)
-                                copy_text = Some(v.clone().unwrap_or_else(|| "NULL".into()));
-                            }
-                        }
-                    }
-                }
+            if copy_text.is_none() && editing.is_none() && !field_focused
+                && ui.input(crate::grid::copy_requested)
+            {
+                copy_text = if sel_spanning {
+                    sel_range.map(|range| selection_tsv_vis(columns, rows.view(), &vis_idx, norm_range(range), false))
+                } else if multi_sel.len() > 1 {
+                    Some(rows_tsv(rows.view(), &vis_idx, multi_sel.iter().copied(), None))
+                } else {
+                    selected.and_then(|(r, c)| {
+                        let col = *vis_idx.get(c)?;
+                        let page = rows.view();
+                        page.has_cell(r, col).then(|| page.cell_str(r, col).unwrap_or("NULL").to_owned())
+                    })
+                };
             }
             if let Some(t) = copy_text {
                 ui.ctx().copy_text(t);
@@ -2875,10 +2533,9 @@ pub(crate) fn draw_table_view(
                             if pk_cols.contains(&columns[full_c]) {
                                 continue;
                             }
-                            let cname = columns[full_c].clone();
-                            rows[r][full_c] = new_val.clone();
-                            changes.retain(|(rr, cn, _)| !(*rr == r && cn == &cname));
-                            changes.push((r, cname, new_val.clone()));
+                            if let Some(cell) = rows.get_mut(r).and_then(|row| row.get_mut(full_c)) {
+                                changes.edit_table(r, &columns[full_c], cell, new_val.clone());
+                            }
                         }
                     }
                 } else {
@@ -2896,16 +2553,16 @@ pub(crate) fn draw_table_view(
                 }
             }
             if let Some((ri, ci)) = set_null {
-                let full_ci = vis_idx.get(ci).copied().unwrap_or(ci);
-                let col_name = columns[full_ci].clone();
-                rows[ri][full_ci] = None;
-                changes.retain(|(r, cn, _)| !(*r == ri && cn == &col_name));
-                changes.push((ri, col_name, None));
+                if let Some(&full) = vis_idx.get(ci) {
+                    if let Some(cell) = rows.get_mut(ri).and_then(|row| row.get_mut(full)) {
+                        changes.edit_table(ri, &columns[full], cell, None);
+                    }
+                }
             }
         });
 
     // ---- 查看完整内容弹窗
-    if let Some((col, text)) = tab.view_cell.clone() {
+    if let Some((col, text)) = &tab.view_cell {
         let mut close = false;
         let mut copy_it = false;
         let modal = egui::Modal::new(egui::Id::new("view-cell-modal"))
@@ -2923,7 +2580,7 @@ pub(crate) fn draw_table_view(
                     .show(ui, |ui| {
                         ui.add(
                             egui::Label::new(
-                                RichText::new(&text)
+                                RichText::new(text)
                                     .font(theme::mono(12.0))
                                     .color(p.cell_text),
                             )
@@ -2946,7 +2603,7 @@ pub(crate) fn draw_table_view(
                 });
             });
         if copy_it {
-            ctx.copy_text(text);
+            ctx.copy_text(text.clone());
         }
         if close || modal.should_close() {
             tab.view_cell = None;
@@ -3088,22 +2745,21 @@ pub(crate) fn debug_data_geom(
 
 /// 列的适配宽:数据采样(80 行)与表头标题取大者,夹在最小可读宽与 720 之间。
 /// 双击列缘 / 重排 refit 用
-pub(crate) fn fit_width(rows: &[Vec<Option<String>>], columns: &[String], vi: usize) -> f32 {
-    let sample = theme::suggested_widths_vis(rows, columns, std::slice::from_ref(&vi))[0];
+pub(crate) fn fit_width(rows: &dyn RowAccess, columns: &[String], vi: usize) -> f32 {
+    let sample = theme::suggested_widths_vis(&crate::grid::Cells(rows), columns, std::slice::from_ref(&vi))[0];
     let header = theme::text_width(&columns[vi]) + theme::HEAD_PAD_X * 2.0 + 20.0;
     sample.max(header).clamp(56.0, 720.0)
 }
 
-/// 数据表(TableBuilder):表头粘顶 + 行发丝线,由水平 ScrollArea 包裹
+/// 把一个格子记为改动(空串 = 置 NULL)。写主键列前先快照整行原始主键，供保存时定位。
+/// `col` 是全量列下标。
 #[allow(clippy::too_many_arguments)]
-/// 把一个格子记为改动(空串 = 置 NULL)。与原值相同不记改动;写主键列前先快照
-/// 整行原始主键(保存时的 WHERE 用)。`col` 是全量列下标
 pub(crate) fn stage_cell(
     rows: &mut [Vec<Option<String>>],
     columns: &[String],
     pk_cols: &[String],
     orig_pks: &mut std::collections::HashMap<usize, Vec<(String, String)>>,
-    changes: &mut Vec<(usize, String, Option<String>)>,
+    changes: &mut PendingChanges,
     r: usize,
     col: usize,
     val: String,
@@ -3111,9 +2767,8 @@ pub(crate) fn stage_cell(
     let Some((col_name, cur)) = columns.get(col).zip(rows.get(r).and_then(|row| row.get(col))) else {
         return;
     };
-    // 与原值相同不记改动(此前双击后原样回车也会产生假"未保存 1 处")
+    // 仅重复确认当前值时保留已有修改。改回首次编辑前的原值由 edit_table 处理。
     if cur.as_deref() == Some(val.as_str()) || (cur.is_none() && val.is_empty()) {
-        changes.retain(|(rr, cn, _)| !(*rr == r && cn == col_name));
         return;
     }
     if pk_cols.contains(col_name) && !orig_pks.contains_key(&r) {
@@ -3135,9 +2790,7 @@ pub(crate) fn stage_cell(
         );
     }
     let new_val = (!val.is_empty()).then_some(val);
-    rows[r][col] = new_val.clone();
-    changes.retain(|(rr, cn, _)| !(*rr == r && cn == col_name));
-    changes.push((r, col_name.clone(), new_val));
+    changes.edit_table(r, col_name, &mut rows[r][col], new_val);
 }
 
 /// 把剪贴板的矩形块贴到以 (r0, c0) 为左上角的位置(c 是可见列下标)。行/列越界的
@@ -3147,10 +2800,10 @@ pub(crate) fn paste_block(
     columns: &[String],
     pk_cols: &[String],
     orig_pks: &mut std::collections::HashMap<usize, Vec<(String, String)>>,
-    changes: &mut Vec<(usize, String, Option<String>)>,
+    changes: &mut PendingChanges,
     vis_idx: &[usize],
     (r0, c0): (usize, usize),
-    block: &[Vec<String>],
+    block: &[Vec<&str>],
 ) -> Option<(usize, usize)> {
     let mut last = None;
     for (dr, line) in block.iter().enumerate() {
@@ -3166,7 +2819,7 @@ pub(crate) fn paste_block(
             if pk_cols.contains(&columns[full]) {
                 continue;
             }
-            stage_cell(rows, columns, pk_cols, orig_pks, changes, rr, full, val.clone());
+            stage_cell(rows, columns, pk_cols, orig_pks, changes, rr, full, (*val).to_owned());
             last = Some((rr, cc));
         }
     }
@@ -3188,7 +2841,7 @@ fn draw_data_table(
     ui: &mut egui::Ui,
     pointer: Option<egui::Pos2>,
     tab_id: &str,
-    rows: &[Vec<Option<String>>],
+    rows: &dyn RowAccess,
     columns: &[String],
     col_types: &std::collections::HashMap<String, String>,
     col_comments: &std::collections::HashMap<String, String>,
@@ -3196,7 +2849,7 @@ fn draw_data_table(
     vis_idx: &[usize],
     editing: &mut Option<(usize, usize)>,
     draft: &mut String,
-    changes: &mut Vec<(usize, String, Option<String>)>,
+    changes: &PendingChanges,
     pk_cols: &[String],
     selected: &mut Option<(usize, usize)>,
     multi_sel: &mut Vec<usize>,
@@ -3234,14 +2887,6 @@ fn draw_data_table(
 ) {
     *geom = FrozenGeom::default();
     let p = theme::c();
-    // 改动索引:批量粘贴/填充会一次记下成百上千处改动,逐格线性扫
-    // changes 是万格×千改动的每帧开销,按行分桶后每格一次哈希查找
-    let changed_ix: std::collections::HashMap<usize, std::collections::HashSet<&str>> = changes
-        .iter()
-        .fold(Default::default(), |mut m, (r, c, _)| {
-            m.entry(*r).or_default().insert(c.as_str());
-            m
-        });
     // 指针状态在 TableBuilder 借用 ui 之前采样(body 闭包内拿不到外层 ui)
     let (p_down, p_pressed, p_released) = ui.input(|i| {
         (
@@ -3484,10 +3129,10 @@ fn draw_data_table(
         };
         // rows() 消费 body:先取数据区矩形供空行延伸
         let brect = body.max_rect();
-        body.rows(theme::row_h(), rows.len(), |mut row| {
+        let batch = body_painter.with_clip_rect(brect);
+        body.rows(theme::row_h(), rows.row_count(), |mut row| {
             let ri = row.index();
             let row_y = std::cell::Cell::new(f32::NAN);
-            let rowdata = &rows[ri];
             let is_editing_row = matches!(*editing, Some((er, _)) if er == ri);
             if is_editing_row {
                 editing_row_rendered.set(true);
@@ -3516,7 +3161,7 @@ fn draw_data_table(
                         if row_selected { p.accent } else { p.muted },
                     );
                     theme::col_right_line(ui);
-                    let resp = ui.allocate_rect(rect, Sense::click());
+                    let resp = ui.allocate_rect(rect, crate::grid::cell_sense());
                     // 行号点击选择:单击=单选;⌘=切换多选;Shift=范围选(直接操作,不走弹窗)
                     let (cmd, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
                     if resp.clicked() {
@@ -3557,9 +3202,7 @@ fn draw_data_table(
                     && LAST_HSCROLL_X.load(std::sync::atomic::Ordering::Relaxed) as f32 > 0.5;
                 let cell_editing =
                     matches!(*editing, Some((er, ec)) if er == ri && ec == ci) && !frozen_scrolled;
-                let changed = changed_ix
-                    .get(&ri)
-                    .is_some_and(|s| s.contains(col_name.as_str()));
+                let changed = changes.get(ri, col_name).is_some();
                 if cell_editing {
                     row.col(|ui| {
                         let rect = ui.max_rect();
@@ -3623,13 +3266,14 @@ fn draw_data_table(
                         }
                     });
                 } else {
-                    let v = &rowdata[vi];
+                    let v = rows.cell_str(ri, vi);
                     let is_sel = matches!(*selected, Some((sr, sc)) if sr == ri && sc == ci);
                     let (range_hit, range_edges) = range_flags(ri, ci);
                     row.col(|ui| {
                         hovered = hovers(ui.max_rect());
                         draw_data_cell(
                             ui,
+                            Some(&batch),
                             v,
                             changed,
                             !pk_cols.is_empty(),
@@ -3644,8 +3288,8 @@ fn draw_data_table(
                             selected,
                             new_selection,
                             copy_text,
-                            columns,
-                            rowdata,
+                            vis_idx,
+                            rows,
                             menu_action,
                             tab_id,
                             view_cell,
@@ -3676,7 +3320,7 @@ fn draw_data_table(
                 } else if ri % 2 == 1 {
                     ui.painter().rect_filled(rect, 0, p.stripe);
                 }
-                if ui.allocate_rect(rect, Sense::click()).clicked() {
+                if ui.allocate_rect(rect, crate::grid::cell_sense()).clicked() {
                     *new_selection = Some(Some((ri, 0)));
                 }
             });
@@ -3688,8 +3332,8 @@ fn draw_data_table(
         // 放在逐行闭包之外(此前写在闭包内,每渲染一行就把整个空白区重画一遍,
         // 冗余倍数 = 可见行数)
         {
-            let mut y = brect.top() + rows.len() as f32 * theme::row_h();
-            let mut empty_ri = rows.len();
+            let mut y = brect.top() + rows.row_count() as f32 * theme::row_h();
+            let mut empty_ri = rows.row_count();
             while y + theme::row_h() <= brect.bottom() + 0.5 {
                 let band = egui::Rect::from_min_max(
                     egui::pos2(brect.left(), y),
@@ -3744,7 +3388,7 @@ fn draw_data_table(
                     return None;
                 }
                 let ri = row_at(pt.y)?;
-                if ri >= rows.len() {
+                if ri >= rows.row_count() {
                     return None;
                 }
                 if frozen_vis > 0 && off_x > 0.5 {
@@ -3787,7 +3431,7 @@ fn draw_data_table(
                     return None;
                 }
                 let ri = row_at(pt.y)?;
-                if ri >= rows.len() {
+                if ri >= rows.row_count() {
                     return None;
                 }
                 if frozen_vis > 0 && off_x > 0.5 {
@@ -3885,7 +3529,7 @@ fn draw_data_table(
 fn draw_frozen_overlay(
     ui: &mut egui::Ui,
     tab_id: &str,
-    rows: &[Vec<Option<String>>],
+    rows: &dyn RowAccess,
     columns: &[String],
     col_types: &std::collections::HashMap<String, String>,
     col_comments: &std::collections::HashMap<String, String>,
@@ -3898,7 +3542,7 @@ fn draw_frozen_overlay(
     geom: &FrozenGeom,
     editing: &mut Option<(usize, usize)>,
     draft: &mut String,
-    changes: &[(usize, String, Option<String>)],
+    changes: &PendingChanges,
     pk_cols: &[String],
     selected: &mut Option<(usize, usize)>,
     multi_sel: &mut Vec<usize>,
@@ -3925,12 +3569,6 @@ fn draw_frozen_overlay(
     if frozen_vis == 0 || offset_x <= 0.5 {
         return;
     }
-    let changed_ix: std::collections::HashMap<usize, std::collections::HashSet<&str>> = changes
-        .iter()
-        .fold(Default::default(), |mut m, (r, c, _)| {
-            m.entry(*r).or_default().insert(c.as_str());
-            m
-        });
     let widths = actual_widths.replace(Vec::new());
     let rowno_w = if show_rowno {
         widths.first().copied().unwrap_or(48.0)
@@ -4038,13 +3676,12 @@ fn draw_frozen_overlay(
 
     // ---- 钉住的数据行(y 用渲染时记录的真实行带;滚动偏移非行高整数倍时不可推算)
     for &(ri, y) in geom.vis_rows.iter() {
-        if ri >= rows.len() || y.is_nan() {
+        if ri >= rows.row_count() || y.is_nan() {
             continue;
         }
         if y >= bottom {
             break;
         }
-        let rowdata = &rows[ri];
         let row_selected =
             matches!(*selected, Some((sr, _)) if sr == ri) || multi_sel.binary_search(&ri).is_ok();
         let hovered = pointer
@@ -4077,7 +3714,7 @@ fn draw_frozen_overlay(
             );
             let r =
                 egui::Rect::from_min_size(egui::pos2(left, y), egui::vec2(rowno_w, theme::row_h()));
-            let resp = ui.interact(r, egui::Id::new(("fz-r", tab_id, ri)), Sense::click());
+            let resp = ui.interact(r, egui::Id::new(("fz-r", tab_id, ri)), crate::grid::cell_sense());
             let (cmd, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
             if resp.clicked() {
                 *new_selection = Some(Some((ri, 0)));
@@ -4109,7 +3746,7 @@ fn draw_frozen_overlay(
             let col_name = &columns[vi];
             let w = frozen_ws[ci];
             let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, theme::row_h()));
-            let v = rowdata.get(vi).unwrap_or(&None);
+            let v = rows.cell_str(ri, vi);
             let (range_hit, range_edges) = match sel_range.map(norm_range) {
                 Some(((r1, c1), (r2, c2))) => {
                     let hit = ri >= r1 && ri <= r2 && ci >= c1 && ci <= c2;
@@ -4125,9 +3762,7 @@ fn draw_frozen_overlay(
                 }
                 None => (false, (false, false, false, false)),
             };
-            let changed = changed_ix
-                .get(&ri)
-                .is_some_and(|s| s.contains(col_name.as_str()));
+            let changed = changes.get(ri, col_name).is_some();
             let cell_editing = matches!(*editing, Some((er, ec)) if er == ri && ec == ci);
             let mut cell_ui = ui.new_child(
                 egui::UiBuilder::new()
@@ -4182,6 +3817,7 @@ fn draw_frozen_overlay(
                 let is_sel = matches!(*selected, Some((sr, sc2)) if sr == ri && sc2 == ci);
                 draw_data_cell(
                     &mut cell_ui,
+                    None,
                     v,
                     changed,
                     !pk_cols.is_empty(),
@@ -4196,8 +3832,8 @@ fn draw_frozen_overlay(
                     selected,
                     new_selection,
                     copy_text,
-                    columns,
-                    rowdata,
+                    vis_idx,
+                    rows,
                     menu_action,
                     tab_id,
                     view_cell,
@@ -4241,7 +3877,7 @@ fn header_col_menu(
     vw: usize,
     vis_len: usize,
     frozen_vis: usize,
-    rows: &[Vec<Option<String>>],
+    rows: &dyn RowAccess,
     columns: &[String],
     set_sort: &mut Option<(String, bool)>,
     clear_sort: &mut bool,
@@ -4319,13 +3955,8 @@ fn header_col_menu(
             1 => *set_sort = Some((col, false)),
             2 => *clear_sort = true,
             3 => {
-                if let Some(v) = rows.first().and_then(|r| {
-                    columns
-                        .iter()
-                        .position(|x| x == &col)
-                        .and_then(|i| r[i].clone())
-                }) {
-                    *col_where_out = Some((col, "=".to_string(), v));
+                if let Some(v) = columns.iter().position(|x| x == &col).and_then(|i| rows.cell_str(0, i)) {
+                    *col_where_out = Some((col, "=".to_string(), v.to_owned()));
                 }
             }
             4 => {
@@ -4484,8 +4115,10 @@ fn paint_sort_arrow(p: &egui::Painter, x: f32, y: f32, asc: bool, color: Color32
 }
 
 /// 诊断(视口剔除回归):数据格绘制/被剔除计数,kittest 断言"滚出视口的格子不排版"
+#[cfg(test)]
 pub(crate) static CELL_PAINTED: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(0);
+#[cfg(test)]
 pub(crate) static CELL_CULLED: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(0);
 
@@ -4493,7 +4126,8 @@ pub(crate) static CELL_CULLED: std::sync::atomic::AtomicU32 =
 #[allow(clippy::too_many_arguments)]
 fn draw_data_cell(
     ui: &mut egui::Ui,
-    v: &Option<String>,
+    batch: Option<&egui::Painter>,
+    v: Option<&str>,
     changed: bool,
     has_pk: bool,
     col_is_pk: bool,
@@ -4507,8 +4141,8 @@ fn draw_data_cell(
     selected: &mut Option<(usize, usize)>,
     new_selection: &mut Option<Option<(usize, usize)>>,
     copy_text: &mut Option<String>,
-    columns: &[String],
-    rowdata: &[Option<String>],
+    vis_idx: &[usize],
+    rows: &dyn RowAccess,
     menu_action: &mut Option<TabAction>,
     tab_id: &str,
     view_cell: &mut Option<(String, String)>,
@@ -4529,11 +4163,22 @@ fn draw_data_cell(
     // clip_rect 拦住,这些格子也画不出一个像素;冻结列滚出时由 draw_frozen_overlay
     // 重绘(覆盖层的 ui 裁剪恒非空,不受此影响)
     if !ui.is_rect_visible(rect) {
+        #[cfg(test)]
         CELL_CULLED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         return;
     }
+    #[cfg(test)]
     CELL_PAINTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let painter = ui.painter().with_clip_rect(rect);
+    // 只合并完整可见的普通格。选区描边、冻结层及视口边缘仍逐格裁剪。
+    let clipped;
+    let painter = if let Some(shared) = batch.filter(|painter| {
+        !range_hit && painter.clip_rect().contains_rect(rect) && ui.clip_rect().contains_rect(rect)
+    }) {
+        shared
+    } else {
+        clipped = ui.painter().with_clip_rect(rect);
+        &clipped
+    };
     // 行底色优先级:选中 > 悬停 > 奇偶斑马纹(Navicat 式可辨节奏)
     if row_selected {
         painter.rect_filled(rect, 0, p.selected_row);
@@ -4565,28 +4210,9 @@ fn draw_data_cell(
         }
     }
 
-    // 状态徽章已按用户要求撤掉(批次131·三):status 类列的 0/1 就是普通值,
-    // 不再特殊标识(此前按列名画语义色小色块)
-    {
-        let text = icons::cell_text(v.as_deref(), 512);
-        let color = icons::cell_text_color(v.as_deref(), changed);
-        let font = egui::FontId::proportional(theme::fs_data());
-        let g = icons::text_galley(&painter, text, font, color, rect.width() - 24.0);
-        // 数字列右对齐(DBX 式:数值按个位对齐,量级一眼可比;NULL 仍靠左)
-        let x = if numeric && v.is_some() {
-            rect.right() - 12.0 - g.size().x
-        } else {
-            rect.left() + 12.0
-        };
-        painter.galley(
-            egui::pos2(x, rect.center().y - g.size().y / 2.0),
-            g,
-            color,
-        );
-    }
-    theme::col_right_line(ui);
+    theme::paint_grid_value(painter, rect, v, changed, numeric, 512);
 
-    let resp = ui.allocate_rect(rect, Sense::click());
+    let resp = ui.allocate_rect(rect, crate::grid::cell_sense());
     if resp.clicked() {
         *new_selection = Some(Some((ri, ci)));
         *detail = true; // 点击行数据:左侧拉起详情页
@@ -4596,10 +4222,12 @@ fn draw_data_cell(
         crate::grid::cell_double_clicked(ui, egui::Id::new(("cell-dbl", tab_id)), (ri, ci))
     {
         *editing = Some((ri, ci));
-        *draft = v.as_deref().unwrap_or("").to_string();
+        *draft = v.unwrap_or("").to_string();
     }
-    let menu_resp = resp.clone();
-    menu_resp.context_menu(|ui| {
+    if !crate::grid::cell_menu_needed(&resp) {
+        return;
+    }
+    resp.context_menu(|ui| {
         *selected = Some((ri, ci));
         // 快速筛选(把条件写入筛选栏)
         ui.label(
@@ -4616,7 +4244,7 @@ fn draw_data_cell(
             )
             .clicked()
         {
-            let val = v.clone().unwrap_or_default();
+            let val = v.unwrap_or_default().to_owned();
             *col_where_out = Some((col_name.to_string(), "=".to_string(), val));
             ui.close_menu();
         }
@@ -4630,7 +4258,7 @@ fn draw_data_cell(
             )
             .clicked()
         {
-            let val = v.clone().unwrap_or_default();
+            let val = v.unwrap_or_default().to_owned();
             *col_where_out = Some((col_name.to_string(), "LIKE".to_string(), val));
             ui.close_menu();
         }
@@ -4654,7 +4282,7 @@ fn draw_data_cell(
         if theme::menu_item(ui, &ui_kit::t!("View Full Content…", "查看完整内容…"))
             .clicked()
         {
-            let text = v.as_deref().unwrap_or("").to_string();
+            let text = v.unwrap_or("").to_string();
             *view_cell = Some((col_name.to_string(), text));
             ui.close_menu();
         }
@@ -4665,18 +4293,13 @@ fn draw_data_cell(
             ui.close_menu();
         }
         if theme::menu_item(ui, &ui_kit::t!("Copy Cell", "复制单元格")).clicked() {
-            *copy_text = v.clone();
+            *copy_text = Some(v.unwrap_or("NULL").to_owned());
             ui.close_menu();
         }
         if theme::menu_item(ui, &ui_kit::t!("Copy Row (TSV)", "复制整行 (TSV)"))
             .clicked()
         {
-            let tsv: Vec<String> = rowdata
-                .iter()
-                .map(|c| c.as_deref().unwrap_or("NULL"))
-                .map(|s| s.replace('\t', " ").replace('\n', " "))
-                .collect();
-            *copy_text = Some(tsv.join("\t"));
+            *copy_text = Some(rows_tsv(rows, vis_idx, [ri], None));
             ui.close_menu();
         }
         ui.separator();
@@ -4688,7 +4311,7 @@ fn draw_data_cell(
             .clicked()
         {
             *editing = Some((ri, ci));
-            *draft = v.as_deref().unwrap_or("").to_string();
+            *draft = v.unwrap_or("").to_string();
             ui.close_menu();
         }
         if ui
@@ -4730,7 +4353,7 @@ fn draw_data_cell(
         ui.label(
             egui::RichText::new(format!(
                 "{} · {} {}",
-                columns.get(ci).map(|s| s.as_str()).unwrap_or("?"),
+                col_name,
                 ui_kit::t!("Row", "行"),
                 ri + 1
             ))
@@ -4946,11 +4569,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
             }
             app.load_rows(&tab_id);
         }
-        TabAction::ExportCsv { tab_id } => {
-            if let Some(t) = app.table_tab(&tab_id) {
-                export_csv_bg(&t.columns, &t.rows, app.event_tx.clone());
-            }
-        }
+        TabAction::ExportFile { tab_id, format } => crate::export::save(app, &tab_id, format),
         TabAction::ExportSql { tab_id } => {
             let Some(t) = app.table_tab(&tab_id) else {
                 return;
@@ -5016,17 +4635,9 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
             }
             // 按行合批:同一行的多列改动合并成一条 UPDATE;
             // 定位主键用 orig_pks 快照(编辑提交时内存行已被覆写,拿新值定位会静默 0 行或错行)
-            let mut by_row: std::collections::BTreeMap<usize, Vec<(String, Option<String>)>> =
-                Default::default();
-            for (ri, col, val) in &t.changes {
-                by_row
-                    .entry(*ri)
-                    .or_default()
-                    .push((col.clone(), val.clone()));
-            }
             let mut updates = Vec::new();
             let mut skipped_empty_pk = 0usize;
-            for (ri, sets) in by_row {
+            for (ri, sets) in t.changes.updates() {
                 let Some(row) = t.rows.get(ri) else { continue };
                 let pk: Vec<(String, String)> = match t.orig_pks.get(&ri) {
                     Some(orig) => orig.clone(),
@@ -5392,31 +5003,17 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
             });
         }
         TabAction::ReloadDesigner { tab_id } => app.load_designer_structure(&tab_id),
-        TabAction::AcLoadColumns { tab_id, table } => {
-            // 补全列名懒加载:按查询页所在连接+库拉一次结构,缓存进 ac_columns
-            let Some(tab) = app.tabs.iter().find(|t| t.id == tab_id) else {
-                return;
-            };
-            let crate::app::TabKind::Query(q) = &tab.kind else {
-                return;
-            };
-            let conn_id = q.conn_id.clone();
-            let db = q
-                .database
-                .clone()
-                .or_else(|| app.trees.get(&conn_id).and_then(|t| t.expanded_db.clone()));
-            let key = format!("{conn_id}|{}|{table}", db.clone().unwrap_or_default());
+        TabAction::AcLoadColumns { key } => {
             if app.ac_columns.contains_key(&key) {
                 return;
             }
             // 占位防重复拉取
             app.ac_columns.insert(key.clone(), vec![]);
-            app.ac_rev += 1;
             let tx = app.event_tx.clone();
             let service = app.service.clone();
             net::spawn(async move {
                 let cols = service
-                    .get_table_structure(&conn_id, &table, db)
+                    .get_table_structure(&key.conn_id, &key.table, key.database.clone())
                     .await
                     .map(|st| st.columns.into_iter().map(|c| c.name).collect())
                     .unwrap_or_default();
@@ -5574,16 +5171,8 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
             }
             // 按行合批:查询页 rows 不被覆写,pk 恒为旧值;
             // 不合批时"先改主键再改同行他列"的第二条 UPDATE 会静默 0 行
-            let mut by_row: std::collections::BTreeMap<usize, Vec<(String, Option<String>)>> =
-                Default::default();
-            for (ri, col, val) in &q.q_changes {
-                by_row
-                    .entry(*ri)
-                    .or_default()
-                    .push((col.clone(), val.clone()));
-            }
             let mut updates = Vec::new();
-            for (ri, sets) in by_row {
+            for (ri, sets) in q.q_changes.updates() {
                 if ri >= r.rows.len() { continue; }
                 let pk: Vec<(String, String)> = pk_idxs
                     .iter()
@@ -5643,86 +5232,11 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
                 database.or_else(|| app.trees.get(&conn_id).and_then(|t| t.expanded_db.clone()));
             app.open_table(&conn_id, &table, db);
         }
-        TabAction::ExportXlsx {
-            suggest,
-            columns,
-            rows,
-        } => {
-            let Some(path) = rfd::FileDialog::new()
-                .set_file_name(&suggest)
-                .add_filter("Excel", &["xlsx"])
-                .save_file()
-            else {
-                return;
-            };
-            let path = path.display().to_string();
-            let tx = app.event_tx.clone();
-            net::spawn(async move {
-                let result =
-                    shujing_core::excel::export_xlsx(&columns, &rows, &path).map(|_| path.clone());
-                let _ = tx.send(BgEvent::ExportDone { result });
-            });
-        }
-        TabAction::ExportParquet {
-            suggest,
-            columns,
-            rows,
-        } => {
-            let Some(path) = rfd::FileDialog::new()
-                .set_file_name(&suggest)
-                .add_filter("Parquet", &["parquet"])
-                .save_file()
-            else {
-                return;
-            };
-            let path = path.display().to_string();
-            let tx = app.event_tx.clone();
-            net::spawn(async move {
-                let result = shujing_core::parquet_preview::export_parquet(
-                    &columns,
-                    &rows,
-                    std::path::Path::new(&path),
-                )
-                .map(|n| format!("{path} · {n} rows"));
-                let _ = tx.send(BgEvent::ExportDone { result });
-            });
-        }
         TabAction::SaveResultAsTableOpen { tab_id } => {
             app.save_result_modal = Some((tab_id, String::new()));
         }
         TabAction::SaveResultAsTableCommit { tab_id, name } => {
             app.save_result_as_table_commit(&tab_id, &name);
-        }
-        TabAction::ExportQueryJson { tab_id } => {
-            let Some(tab) = app.tabs.iter().find(|t| t.id == tab_id) else {
-                return;
-            };
-            let crate::app::TabKind::Query(q) = &tab.kind else {
-                return;
-            };
-            let Some(r) = q.results.get(q.active_set) else {
-                return;
-            };
-            if r.columns.is_empty() {
-                return;
-            }
-            let default_name = format!("query-results-{}.json", q.active_set + 1);
-            export_json_bg(&r.columns, &r.rows, &default_name, app.event_tx.clone());
-        }
-        TabAction::ExportQueryCsv { tab_id } => {
-            let Some(tab) = app.tabs.iter().find(|t| t.id == tab_id) else {
-                return;
-            };
-            let crate::app::TabKind::Query(q) = &tab.kind else {
-                return;
-            };
-            let Some(r) = q.results.get(q.active_set) else {
-                return;
-            };
-            if r.columns.is_empty() {
-                return;
-            }
-            export_csv_bg(&r.columns, &r.rows, app.event_tx.clone());
         }
         TabAction::RedisLoadMore { tab_id, key } => app.redis_fetch_detail_more(&tab_id, &key),
         TabAction::DeleteRows { tab_id, ris } => {
@@ -5803,110 +5317,6 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
 }
 
 /// 导出任意结果集为 CSV,返回目标路径或错误
-/// 导出函数接受 RowAccess(查询页 RowStore / 表页 Vec 通吃):
-/// 大结果集直接从扁平池逐格读,不再 to_vecs 复制一份(5 万行会瞬时多出 ~57MB)
-pub fn export_rows_csv<R: RowAccess + ?Sized>(
-    columns: &[String],
-    rows: &R,
-) -> Result<String, String> {
-    let path = std::env::temp_dir().join(format!(
-        "shujing_export_{}.csv",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0)
-    ));
-    export_rows_csv_to(columns, rows, &path)
-}
-
-/// 写到指定路径(导出对话框选的目标)
-pub fn export_rows_csv_to<R: RowAccess + ?Sized>(
-    columns: &[String],
-    rows: &R,
-    path: &std::path::Path,
-) -> Result<String, String> {
-    let mut out = String::from("\u{FEFF}");
-    out.push_str(&columns.join(","));
-    out.push('\n');
-    for r in 0..rows.row_count() {
-        let cells: Vec<String> = (0..columns.len())
-            .map(|i| {
-                let s = rows.cell_str(r, i).unwrap_or("");
-                if s.contains([',', '"', '\n']) {
-                    format!("\"{}\"", s.replace('"', "\"\""))
-                } else {
-                    s.to_string()
-                }
-            })
-            .collect();
-        out.push_str(&cells.join(","));
-        out.push('\n');
-    }
-    std::fs::write(path, out).map_err(|e| {
-        ui_kit::tf!("Export failed: {e}", "导出失败: {e}")
-    })?;
-    Ok(path.display().to_string())
-}
-
-/// 后台导出公共尾:拼串+写盘+回报事件全在后台线程。UI 线程只付一次
-/// RowStore 克隆过桥(memcpy,几 ms)——此前 MB 级 JSON/CSV 的格式化与
-/// 写盘都在 UI 线程,大结果导出时整帧卡住
-pub fn export_bg_write<R: RowAccess + Clone + Send + 'static>(
-    columns: Vec<String>,
-    rows: R,
-    path: std::path::PathBuf,
-    as_json: bool,
-    tx: std::sync::mpsc::Sender<BgEvent>,
-) {
-    crate::net::spawn(async move {
-        let result = if as_json {
-            let json = export_rows_json(&columns, &rows);
-            std::fs::write(&path, json)
-                .map(|_| path.display().to_string())
-                .map_err(|e| ui_kit::tf!("Export failed: {e}", "导出失败: {e}"))
-        } else {
-            export_rows_csv_to(&columns, &rows, &path)
-        };
-        let _ = tx.send(BgEvent::ExportDone { result });
-    });
-}
-
-/// 带保存对话框的后台 CSV 导出:对话框必须在 UI 线程弹,拿到路径后
-/// 数据克隆过桥、拼串写盘全部后台。返回 false = 用户取消(不提示)
-pub fn export_csv_bg<R: RowAccess + Clone + Send + 'static>(
-    columns: &[String],
-    rows: &R,
-    tx: std::sync::mpsc::Sender<BgEvent>,
-) -> bool {
-    let Some(path) = rfd::FileDialog::new()
-        .set_file_name("export.csv")
-        .add_filter("CSV", &["csv"])
-        .save_file()
-    else {
-        return false;
-    };
-    export_bg_write(columns.to_vec(), rows.clone(), path, false, tx);
-    true
-}
-
-/// 带保存对话框的后台 JSON 导出(查询结果集用,文件名带结果集序号)
-pub fn export_json_bg<R: RowAccess + Clone + Send + 'static>(
-    columns: &[String],
-    rows: &R,
-    default_name: &str,
-    tx: std::sync::mpsc::Sender<BgEvent>,
-) -> bool {
-    let Some(path) = rfd::FileDialog::new()
-        .set_file_name(default_name)
-        .add_filter("JSON", &["json"])
-        .save_file()
-    else {
-        return false;
-    };
-    export_bg_write(columns.to_vec(), rows.clone(), path, true, tx);
-    true
-}
-
 // ---------------------------------------------------------------- 连接弹窗
 
 pub fn draw_conn_modal(ctx: &egui::Context, m: &mut ConnModal) -> Option<ConnAction> {
@@ -6438,9 +5848,15 @@ fn app_conn_from_modal(m: &ConnModal) -> shujing_core::ConnInfo {
 // ---------------------------------------------------------------- App
 
 impl eframe::App for ShujingApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        // egui 按设备纹理上限预分配整行字形图集。限制图集宽度，保留原来的 DPI 和字号。
+        if let Some(side) = &mut input.max_texture_side {
+            *side = (*side).min(4096);
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // 每帧强制 style == 当前调色板(切换主题即刻全局生效)
-        crate::theme::apply(ctx);
+        crate::theme::apply_if_needed(ctx);
         // 滚轮一步到位(全应用,任何绘制之前):egui 把大步进滚轮(Point≥8)归入
         // unprocessed 分帧释放,停滚后内容还要滑 0.1-0.3s("惯性尾巴")——期间任何
         // 点击的按下/松开会命中不同 widget 而被 egui 静默取消(数据网格/查询结果/
@@ -6505,6 +5921,10 @@ impl eframe::App for ShujingApp {
         // 跟随系统外观:轮询在后台唤醒线程(shujing-wake,2s),变了才 request_repaint
         // 唤醒这里;帧内只做应用。不再 1s 空转排帧——重绘间隔 ≤1s 会把 Metal 驱动的
         // 图形私有池(~90MB,实测)钉在峰值不回收,空闲时进程应当零提交
+        if self.frame_count == 0 {
+            // 无连接的欢迎页没有数据事件，在首帧字体上传后也归还一次临时分配。
+            net::request_trim();
+        }
         self.frame_count = self.frame_count.wrapping_add(1);
         if self.follow_system_theme {
             let sys_dark = crate::app::SYSTEM_THEME_DARK.load(std::sync::atomic::Ordering::Relaxed);
@@ -6514,24 +5934,7 @@ impl eframe::App for ShujingApp {
                 self.save_theme_settings();
             }
         }
-        // 关标签释放大块内存:同 drain_events 末尾,空闲时 malloc 不主动归还,补一次
-        if self.tabs.len() < self.prev_tab_count {
-            self.trim_heap();
-        }
-        self.prev_tab_count = self.tabs.len();
-        // 会话持久化:标签/激活位/在线数/展开库变化即标脏,1 秒节流落盘
-        let sig = (
-            self.tabs.len(),
-            self.active_tab,
-            self.tabs
-                .iter()
-                .any(|t| matches!(&t.kind, TabKind::Query(q) if !q.history.is_empty())),
-            self.trees.iter().filter(|(_, t)| t.online).count(),
-            self.trees
-                .values()
-                .map(|t| t.expanded_db.clone())
-                .collect::<Vec<_>>(),
-        );
+        let sig = self.session_signature();
         if sig != self.last_session_sig {
             self.last_session_sig = sig;
             self.mark_session_dirty();
@@ -6549,13 +5952,15 @@ impl eframe::App for ShujingApp {
         if !self.update_check_done {
             self.update_check_done = true;
             let tx = self.event_tx.clone();
-            net::spawn(async move {
+            net::spawn_if_changed(async move {
                 // 让路启动连接;失败静默(更新检查不该打扰使用)
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 if let Ok(Some((tag, url))) =
                     shujing_core::updater::check_latest_release(env!("CARGO_PKG_VERSION")).await
                 {
-                    let _ = tx.send(BgEvent::UpdateAvailable { tag, url });
+                    tx.send(BgEvent::UpdateAvailable { tag, url }).is_ok()
+                } else {
+                    false
                 }
             });
         }
@@ -6712,14 +6117,7 @@ impl eframe::App for ShujingApp {
             self.shortcuts_open = !self.shortcuts_open;
         }
         if !modal_open && ctx.input(|i| i.key_pressed(egui::Key::P) && i.modifiers.command) {
-            self.quick_open = Some(crate::app::QuickOpen {
-                query: String::new(),
-                sel: 0,
-                last_query: String::new(),
-                // 候选全集开时建一次(此前每帧遍历全部树+排序)
-                all: crate::modals::quick_open_all(&self.trees, &self.conns),
-                sig: crate::modals::tree_signature(&self.trees),
-            });
+            self.open_quick_open();
         }
         // ⌘K 命令面板:开着时再按 = 关闭;其他弹窗开着时忽略(modal_open 已含
         // palette 自身,靠 || 放行自己)
@@ -6729,11 +6127,7 @@ impl eframe::App for ShujingApp {
             if self.palette.is_some() {
                 self.palette = None;
             } else {
-                self.palette = Some(crate::app::PaletteState {
-                    query: String::new(),
-                    sel: 0,
-                    last_query: String::new(),
-                });
+                self.open_command_palette();
             }
         }
         if !modal_open
@@ -6800,14 +6194,12 @@ impl eframe::App for ShujingApp {
         if self.tabs.is_empty() {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(theme::c().bg))
-                .show(ctx, |ui| {
-                    ui.centered_and_justified(|ui| {
-                        draw_empty_state(ui);
-                    });
-                });
+                .show(ctx, |ui| self.draw_welcome(ui));
         } else {
             let idx = self.active_tab.min(self.tabs.len() - 1);
             self.active_tab = idx;
+            self.park_previous_table();
+            self.resume_active_tab();
             let tab_id = self.tabs[idx].id.clone();
             let actions = match &mut self.tabs[idx].kind {
                 TabKind::Table(t) => {
@@ -6821,52 +6213,14 @@ impl eframe::App for ShujingApp {
                     structure::draw_structure_view(ctx, &tab_id, s, dt)
                 }
                 TabKind::Query(q) => {
-                    let snippets = self.snippets.clone(); // Arc:廉价引用计数,不再深拷贝
-                                                          // 补全环境:当前库表名 + 已缓存的列名
-                    let ac_db = q
-                        .database
-                        .clone()
-                        .or_else(|| {
-                            self.trees
-                                .get(&q.conn_id)
-                                .and_then(|t| t.expanded_db.clone())
-                        })
-                        .or_else(|| {
-                            self.trees
-                                .get(&q.conn_id)
-                                .and_then(|t| t.databases.first().cloned())
-                        });
-                    let ac_tables: Vec<String> = ac_db
-                        .as_ref()
-                        .and_then(|db| {
-                            self.trees
-                                .get(&q.conn_id)
-                                .and_then(|t| t.tables_by_db.get(db))
-                        })
-                        .map(|v| v.iter().map(|m| m.name.clone()).collect::<Vec<_>>())
-                        .unwrap_or_default();
-                    let prefix = format!("{}|{}|", q.conn_id, ac_db.clone().unwrap_or_default());
-                    // 补全列快照带版本缓存:免每帧 filter+深拷贝整个 HashMap
-                    let ac_columns = match &self.ac_cache {
-                        Some((rev, p, m)) if *rev == self.ac_rev && *p == prefix => m.clone(),
-                        _ => {
-                            let m: std::sync::Arc<std::collections::HashMap<String, Vec<String>>> =
-                                std::sync::Arc::new(
-                                    self.ac_columns
-                                        .iter()
-                                        .filter(|(k, _)| k.starts_with(&prefix))
-                                        .map(|(k, v)| (k.clone(), v.clone()))
-                                        .collect(),
-                                );
-                            self.ac_cache = Some((self.ac_rev, prefix.clone(), m.clone()));
-                            m
-                        }
-                    };
-                    let dbs = self
-                        .trees
-                        .get(&q.conn_id)
-                        .map(|t| t.databases.clone())
-                        .unwrap_or_default();
+                    // 表名和库名直接借用当前快照，避免随每帧重建字符串列表。
+                    let tree = self.trees.get(&q.conn_id);
+                    let ac_db = q.database.clone()
+                        .or_else(|| tree?.expanded_db.clone())
+                        .or_else(|| tree?.databases.first().cloned());
+                    let ac_tables = ac_db.as_ref()
+                        .and_then(|db| tree?.tables_by_db.get(db));
+                    let dbs = tree.map(|t| t.databases.as_slice()).unwrap_or_default();
                     let show_db = self
                         .conns
                         .iter()
@@ -6878,11 +6232,11 @@ impl eframe::App for ShujingApp {
                         ctx,
                         &tab_id,
                         q,
-                        &snippets,
-                        &dbs,
+                        &self.snippets,
+                        dbs,
                         show_db,
-                        &ac_tables,
-                        &ac_columns,
+                        ac_tables,
+                        &self.ac_columns,
                         ac_db.as_deref(),
                         // 弹窗打开时页内 ⌘Enter/⌘/ 不穿透(与全局快捷键同一道门)
                         self.confirm.is_some()
@@ -7069,6 +6423,7 @@ impl eframe::App for ShujingApp {
             }
         }
 
+        self.release_closed_editors(ctx);
         self.draw_toast(ctx);
         if let Some((_, at)) = &self.error_toast {
             if at.elapsed().as_secs() >= 6 {
@@ -7078,35 +6433,6 @@ impl eframe::App for ShujingApp {
     }
 }
 
-/// 空状态:数据库图形 + 主/副文案
-pub(crate) fn draw_empty_state(ui: &mut egui::Ui) {
-    let p = theme::c();
-    ui.vertical_centered(|ui| {
-        ui.add_space(60.0);
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(64.0, 64.0), Sense::hover());
-        ui.painter()
-            .rect_filled(rect, egui::CornerRadius::same(14), p.panel);
-        ui.painter().rect_stroke(
-            rect,
-            egui::CornerRadius::same(14),
-            egui::Stroke::new(1.0, p.border),
-            egui::StrokeKind::Inside,
-        );
-        icons::paint_table(&ui.painter().clone(), rect.shrink(17.0), p.muted);
-        ui.add_space(18.0);
-        ui.label(theme::strong(ui_kit::t!("No Open Tabs", "没有打开的标签"), 15.0).color(p.text));
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new(ui_kit::t!(
-                "Select a table on the left to start browsing,\nor click \"New Query\" in the toolbar",
-                "在左侧选择一个表开始浏览,或点击顶部「新建查询」"
-            ))
-            .size(theme::fs_px(12.0))
-            .color(p.muted),
-        );
-    });
-}
-
 /// ⌘T 新建查询标签
 fn ui_input_new_query(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.key_pressed(egui::Key::T) && (i.modifiers.command || i.modifiers.ctrl))
@@ -7114,21 +6440,25 @@ fn ui_input_new_query(ctx: &egui::Context) -> bool {
 
 // ---------------------------------------------------------------- 多格式导出(当前结果集)
 
-pub fn export_rows_text(columns: &[String], rows: &[Vec<Option<String>>], sep: char) -> String {
+pub fn export_rows_text(columns: &[String], rows: &dyn RowAccess, sep: char) -> String {
     let mut out = columns.join(&sep.to_string());
     out.push('\n');
-    for r in rows {
-        let line: Vec<String> = r
-            .iter()
-            .map(|v| v.clone().unwrap_or_default().replace(['\n', '\r'], " "))
-            .collect();
-        out.push_str(&line.join(&sep.to_string()));
+    for r in 0..rows.row_count() {
+        for c in 0..rows.row_len(r) {
+            if c > 0 { out.push(sep); }
+            let text = rows.cell_str(r, c).unwrap_or_default();
+            if text.contains(['\n', '\r']) {
+                out.push_str(&text.replace(['\n', '\r'], " "));
+            } else {
+                out.push_str(text);
+            }
+        }
         out.push('\n');
     }
     out
 }
 
-pub fn export_rows_markdown(columns: &[String], rows: &[Vec<Option<String>>]) -> String {
+pub fn export_rows_markdown(columns: &[String], rows: &dyn RowAccess) -> String {
     let esc = |s: &str| s.replace('|', "\\|").replace('\n', " ");
     let mut out = format!(
         "| {} |\n| {} |\n",
@@ -7143,65 +6473,12 @@ pub fn export_rows_markdown(columns: &[String], rows: &[Vec<Option<String>>]) ->
             .collect::<Vec<_>>()
             .join(" | ")
     );
-    for r in rows {
-        let line: Vec<String> = r
-            .iter()
-            .map(|v| esc(v.as_deref().unwrap_or("NULL")))
+    for r in 0..rows.row_count() {
+        let line: Vec<String> = (0..rows.row_len(r))
+            .map(|c| esc(rows.cell_str(r, c).unwrap_or("NULL")))
             .collect();
         out.push_str(&format!("| {} |\n", line.join(" | ")));
     }
-    out
-}
-
-fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-pub fn export_rows_json<R: RowAccess + ?Sized>(columns: &[String], rows: &R) -> String {
-    let mut out = String::from("[\n");
-    for r in 0..rows.row_count() {
-        out.push_str("  {");
-        for (i, c) in columns.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            // 旧实现对短行直接 r[i] 索引会 panic;cell_str 对缺格返回 None 落到 null。
-            // 数值判定带 is_finite:"NaN"/"inf" 也能 parse 成 f64,裸输出会产出非法 JSON
-            match rows.cell_str(r, i) {
-                Some(v)
-                    if v.parse::<f64>().map(|f| f.is_finite()).unwrap_or(false)
-                        || v == "true"
-                        || v == "false" =>
-                {
-                    out.push_str(&format!("\n    \"{}\": {}", json_escape(c), v))
-                }
-                Some(v) => out.push_str(&format!(
-                    "\n    \"{}\": \"{}\"",
-                    json_escape(c),
-                    json_escape(v)
-                )),
-                None => out.push_str(&format!("\n    \"{}\": null", json_escape(c))),
-            }
-        }
-        out.push_str("\n  },\n");
-    }
-    if out.ends_with("},\n") {
-        out.truncate(out.len() - 2);
-        out.push('\n');
-    }
-    out.push(']');
     out
 }
 
@@ -7243,7 +6520,7 @@ fn detail_body(
     ui: &mut egui::Ui,
     tab_id: &str,
     cols: &[String],
-    row_vals: &[Option<String>],
+    rows: &dyn RowAccess,
     row_no: usize,
 ) -> bool {
     let p = theme::c();
@@ -7280,9 +6557,11 @@ fn detail_body(
         .id_salt(format!("detail-scroll-{tab_id}"))
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for (c, v) in cols.iter().zip(row_vals.iter()) {
+            let row = row_no - 1;
+            for (i, c) in cols.iter().take(rows.row_len(row)).enumerate() {
+                let v = rows.cell_str(row, i);
                 ui.label(RichText::new(c).font(theme::mono(11.0)).color(p.muted));
-                let text = v.as_deref().unwrap_or("NULL");
+                let text = v.unwrap_or("NULL");
                 ui.add(
                     egui::Label::new(RichText::new(text).font(theme::mono(12.0)).color(
                         if v.is_none() {
@@ -7335,20 +6614,13 @@ mod export_tests {
 mod grid_keys_tests {
     use super::*;
 
-    /// 字面量 → 粘贴块(行 × 列)
-    fn blk(v: &[&[&str]]) -> Vec<Vec<String>> {
-        v.iter()
-            .map(|line| line.iter().map(|s| s.to_string()).collect())
-            .collect()
-    }
-
     /// 网格夹具:3 列(id 主键 / 名 / 值)× 2 行
     fn fixture() -> (
         Vec<Vec<Option<String>>>,
         Vec<String>,
         Vec<String>,
         std::collections::HashMap<usize, Vec<(String, String)>>,
-        Vec<(usize, String, Option<String>)>,
+        PendingChanges,
     ) {
         let rows = vec![
             vec![Some("1".into()), Some("甲".into()), None],
@@ -7360,7 +6632,7 @@ mod grid_keys_tests {
             columns,
             vec!["id".to_string()],
             Default::default(),
-            Vec::new(),
+            Default::default(),
         )
     }
 
@@ -7370,25 +6642,26 @@ mod grid_keys_tests {
         // 空值 → NULL
         stage_cell(&mut rows, &columns, &pk, &mut orig, &mut changes, 1, 2, String::new());
         assert_eq!(rows[1][2], None);
-        assert_eq!(changes, vec![(1, "值".to_string(), None)]);
+        assert_eq!(changes.snapshot(), vec![(1, "值".to_string(), None)]);
         // 同一格再改只替换,不重复计数
         stage_cell(&mut rows, &columns, &pk, &mut orig, &mut changes, 1, 2, "7".into());
-        assert_eq!(changes, vec![(1, "值".to_string(), Some("7".into()))]);
-        // 比较对象是网格里的当前值(没有原始值快照):改回原值仍留一条改动,
-        // 保存时是一条等值 UPDATE
+        assert_eq!(changes.snapshot(), vec![(1, "值".to_string(), Some("7".into()))]);
+        // 再次确认已修改的格子，保留未保存标记。改回原值时移除。
+        stage_cell(&mut rows, &columns, &pk, &mut orig, &mut changes, 1, 2, "7".into());
+        assert_eq!(changes.get(1, "值"), Some(Some("7")));
         stage_cell(&mut rows, &columns, &pk, &mut orig, &mut changes, 1, 2, "9".into());
-        assert_eq!(changes, vec![(1, "值".to_string(), Some("9".into()))]);
+        assert!(changes.is_empty());
         assert_eq!(rows[1][2].as_deref(), Some("9"));
         // 本来就是 NULL 的格再置 NULL 不算改动
         stage_cell(&mut rows, &columns, &pk, &mut orig, &mut changes, 0, 2, String::new());
-        assert_eq!(changes.len(), 1);
+        assert!(changes.is_empty());
         // 改主键:先快照整行原始主键(保存时 WHERE 用)
         stage_cell(&mut rows, &columns, &pk, &mut orig, &mut changes, 0, 0, "100".into());
         assert_eq!(orig[&0], vec![("id".to_string(), "1".to_string())]);
         assert_eq!(rows[0][0].as_deref(), Some("100"));
         // 越界下标静默忽略
         stage_cell(&mut rows, &columns, &pk, &mut orig, &mut changes, 9, 9, "x".into());
-        assert_eq!(changes.len(), 2);
+        assert_eq!(changes.len(), 1);
     }
 
     #[test]
@@ -7404,7 +6677,7 @@ mod grid_keys_tests {
             &mut changes,
             &vis,
             (0, 1),
-            &blk(&[&["a", ""], &["b", "c"]]),
+            &[vec!["a", ""], vec!["b", "c"]],
         );
         assert_eq!(last, Some((1, 2)));
         assert_eq!(rows[0][1].as_deref(), Some("a"));
@@ -7422,7 +6695,7 @@ mod grid_keys_tests {
             &mut changes,
             &vis,
             (1, 0),
-            &blk(&[&["x", "y", "z"], &["p", "q"]]),
+            &[vec!["x", "y", "z"], vec!["p", "q"]],
         );
         assert_eq!(last, Some((1, 2)));
         assert_eq!(rows[1][0].as_deref(), Some("2"), "主键不动");
@@ -7459,11 +6732,13 @@ mod export_rowaccess_tests {
             export_rows_json(&cols, &store),
             "[\n  {\n    \"id\": 1,\n    \"flag\": null,\n    \"note\": \"a,b\",\n    \"score\": 2.5\n  },\n  {\n    \"id\": 2,\n    \"flag\": \"中文值\",\n    \"note\": \"含\\\"引号\\\"\",\n    \"score\": null\n  },\n  {\n    \"id\": 3,\n    \"flag\": true,\n    \"note\": \"x\",\n    \"score\": \"y\"\n  }\n]"
         );
-        // csv 返回临时文件路径,等价性要读回文件内容比
-        let csv_of =
-            |rows: &dyn Fn() -> Result<String, String>| -> String { std::fs::read_to_string(rows().unwrap()).unwrap() };
-        let a = csv_of(&|| export_rows_csv(&cols, &store));
-        let b = csv_of(&|| export_rows_csv(&cols, &vecs));
+        let csv_of = |rows: &dyn RowAccess| {
+            let mut out = Vec::new();
+            crate::export::write_csv(&mut out, &cols, rows).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let a = csv_of(&store);
+        let b = csv_of(&vecs);
         assert_eq!(a, b, "csv 内容应一致");
         let csv_golden = "\u{FEFF}id,flag,note,score\n1,,\"a,b\",2.5\n2,中文值,\"含\"\"引号\"\"\",\n3,true,x,y\n";
         assert_eq!(a, csv_golden);
@@ -7487,7 +6762,7 @@ mod export_rowaccess_tests {
         short.end_row();
         let j = export_rows_json(&cols, &short);
         assert!(j.contains("\"flag\": null") && j.contains("\"note\": null"), "{j}");
-        let c = csv_of(&|| export_rows_csv(&cols, &short));
+        let c = csv_of(&short);
         assert!(c.contains("only,,,"), "{c}");
     }
 }

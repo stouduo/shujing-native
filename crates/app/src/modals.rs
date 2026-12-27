@@ -25,7 +25,7 @@ pub fn quick_open_all(
             .map(|c| c.name.clone())
             .unwrap_or_else(|| cid.clone());
         for (db, tbls) in &tree.tables_by_db {
-            for t in tbls {
+            for t in tbls.all() {
                 if t.kind == "table" {
                     all.push((
                         cid.clone(),
@@ -42,8 +42,7 @@ pub fn quick_open_all(
     all
 }
 
-/// 树签名:⌘P 开着时检测候选源是否变化(在线状态/库表数量)。
-/// 表数不变而表名变了的场景捕捉不到——重开即刷新,可接受
+/// 树签名:⌘P 开着时检测在线状态及各库的表名变化。
 pub fn tree_signature(trees: &std::collections::HashMap<String, crate::app::ConnTree>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -57,13 +56,13 @@ pub fn tree_signature(trees: &std::collections::HashMap<String, crate::app::Conn
         dbs.sort();
         for db in dbs {
             db.hash(&mut h);
-            (t.tables_by_db[db].len() as u64).hash(&mut h);
+            t.tables_by_db[db].table_signature().hash(&mut h);
         }
     }
     h.finish()
 }
 
-/// 候选全集过期重建:树签名(在线状态/库表数量)与打开时不同才重建
+/// 候选全集过期重建:树签名(在线状态/库表名)与打开时不同才重建
 pub fn quick_open_rebuild_if_stale(
     q: &mut crate::app::QuickOpen,
     trees: &std::collections::HashMap<String, crate::app::ConnTree>,

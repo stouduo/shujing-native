@@ -2,135 +2,132 @@
 
 use crate::theme;
 use egui::text::LayoutJob;
+use std::sync::Arc;
 
+// 按 ASCII 顺序排列，用二分匹配短标识符，不为每个词创建大写字符串。
 const KEYWORDS: &[&str] = &[
-    "SELECT",
-    "FROM",
-    "WHERE",
-    "AND",
-    "OR",
-    "NOT",
-    "NULL",
-    "INSERT",
-    "INTO",
-    "VALUES",
-    "UPDATE",
-    "SET",
-    "DELETE",
-    "CREATE",
-    "TABLE",
-    "DROP",
-    "ALTER",
     "ADD",
-    "INDEX",
-    "VIEW",
-    "JOIN",
-    "LEFT",
-    "RIGHT",
-    "INNER",
-    "OUTER",
-    "ON",
+    "ALL",
+    "ALTER",
+    "AND",
     "AS",
-    "ORDER",
-    "BY",
-    "GROUP",
-    "HAVING",
-    "LIMIT",
-    "OFFSET",
-    "DISTINCT",
-    "COUNT",
-    "SUM",
+    "ASC",
+    "AUTO_INCREMENT",
     "AVG",
-    "MIN",
-    "MAX",
+    "BETWEEN",
+    "BY",
     "CASE",
-    "WHEN",
-    "THEN",
+    "COUNT",
+    "CREATE",
+    "CROSS",
+    "DATABASES",
+    "DEFAULT",
+    "DELETE",
+    "DESC",
+    "DESCRIBE",
+    "DISTINCT",
+    "DROP",
     "ELSE",
     "END",
-    "UNION",
-    "ALL",
     "EXISTS",
-    "IN",
-    "LIKE",
-    "BETWEEN",
-    "IS",
-    "ASC",
-    "DESC",
-    "PRIMARY",
-    "KEY",
-    "FOREIGN",
-    "REFERENCES",
-    "UNIQUE",
-    "DEFAULT",
-    "AUTO_INCREMENT",
-    "IF",
-    "WITH",
-    "REPLACE",
-    "TRUNCATE",
-    "SHOW",
-    "DATABASES",
-    "TABLES",
-    "DESCRIBE",
     "EXPLAIN",
+    "FOREIGN",
+    "FROM",
+    "GROUP",
+    "HAVING",
+    "IF",
+    "IN",
+    "INDEX",
+    "INNER",
+    "INSERT",
+    "INTO",
+    "IS",
+    "JOIN",
+    "KEY",
+    "LEFT",
+    "LIKE",
+    "LIMIT",
+    "MAX",
+    "MIN",
+    "NOT",
+    "NULL",
+    "OFFSET",
+    "ON",
+    "OR",
+    "ORDER",
+    "OUTER",
+    "PRIMARY",
+    "REFERENCES",
+    "REPLACE",
+    "RIGHT",
+    "SELECT",
+    "SET",
+    "SHOW",
+    "SUM",
+    "TABLE",
+    "TABLES",
+    "THEN",
+    "TRUNCATE",
+    "UNION",
+    "UNIQUE",
+    "UPDATE",
     "USING",
-    "CROSS",
+    "VALUES",
+    "VIEW",
+    "WHEN",
+    "WHERE",
+    "WITH",
 ];
 
-/// 按(文本哈希, 换行宽度, 主题纪元)缓存 galley:大 DDL/长 SQL 每帧全量
-/// 重切词+重排版是滚动/输入掉帧的主因,内容未变直接复用(容量>32 清空)。
-/// 主题纪元 = 明暗+预设+强调色+密度:galley 的颜色/字号全随主题走,
-/// 此前只认明暗——深色预设互切/换强调色/换密度后高亮停在新主题之前
-pub fn highlight_cached(
-    ctx: &egui::Context,
-    sql: &str,
-    wrap_width: f32,
-) -> std::sync::Arc<egui::Galley> {
-    use std::collections::hash_map::DefaultHasher;
-    use std::collections::HashMap;
-    use std::hash::{Hash, Hasher};
-    use std::sync::{Arc, Mutex, OnceLock};
-
-    static CACHE: OnceLock<Mutex<HashMap<(u64, u32, u64), Arc<egui::Galley>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-
-    let mut hasher = DefaultHasher::new();
-    sql.hash(&mut hasher);
-    // 主题纪元:明暗/预设/强调色/密度任一变化都换键
-    let mut th = DefaultHasher::new();
-    crate::theme::is_dark().hash(&mut th);
-    crate::theme::preset_idx().hash(&mut th);
-    crate::theme::accent_idx().hash(&mut th);
-    crate::theme::density_idx().hash(&mut th);
-    let key = (hasher.finish(), wrap_width.to_bits(), th.finish());
-
-    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(g) = guard.get(&key) {
-        return g.clone();
-    }
-    let mut job = highlight(sql);
-    job.wrap.max_width = wrap_width;
-    let galley = ctx.fonts(|f| f.layout_job(job));
-    if guard.len() > 32 {
-        guard.clear();
-    }
-    guard.insert(key, galley.clone());
+/// 只复用当前窗口连续可见的排版。egui 在帧末淘汰本帧未发布的旧项。
+/// 换屏、字体图集重建、主题或宽度变化时，旧字形坐标和颜色不能再用。
+pub fn highlight_cached(ctx: &egui::Context, sql: &str, wrap_width: f32) -> Arc<egui::Galley> {
+    type Layouts = egui::cache::FramePublisher<egui::Id, Arc<egui::Galley>>;
+    let atlas = ctx.fonts(|fonts| fonts.texture_atlas());
+    let key = egui::Id::new((
+        sql,
+        wrap_width.to_bits(),
+        ctx.pixels_per_point().to_bits(),
+        Arc::as_ptr(&atlas),
+        theme::preset_idx(),
+        theme::accent_idx(),
+        theme::density_idx(),
+    ));
+    let cached = ctx.memory_mut(|m| m.caches.cache::<Layouts>().get(&key).cloned());
+    let galley = cached.filter(|g| g.job.text == sql).unwrap_or_else(|| {
+        let mut job = highlight(sql);
+        job.wrap.max_width = wrap_width;
+        ctx.fonts(|fonts| fonts.layout_job(job))
+    });
+    ctx.memory_mut(|m| m.caches.cache::<Layouts>().set(key, galley.clone()));
     galley
 }
 
-/// 生成 SQL 高亮 LayoutJob(供 TextEdit::layouter 使用)
+/// 只复制一次文本。空白沿用上一段的颜色，合并相邻同色区间。
 pub fn highlight(sql: &str) -> LayoutJob {
-    let mut job = LayoutJob::default();
+    let mut job = LayoutJob {
+        text: sql.to_owned(),
+        ..Default::default()
+    };
     let font = theme::mono(12.0);
+    let colors = theme::c();
     let mut rest = sql;
-
     while !rest.is_empty() {
         let (token, next) = next_token(rest);
-        if token.is_empty() {
-            break;
+        let end = sql.len() - next.len();
+        let color = token_color(token, &colors);
+        if let Some(last) = job.sections.last_mut() {
+            if token.as_bytes()[0].is_ascii_whitespace() || last.format.color == color {
+                last.byte_range.end = end;
+                rest = next;
+                continue;
+            }
         }
-        let color = token_color(token);
-        job.append(token, 0.0, egui::TextFormat::simple(font.clone(), color));
+        job.sections.push(egui::text::LayoutSection {
+            leading_space: 0.0,
+            byte_range: sql.len() - rest.len()..end,
+            format: egui::TextFormat::simple(font.clone(), color),
+        });
         rest = next;
     }
     job
@@ -183,25 +180,29 @@ fn next_token(s: &str) -> (&str, &str) {
     s.split_at(1)
 }
 
-fn token_color(tok: &str) -> egui::Color32 {
+fn token_color(tok: &str, p: &theme::Palette) -> egui::Color32 {
+    let first = tok.as_bytes()[0];
     if tok.starts_with("--") || tok.starts_with("/*") {
-        theme::c().sql_comment
-    } else if tok.starts_with('\'') {
-        theme::c().sql_string
-    } else if tok
-        .chars()
-        .next()
-        .map(|c| c.is_ascii_digit())
-        .unwrap_or(false)
-    {
-        theme::c().sql_number
-    } else {
-        let upper: String = tok.to_ascii_uppercase();
-        if upper.split_whitespace().all(|w| KEYWORDS.contains(&w)) && !upper.is_empty() {
-            theme::c().sql_keyword
+        p.sql_comment
+    } else if first == b'\'' {
+        p.sql_string
+    } else if first.is_ascii_digit() {
+        p.sql_number
+    } else if first.is_ascii_alphabetic() && tok.len() <= 16 {
+        let mut buf = [0u8; 16];
+        let upper = &mut buf[..tok.len()];
+        upper.copy_from_slice(tok.as_bytes());
+        upper.make_ascii_uppercase();
+        if KEYWORDS
+            .binary_search_by(|word| word.as_bytes().cmp(upper))
+            .is_ok()
+        {
+            p.sql_keyword
         } else {
-            theme::c().text2
+            p.text2
         }
+    } else {
+        p.text2
     }
 }
 
@@ -232,5 +233,62 @@ mod tests {
         let (tok, rest) = next_token("'a\\'b' OR 1");
         assert_eq!(tok, "'a\\'b'");
         assert_eq!(rest, " OR 1");
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn layout_follows_context_visibility_and_width() {
+        let _guard = crate::render_test::RENDER_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let a = egui::Context::default();
+        let b = egui::Context::default();
+        let sql = "SELECT id FROM tasks WHERE id > 0";
+        let render = |ctx: &egui::Context, width| {
+            let mut last = None;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                last = Some(highlight_cached(ctx, sql, width))
+            });
+            last.unwrap()
+        };
+        let first = render(&a, 400.0);
+        assert!(Arc::ptr_eq(&first, &render(&a, 400.0)));
+        assert!(!Arc::ptr_eq(&first, &render(&b, 400.0)));
+        assert!(!Arc::ptr_eq(&first, &render(&a, 60.0)));
+        let old = Arc::downgrade(&first);
+        drop(first);
+        for _ in 0..3 {
+            let _ = a.run(egui::RawInput::default(), |_| {});
+        }
+        assert!(old.upgrade().is_none());
+    }
+
+    #[test]
+    fn sections_cover_utf8_and_keywords() {
+        let _guard = crate::render_test::RENDER_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        assert!(KEYWORDS.windows(2).all(|pair| pair[0] < pair[1]));
+        for word in KEYWORDS {
+            assert!(word.len() <= 16);
+            assert_eq!(
+                token_color(&word.to_ascii_lowercase(), &theme::c()),
+                theme::c().sql_keyword
+            );
+        }
+        let sql = "sElEcT 用户, '中文' FROM 订单 /* 备注 */\nWHERE n = 2;";
+        let job = highlight(sql);
+        assert_eq!(job.text, sql);
+        let mut at = 0;
+        for section in job.sections {
+            assert_eq!(at, section.byte_range.start);
+            at = section.byte_range.end;
+            assert!(sql.is_char_boundary(at));
+        }
+        assert_eq!(at, sql.len());
     }
 }

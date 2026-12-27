@@ -4,6 +4,7 @@ mod app;
 mod appbar;
 mod designer;
 mod er;
+mod export;
 mod grid;
 mod icons;
 mod kafka;
@@ -21,6 +22,7 @@ mod structure;
 mod table_view;
 pub mod toolbox;
 mod theme;
+mod welcome;
 
 #[cfg(test)]
 mod render_test;
@@ -67,6 +69,38 @@ pub(crate) fn native_renderer() -> eframe::Renderer {
     }
 }
 
+/// Apple Silicon 的集成 GPU 能直接读取映射的顶点和索引。保留 eframe 的设备限制、
+/// 后端选择和环境设置，只在适配器明确支持时申请可映射的主缓冲区。
+#[cfg(target_os = "macos")]
+fn mac_wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{wgpu, WgpuConfiguration, WgpuSetup};
+    let mut options = WgpuConfiguration {
+        desired_maximum_frame_latency: Some(1),
+        ..Default::default()
+    };
+    if cfg!(target_arch = "aarch64")
+        && !std::env::var("SHUJING_WGPU_UPLOAD").is_ok_and(|v| v == "staging")
+    {
+        if let WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup {
+            let original = setup.device_descriptor.clone();
+            setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+                let mut desc = original(adapter);
+                let info = adapter.get_info();
+                if info.backend == wgpu::Backend::Metal
+                    && info.device_type == wgpu::DeviceType::IntegratedGpu
+                    && adapter
+                        .features()
+                        .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
+                {
+                    desc.required_features |= wgpu::Features::MAPPABLE_PRIMARY_BUFFERS;
+                }
+                desc
+            });
+        }
+    }
+    options
+}
+
 /// eframe 启动参数集中在这,内存预算由测试盯着(native_options_pin_renderer_and_swapchain):
 /// desired_maximum_frame_latency=1 把 CAMetalLayer 的 drawable 钉在 2 张——默认值在持续
 /// 重绘时会多占第 3 张整窗表面且不归还(2026-12-07 实测 +18MB @1360×860,全屏按面积放大)
@@ -79,10 +113,7 @@ pub(crate) fn native_options() -> eframe::NativeOptions {
         renderer: native_renderer(),
         // wgpu_options 字段被 eframe 门在 wgpu feature 后:非 mac(glow)平台没有该字段
         #[cfg(target_os = "macos")]
-        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
-            desired_maximum_frame_latency: Some(1),
-            ..Default::default()
-        },
+        wgpu_options: mac_wgpu_options(),
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([1024.0, 640.0])
@@ -97,7 +128,8 @@ pub(crate) fn native_options() -> eframe::NativeOptions {
 pub fn force_appearance(dark: bool) {
     use objc2::msg_send;
     use objc2::runtime::{AnyClass as Class, AnyObject};
-    unsafe {
+    // 主题轮询线程没有 AppKit 事件循环，调用结束即释放临时 NSString。
+    objc2::rc::autoreleasepool(|_| unsafe {
         let app_name = c"NSApplication";
         let Some(cls) = Class::get(app_name) else {
             return;
@@ -111,8 +143,7 @@ pub fn force_appearance(dark: bool) {
             return;
         };
         let name: *mut AnyObject = {
-            let alloc: *mut AnyObject = msg_send![nsstring, alloc];
-            msg_send![alloc, initWithUTF8String: if dark { c"NSAppearanceNameVibrantDark".as_ptr() } else { c"NSAppearanceNameAqua".as_ptr() }]
+            msg_send![nsstring, stringWithUTF8String: if dark { c"NSAppearanceNameVibrantDark".as_ptr() } else { c"NSAppearanceNameAqua".as_ptr() }]
         };
         let ap_name = c"NSAppearance";
         let Some(appearance_cls) = Class::get(ap_name) else {
@@ -122,7 +153,7 @@ pub fn force_appearance(dark: bool) {
         if !appearance.is_null() {
             let _: () = msg_send![app, setAppearance: appearance];
         }
-    }
+    })
 }
 
 /// 读系统外观偏好(AppleInterfaceStyle;UserDefaults 读的是系统全局值,
@@ -131,7 +162,8 @@ pub fn force_appearance(dark: bool) {
 pub fn system_prefers_dark() -> bool {
     use objc2::msg_send;
     use objc2::runtime::{AnyClass as Class, AnyObject};
-    unsafe {
+    // 主题轮询线程没有 AppKit 事件循环，调用结束即释放临时 NSString。
+    objc2::rc::autoreleasepool(|_| unsafe {
         let Some(cls) = Class::get(c"NSUserDefaults") else {
             return false;
         };
@@ -143,20 +175,18 @@ pub fn system_prefers_dark() -> bool {
             return false;
         };
         let key: *mut AnyObject = {
-            let alloc: *mut AnyObject = msg_send![nsstring, alloc];
-            msg_send![alloc, initWithUTF8String: c"AppleInterfaceStyle".as_ptr()]
+            msg_send![nsstring, stringWithUTF8String: c"AppleInterfaceStyle".as_ptr()]
         };
         let style: *mut AnyObject = msg_send![defaults, stringForKey: key];
         if style.is_null() {
             return false; // 未设置 = 浅色
         }
         let dark_str: *mut AnyObject = {
-            let alloc: *mut AnyObject = msg_send![nsstring, alloc];
-            msg_send![alloc, initWithUTF8String: c"Dark".as_ptr()]
+            msg_send![nsstring, stringWithUTF8String: c"Dark".as_ptr()]
         };
         let is_dark: bool = msg_send![style, isEqualToString: dark_str];
         is_dark
-    }
+    })
 }
 
 #[cfg(not(target_os = "macos"))]

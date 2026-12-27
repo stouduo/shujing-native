@@ -32,7 +32,8 @@ fn wake_ui() {
     }
 }
 
-pub(crate) static WAKE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(crate) static WAKE_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 /// 把 malloc 的空闲页立即还给系统(macOS 专有;其他平台空操作)。
 /// 进程空闲时零分配,malloc 不会主动回收刚释放的页——实测 600 个标签加载完静置时
@@ -51,9 +52,38 @@ pub fn trim_heap() {
     }
 }
 
-/// 是否到了该归还空闲页的时刻(至多 `gap_ms` 一次,防「刚归还又大分配」的缺页抖动)
-pub(crate) fn trim_due(now_ms: i64, last_ms: i64, gap_ms: i64) -> bool {
-    now_ms.saturating_sub(last_ms) >= gap_ms
+/// 合并短时间内的释放操作。队列最多保留一次后续请求，节流期间的最后一次关闭也会被处理。
+/// 直接使用 runtime，回收结束不唤醒渲染器。
+pub(crate) fn request_trim() {
+    #[cfg(target_os = "macos")]
+    {
+        static TX: OnceLock<tokio::sync::mpsc::Sender<()>> = OnceLock::new();
+        let tx = TX.get_or_init(|| {
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            runtime().spawn(trim_worker(
+                rx,
+                std::time::Duration::from_secs(2),
+                trim_heap,
+            ));
+            tx
+        });
+        let _ = tx.try_send(());
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+async fn trim_worker(
+    mut rx: tokio::sync::mpsc::Receiver<()>,
+    interval: std::time::Duration,
+    trim: impl Fn() + Send + Clone + 'static,
+) {
+    while rx.recv().await.is_some() {
+        // 等待本次绘制结束及最后一个共享结果引用释放。
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        let _ = rx.try_recv();
+        let _ = tokio::task::spawn_blocking(trim.clone()).await;
+        tokio::time::sleep(interval).await;
+    }
 }
 
 /// panic 消息格式化 + 落 ~/shujing_panic.log(spawn 与 spawn_blocking 共用)
@@ -70,7 +100,11 @@ fn log_panic(kind: &str, p: Box<dyn std::any::Any + Send>) {
     eprint!("{line}");
     let path = std::env::var("HOME").unwrap_or_default() + "/shujing_panic.log";
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
         let _ = f.write_all(line.as_bytes());
     }
 }
@@ -82,9 +116,22 @@ pub fn spawn<F>(future: F)
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
+    spawn_if_changed(async move {
+        future.await;
+        true
+    });
+}
+
+/// 静默轮询没有新消息时无需重新提交一帧 Metal 绘制。异常仍然记录并唤醒。
+pub(crate) fn spawn_if_changed<F>(future: F)
+where
+    F: std::future::Future<Output = bool> + Send + 'static,
+{
     runtime().spawn(async move {
-        if let Err(p) = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(future)).await {
-            log_panic("async", p);
+        match futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(future)).await {
+            Ok(false) => return,
+            Ok(true) => {}
+            Err(p) => log_panic("async", p),
         }
         wake_ui();
     });
@@ -111,11 +158,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn trim_due_throttles() {
-        assert!(trim_due(10_000, 0, 2_000), "从未归还过:到期");
-        assert!(!trim_due(11_999, 10_000, 2_000), "节流期内不再归还");
-        assert!(trim_due(12_000, 10_000, 2_000), "满 2s 再次到期");
-        assert!(!trim_due(9_000, 10_000, 2_000), "时钟回拨不误触发");
+    fn trim_requests_coalesce_and_keep_trailing_release() {
+        runtime().block_on(async {
+            use std::time::Duration;
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            let (signal, mut observed) = tokio::sync::mpsc::unbounded_channel();
+            // 计数使用独立作用域，避免从业务回收线程收取其他测试的通知。
+            let worker = tokio::spawn(trim_worker(rx, Duration::from_millis(30), move || {
+                let _ = signal.send(());
+            }));
+            tx.try_send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(3), observed.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            for _ in 0..50 {
+                let _ = tx.try_send(());
+            }
+            drop(tx);
+            tokio::time::timeout(Duration::from_secs(3), worker)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(observed.recv().await, Some(()));
+            assert_eq!(observed.recv().await, None);
+        });
     }
 
     /// 真调一次系统接口(非 macOS 是空操作):大量小块释放后归还不死锁、不 panic

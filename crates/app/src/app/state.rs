@@ -12,7 +12,7 @@ pub struct QuickOpen {
     /// 上一帧的查询:变化即把 sel 重置为 0(同 PaletteState)
     pub last_query: String,
     /// 候选全集:打开时按在线树建(已按表名排序);.4 是表名小写,
-    /// 每帧过滤零分配。树签名(在线状态/库表数量)变化即重建——
+    /// 每帧过滤零分配。树签名(在线状态/库表名)变化即重建——
     /// 树还在加载时按 ⌘P 不再是空候选,开着时新加载的表也会进来
     pub all: Vec<(String, String, Option<String>, String, String)>,
     /// 建候选全集时的树签名
@@ -20,6 +20,7 @@ pub struct QuickOpen {
 }
 
 /// ⌘K 命令面板状态(条目每帧从连接/工具/动作现算,这里只存输入与选中行)
+#[derive(Default)]
 pub struct PaletteState {
     pub query: String,
     pub sel: usize,
@@ -64,7 +65,7 @@ pub struct TableTab {
     pub table: String,
     pub database: Option<String>,
     pub columns: Vec<String>,
-    pub rows: Vec<Vec<Option<String>>>,
+    pub rows: shujing_core::TableRows,
     pub total: Option<u64>,
     /// 行数缓存对应的过滤签名(where_clause):签名没变且没翻到已知边界就不重跑
     /// COUNT(*)。写路径(删行/插行/导入)与显式刷新会清掉它
@@ -84,7 +85,7 @@ pub struct TableTab {
     pub col_comments: std::collections::HashMap<String, String>,
     /// 当前数据对应的 SQL(状态栏预览用,DBX 式)
     pub load_sql: String,
-    pub changes: Vec<(usize, String, Option<String>)>,
+    pub changes: crate::grid::PendingChanges,
     pub editing: Option<(usize, usize)>,
     pub draft: String,
     /// 当前选中单元格(点击/复制目标)
@@ -158,7 +159,7 @@ impl TableTab {
             table,
             database,
             columns: vec![],
-            rows: vec![],
+            rows: Default::default(),
             total: None,
             count_where: None,
             page: 1,
@@ -172,7 +173,7 @@ impl TableTab {
             col_types: Default::default(),
             col_comments: Default::default(),
             load_sql: String::new(),
-            changes: vec![],
+            changes: Default::default(),
             editing: None,
             draft: String::new(),
             selected: None,
@@ -211,25 +212,26 @@ impl TableTab {
 /// 列统计(当前页):行数/数值统计/NULL/去重
 pub fn compute_col_stats(
     col: &str,
-    rows: &[Vec<Option<String>>],
+    rows: &dyn shujing_core::RowAccess,
     columns: &[String],
 ) -> (String, Vec<(String, String)>) {
     let Some(ci) = columns.iter().position(|c| c == col) else {
         return (col.to_string(), vec![]);
     };
-    let vals: Vec<Option<String>> = rows.iter().map(|r| r[ci].clone()).collect();
-    let total = vals.len();
-    let nulls = vals.iter().filter(|v| v.is_none()).count();
-    // 文本列里的 "NaN"/"inf"/"Infinity" 也会 parse 成 f64(非有限):
-    // 不剔掉会把 SUM/AVG 带成 nan/inf,按非数值处理
-    let mut non_null: Vec<f64> = vals
-        .iter()
-        .filter_map(|v| {
-            v.as_ref()
-                .and_then(|s| s.parse::<f64>().ok())
-                .filter(|x| x.is_finite())
-        })
-        .collect();
+    let total = rows.row_count();
+    let values = (0..total).map(|r| rows.cell_str(r, ci));
+    let mut nulls = 0;
+    let mut non_null = Vec::new();
+    for value in values.clone() {
+        match value {
+            None => nulls += 1,
+            Some(s) => {
+                if let Some(n) = s.parse::<f64>().ok().filter(|n| n.is_finite()) {
+                    non_null.push(n);
+                }
+            }
+        }
+    }
     let numeric = non_null.len();
     let mut out = vec![
         (
@@ -258,7 +260,7 @@ pub fn compute_col_stats(
         out.push(("MIN".to_string(), fmt(non_null[0])));
         out.push(("MAX".to_string(), fmt(non_null[non_null.len() - 1])));
     } else {
-        let mut distinct: Vec<&String> = vals.iter().filter_map(|v| v.as_ref()).collect();
+        let mut distinct: Vec<&str> = values.flatten().collect();
         distinct.sort();
         distinct.dedup();
         out.push((
@@ -305,7 +307,14 @@ pub struct StructureTab {
     pub error: Option<String>,
 }
 
-/// 查询标签
+/// 按实际连接、库、表定位补全列，避免拼接分隔符和跨库误命中。
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct ColumnKey {
+    pub conn_id: String,
+    pub database: Option<String>,
+    pub table: String,
+}
+
 /// SQL 自动补全弹层状态(每帧由光标位置重建候选,selected 跨帧保留)
 pub struct AcState {
     /// 当前触发词(空=无触发;含 "表." 前缀时补列名)
@@ -354,7 +363,7 @@ pub struct QueryTab {
     /// 结果集字段血缘:按实际执行的 SQL 计算一次,不再每帧解析当前编辑器文本
     pub result_lineage: Option<Vec<shujing_core::lineage::ColLineage>>,
     /// 结果集未保存修改:(行号, 列名, 新值)
-    pub q_changes: Vec<(usize, String, Option<String>)>,
+    pub q_changes: crate::grid::PendingChanges,
     /// q_changes 所属的结果集下标:多语句多结果集时行号不可跨集复用,
     /// 保存/编辑只对所属集生效(切到别的集时改动暂存不可保存,防错行 UPDATE)
     pub q_changes_set: usize,
@@ -1080,6 +1089,25 @@ pub enum TabKind {
 }
 
 impl Tab {
+    pub fn connection_id(&self) -> Option<&str> {
+        Some(match &self.kind {
+            TabKind::Table(t) => &t.conn_id,
+            TabKind::Structure(t) => &t.conn_id,
+            TabKind::Query(q) => &q.conn_id,
+            TabKind::Designer(d) => &d.conn_id,
+            TabKind::Redis(r) => &r.conn_id,
+            TabKind::Er(e) => &e.conn_id,
+            TabKind::Ddl(d) => &d.conn_id,
+            TabKind::Kafka(k) => &k.conn_id,
+            TabKind::Rabbit(r) => &r.conn_id,
+            TabKind::Mqtt(m) => &m.conn_id,
+            TabKind::Kv(k) => &k.conn_id,
+            TabKind::Session(s) => &s.conn_id,
+            TabKind::Tool(_) => return None,
+        })
+    }
+
+
     pub fn table_data_mut(&mut self) -> Option<&mut TableTab> {
         match &mut self.kind {
             TabKind::Table(t) => Some(t),
@@ -1102,7 +1130,7 @@ pub struct ConnTree {
     pub databases: Vec<String>,
     pub expanded_db: Option<String>,
     /// 各库的表缓存(此前共用一个 Vec,切库瞬间会显示上一个库的表)
-    pub tables_by_db: HashMap<String, Vec<shujing_core::TableMeta>>,
+    pub tables_by_db: HashMap<String, super::DbObjects>,
     pub loading: bool,
     /// 对象分组展开状态(键 = "{db}|{group}",group ∈ table/view/prog;默认只开 table)
     pub groups_open: HashMap<String, bool>,

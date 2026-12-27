@@ -22,6 +22,8 @@ cp target/release/shujing-app "$BUNDLE/Contents/MacOS/shujing-native"
 # MCP Server 随包分发:.mcp.json 可直接指向 /Applications/数镜.app/Contents/MacOS/shujing-mcp
 cp target/release/shujing-mcp "$BUNDLE/Contents/MacOS/shujing-mcp"
 cp assets/AppIcon.icns "$BUNDLE/Contents/Resources/AppIcon.icns"
+mkdir -p "$BUNDLE/Contents/Resources/Licenses/egui-wgpu"
+cp vendor/egui-wgpu/LICENSE-{MIT,APACHE} "$BUNDLE/Contents/Resources/Licenses/egui-wgpu/"
 
 cat > "$BUNDLE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

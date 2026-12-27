@@ -72,7 +72,7 @@ fn export_bg_write_reports_done_and_writes_file() {
     // CSV
     let (tx, rx) = std::sync::mpsc::channel();
     let path = dir.join("out.csv");
-    crate::table_view::export_bg_write(cols.clone(), rows.clone(), path.clone(), false, tx);
+    crate::export::write_background(cols.clone(), rows.clone(), path.clone(), crate::export::Format::Csv, tx);
     let mut done = false;
     for _ in 0..100 {
         if let Ok(BgEvent::ExportDone { result }) =
@@ -93,7 +93,7 @@ fn export_bg_write_reports_done_and_writes_file() {
     // JSON
     let (tx2, rx2) = std::sync::mpsc::channel();
     let path = dir.join("out.json");
-    crate::table_view::export_bg_write(cols, rows, path.clone(), true, tx2);
+    crate::export::write_background(cols, rows, path.clone(), crate::export::Format::Json, tx2);
     let mut done = false;
     for _ in 0..100 {
         if let Ok(BgEvent::ExportDone { result }) =
@@ -221,9 +221,9 @@ fn test_app(tabs: Vec<Tab>, active_tab: usize) -> ShujingApp {
         expanded_db: Some("dramato".into()),
         groups_open: Default::default(),
         tables_by_db: HashMap::from([
-            ("dramato".to_string(), tables),
-            ("archive".to_string(), archive),
-            ("comic".to_string(), comic),
+            ("dramato".to_string(), tables.into()),
+            ("archive".to_string(), archive.into()),
+            ("comic".to_string(), comic.into()),
         ]),
         loading: false,
         visible_dbs: None,
@@ -263,7 +263,7 @@ fn test_app(tabs: Vec<Tab>, active_tab: usize) -> ShujingApp {
         auto_backup_running: false,
         toolbox: Default::default(),
         toolbox_open: false,
-        last_active_tab: None,
+        last_table_id: None,
         plugin_manager_open: false,
         plugin_drivers_cache: None,
         plugin_latest: None,
@@ -281,8 +281,6 @@ fn test_app(tabs: Vec<Tab>, active_tab: usize) -> ShujingApp {
         dark_mode: true,
         follow_system_theme: false,
         frame_count: 0,
-        heap_trim_last_ms: 0,
-        prev_tab_count: 0,
         auto_connect_done: true,
         quick_open: None,
         palette: None,
@@ -293,8 +291,6 @@ fn test_app(tabs: Vec<Tab>, active_tab: usize) -> ShujingApp {
         new_table: None,
         global_search: None,
         ac_columns: Default::default(),
-        ac_rev: 0,
-        ac_cache: None,
         confirm: None,
         snippets: std::sync::Arc::new(vec![]),
         settings_open: false,
@@ -303,10 +299,10 @@ fn test_app(tabs: Vec<Tab>, active_tab: usize) -> ShujingApp {
         theme_toggle_requested: false,
         session_dirty: false,
         last_session_save: None,
-        session_restored: false,
-        pending_online: vec![],
+        restoring_tabs: Default::default(),
+        closed_editors: vec![],
         pending_expanded: HashMap::new(),
-        last_session_sig: (0, 0, false, 0, vec![]),
+        last_session_sig: (0, 0, 0),
     }
 }
 
@@ -532,7 +528,7 @@ fn draw_app(app: &mut ShujingApp, ctx: &egui::Context) {
                 &[],
                 &[],
                 false,
-                &[],
+                None,
                 &Default::default(),
                 None,
                 false,
@@ -593,8 +589,7 @@ fn render_full_dark() {
 fn render_compact_dirty() {
     let mut app = full_app("role");
     if let TabKind::Table(t) = &mut app.tabs[2].kind {
-        t.changes
-            .push((1, "role_name".into(), Some("内容编辑".into())));
+        t.changes.edit_query(1, "role_name", None, Some("内容编辑".into()));
         t.filter = "admin".into();
         t.active_filter = Some("admin".into());
     }
@@ -616,7 +611,7 @@ fn render_empty_state() {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(crate::theme::c().bg))
             .show(ctx, |ui| {
-                table_view::draw_empty_state(ui);
+                app.draw_welcome(ui);
             });
     });
 }
@@ -756,7 +751,7 @@ fn render_shell_empty() {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(crate::theme::c().bg))
             .show(ctx, |ui| {
-                table_view::draw_empty_state(ui);
+                b.draw_welcome(ui);
             });
     });
 }
@@ -764,8 +759,7 @@ fn render_shell_empty() {
 #[test]
 fn render_data_table() {
     let mut tab = role_tab();
-    tab.changes
-        .push((1, "role_name".into(), Some("内容编辑".into())));
+    tab.changes.edit_query(1, "role_name", None, Some("内容编辑".into()));
     let cell = std::cell::RefCell::new(Some(tab));
     let conns: Vec<shujing_core::ConnInfo> = vec![];
     render("data_table", 1280.0, 780.0, true, move |ctx| {
@@ -785,8 +779,7 @@ fn render_english_mode() {
     let _scope = ui_kit::i18n::english_scope(true);
     assert_eq!(ui_kit::i18n::t("Tables", "表"), "Tables");
     let mut tab = role_tab();
-    tab.changes
-        .push((1, "role_name".into(), Some("内容编辑".into())));
+    tab.changes.edit_query(1, "role_name", None, Some("内容编辑".into()));
     let cell = std::cell::RefCell::new(Some(tab));
     let conns: Vec<shujing_core::ConnInfo> = vec![];
     render_locked("data_table_en", 1280.0, 780.0, true, move |ctx| {
@@ -1177,7 +1170,7 @@ fn query_view_fixture() -> (QueryTab, Vec<shujing_core::ConnInfo>, Vec<String>) 
         pk_checked: false,
         result_gen: 0,
         result_lineage: None,
-        q_changes: vec![],
+        q_changes: Default::default(),
         q_changes_set: 0,
         q_editing: None,
         q_draft: String::new(),
@@ -1261,7 +1254,7 @@ fn render_query_view_in(name: &str, dark: bool) {
             &[],
             &dbs,
             true,
-            &[],
+            None,
             &Default::default(),
             None,
             false,
@@ -1302,7 +1295,7 @@ fn render_query_view_narrow_with_db() {
         pk_checked: false,
         result_gen: 0,
         result_lineage: None,
-        q_changes: vec![],
+        q_changes: Default::default(),
         q_changes_set: 0,
         q_editing: None,
         q_draft: String::new(),
@@ -1341,7 +1334,7 @@ fn render_query_view_narrow_with_db() {
             &[],
             &dbs,
             true,
-            &[],
+            None,
             &Default::default(),
             None,
             false,
@@ -1949,7 +1942,7 @@ fn render_modals_visual_sweep() {
     let q = std::cell::RefCell::new(q);
     render("modal_optimize", 1100.0, 760.0, true, move |ctx| {
         let mut q = q.borrow_mut();
-        let _ = query::draw_query_view(&conns, ctx, "tq1", &mut q, &[], &[], false, &[], &Default::default(), None, false);
+        let _ = query::draw_query_view(&conns, ctx, "tq1", &mut q, &[], &[], false, None, &Default::default(), None, false);
     });
     // 1b) 实时诊断条:UPDATE 无 WHERE + 括号不配对 → 红/橙提示(恒定占位不跳布局)
     let mut q = test_query_tab();
@@ -1958,7 +1951,7 @@ fn render_modals_visual_sweep() {
     let q = std::cell::RefCell::new(q);
     render("query_lint_bar", 900.0, 620.0, true, move |ctx| {
         let mut q = q.borrow_mut();
-        let _ = query::draw_query_view(&conns, ctx, "tq1b", &mut q, &[], &[], false, &[], &Default::default(), None, false);
+        let _ = query::draw_query_view(&conns, ctx, "tq1b", &mut q, &[], &[], false, None, &Default::default(), None, false);
     });
     // 1c) 干净 SQL:诊断条只占位无文字
     let mut q = test_query_tab();
@@ -1967,7 +1960,7 @@ fn render_modals_visual_sweep() {
     let q = std::cell::RefCell::new(q);
     render("query_lint_clean", 900.0, 620.0, true, move |ctx| {
         let mut q = q.borrow_mut();
-        let _ = query::draw_query_view(&conns, ctx, "tq1c", &mut q, &[], &[], false, &[], &Default::default(), None, false);
+        let _ = query::draw_query_view(&conns, ctx, "tq1c", &mut q, &[], &[], false, None, &Default::default(), None, false);
     });
 
     // 2) 列统计弹窗(12 行)
@@ -2053,7 +2046,7 @@ fn test_query_tab() -> QueryTab {
         pk_checked: false,
         result_gen: 0,
         result_lineage: None,
-        q_changes: vec![],
+        q_changes: Default::default(),
         q_changes_set: 0,
         q_editing: None,
         q_draft: String::new(),
@@ -2451,7 +2444,7 @@ fn session_save_restore_roundtrip() {
         pk_checked: false,
         result_gen: 0,
         result_lineage: None,
-        q_changes: vec![],
+        q_changes: Default::default(),
         q_changes_set: 0,
         q_editing: None,
         q_draft: String::new(),
@@ -2604,7 +2597,7 @@ fn data_grid_hscroll_works() {
             .iter()
             .map(|r| r.iter().map(|_| Some(filler.clone())).collect())
             .collect();
-        t.rows = new_rows;
+        t.rows = new_rows.into();
     }
     let cell = std::cell::RefCell::new(app);
     let setup_done = std::cell::Cell::new(false);
@@ -3638,6 +3631,14 @@ fn explain_clears_writeback_snapshot() {
             },
         })
         .unwrap();
+    // 隔离后台结构查询的真实回执。离线连接会返回空主键，若和模拟成功回执一起
+    // 交给第一次 drain_events，测试结果就取决于工作线程的调度顺序。
+    let (lookup_tx, lookup_rx) = std::sync::mpsc::channel();
+    let ui_tx = std::mem::replace(&mut app.event_tx, lookup_tx);
+    app.drain_events(&ctx);
+    app.event_tx = ui_tx;
+    let late = lookup_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert!(matches!(&late, BgEvent::QueryPkDone { tab_id, gen: 1, .. } if tab_id == "q1"));
     app.event_tx
         .send(BgEvent::QueryPkDone {
             tab_id: "q1".into(),
@@ -3678,6 +3679,8 @@ fn explain_clears_writeback_snapshot() {
             },
         })
         .unwrap();
+    // 明确让第一代结构查询在计划生成之后到达，验证旧代次不能改变计划回写状态。
+    app.event_tx.send(late).unwrap();
     app.drain_events(&ctx);
     let q = match &app.tabs[0].kind {
         TabKind::Query(q) => q,
@@ -4123,7 +4126,7 @@ fn quick_open_rebuilds_when_tree_arrives() {
                 name: "users".into(),
                 kind: "table".into(),
                 owner: None,
-            }],
+            }].into(),
         );
     }
     let mut q = app.quick_open.take().unwrap();
@@ -4234,7 +4237,7 @@ fn mongo_collection_menu_offers_no_sql_entries() {
             name: "users".into(),
             kind: "table".into(),
             owner: None,
-        }],
+        }].into(),
     );
     let cell = std::cell::RefCell::new(app);
     let setup_done = std::cell::Cell::new(false);
@@ -4845,7 +4848,7 @@ fn render_query_autocomplete() {
         pk_checked: false,
         result_gen: 0,
         result_lineage: None,
-        q_changes: vec![],
+        q_changes: Default::default(),
         q_changes_set: 0,
         q_editing: None,
         q_draft: String::new(),
@@ -4876,14 +4879,19 @@ fn render_query_autocomplete() {
         ssh: None,
     }];
     let cell = std::cell::RefCell::new(Some(q));
-    let tables = vec![
-        "users".to_string(),
-        "user_logs".to_string(),
-        "user_settings".to_string(),
-    ];
+    let tables = ["users", "user_logs", "user_settings"].map(|name| shujing_core::TableMeta {
+        name: name.into(),
+        kind: "table".into(),
+        owner: None,
+    });
+    let tables = crate::app::DbObjects::from(Vec::from(tables));
     let mut cols = std::collections::HashMap::new();
     cols.insert(
-        "c1|dramato|users".to_string(),
+        crate::app::ColumnKey {
+            conn_id: "c1".into(),
+            database: Some("dramato".into()),
+            table: "users".into(),
+        },
         vec![
             "id".to_string(),
             "user_name".to_string(),
@@ -4892,6 +4900,13 @@ fn render_query_autocomplete() {
     );
     render("query_autocomplete", 1280.0, 780.0, true, move |ctx| {
         let mut b = cell.borrow_mut();
+        let id = egui::Id::new("sql-editor-q1");
+        ctx.memory_mut(|m| m.request_focus(id));
+        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text_selection::CCursorRange::one(
+            egui::text::CCursor::new(b.as_ref().unwrap().sql.chars().count()),
+        )));
+        egui::TextEdit::store_state(ctx, id, state);
         let q = b.as_mut().unwrap();
         let _ = query::draw_query_view(
             &conns,
@@ -4901,7 +4916,7 @@ fn render_query_autocomplete() {
             &[],
             &[],
             false,
-            &tables,
+            Some(&tables),
             &cols,
             Some("dramato"),
             false,
@@ -5099,7 +5114,7 @@ fn query_grid_frozen_columns_pin() {
         pk_checked: false,
         result_gen: 0,
         result_lineage: None,
-        q_changes: vec![],
+        q_changes: Default::default(),
         q_changes_set: 0,
         q_editing: None,
         q_draft: String::new(),
@@ -5161,7 +5176,7 @@ fn query_grid_frozen_columns_pin() {
                     &[],
                     &[],
                     false,
-                    &[],
+                    None,
                     &Default::default(),
                     None,
                     false,
@@ -5330,7 +5345,7 @@ fn cell_range_drag_select_and_type_fill() {
             t.changes
         );
         assert!(
-            t.changes
+            t.changes.snapshot()
                 .iter()
                 .all(|(_, cn, v)| cn != "id" && v.as_deref() == Some("9")),
             "改动应填 9 且跳过主键列"
@@ -5402,13 +5417,15 @@ fn cmd_a_selects_page_range() {
     {
         let app = harness.state().borrow();
         let t = app.tabs[2].table_data().unwrap();
-        // 8 行 × 5 个非主键列(id 是主键,跳过)= 40 处暂存
-        assert_eq!(
-            t.changes.len(),
-            40,
-            "Delete 全选置 NULL 应暂存 40 处非主键改动"
-        );
-        assert!(t.changes.iter().all(|(_, cn, _)| cn != "id"));
+        // 40 个非主键格里 guest.role_name 原本就是 NULL。空串 ops.access_urls 则需要写入。
+        assert_eq!(t.changes.len(), 39, "只暂存从非 NULL 改为 NULL 的格");
+        assert_eq!(t.changes.get(6, "role_name"), None);
+        assert_eq!(t.changes.get(4, "access_urls"), Some(None));
+        for (i, row) in t.rows.iter().enumerate() {
+            assert_eq!(row[0], Some((i + 1).to_string()), "主键不变");
+            assert!(row[1..].iter().all(Option::is_none));
+            assert_eq!(t.changes.get(i, "id"), None);
+        }
     }
 }
 
@@ -6018,7 +6035,7 @@ fn shortcut_sweep_never_kills_the_app() {
     let mut app = full_app("role");
     app.tabs.push(stub_tab("巡检第二标签", "sweep_second_table"));
     if let Some(TabKind::Table(tt)) = app.tabs.get_mut(0).map(|t| &mut t.kind) {
-        tt.changes.push((0usize, "col".to_string(), Some("v".to_string())));
+        tt.changes.edit_query(0, "col", None, Some("v".into()));
     }
     let mut harness = egui_kittest::Harness::builder()
         .with_size(egui::vec2(1000.0, 700.0))
@@ -6096,7 +6113,7 @@ fn shortcut_sweep_never_kills_the_app() {
         .next()
         .is_some();
     assert!(
-        has_empty_state(&harness, "没有打开的标签"),
+        has_empty_state(&harness, "数据工作台") && has_empty_state(&harness, "命令面板"),
         "关光标签后应显示空态"
     );
     // —— 空态下全快捷键 ×2 轮(⌘W/⌘R/⌘S/⌘1-9 都有 is_empty/len 门,这里钉死)——
@@ -6200,7 +6217,7 @@ fn tab_close_dirty_shows_confirm_and_closes() {
             app.auto_connect_done = true;
             // 激活标签带未保存修改(模拟用户测试编辑后残留)
             if let TabKind::Table(t) = &mut app.tabs[2].kind {
-                t.changes.push((0, "role".into(), Some("x".into())));
+                t.changes.edit_query(0, "role", None, Some("x".into()));
             }
             ShujingApp::apply_fonts(&cc.egui_ctx);
             crate::theme::set_dark(true);
@@ -6625,7 +6642,7 @@ fn sidebar_async_insert_no_wrong_target() {
     if let Some(t) = app.trees.get_mut("c1") {
         t.databases = vec!["dramato".into(), "archive".into()];
         // dramato 展开但表列表未到(空);archive 收起且表未加载
-        t.tables_by_db = HashMap::from([("dramato".to_string(), vec![])]);
+        t.tables_by_db = HashMap::from([("dramato".to_string(), vec![].into())]);
     }
     let cell = std::cell::RefCell::new(app);
     let setup_done = std::cell::Cell::new(false);
@@ -6677,7 +6694,7 @@ fn sidebar_async_insert_no_wrong_target() {
                     kind: "table".into(),
                     owner: None,
                 })
-                .collect(),
+                .collect::<Vec<_>>().into(),
         );
     }
     harness.step();
@@ -7480,7 +7497,7 @@ fn render_compact_pages() {
                     &[],
                     &dbs,
                     true,
-                    &[],
+                    None,
                     &Default::default(),
                     None,
                     false,
@@ -7641,7 +7658,7 @@ fn result_grid_header_matches_data_page_header() {
         let mut b = cell.borrow_mut();
         let q = b.as_mut().unwrap();
         let _ = query::draw_query_view(
-            &qconns, ctx, "q1", q, &[], &dbs, true, &[], &Default::default(), None, false,
+            &qconns, ctx, "q1", q, &[], &dbs, true, None, &Default::default(), None, false,
         );
     });
     let (result_grid, result_grid_cols) = color_band_height(w, h, &raw, color, MIN)
@@ -7770,7 +7787,7 @@ fn snap(h: &GridHarness<'_>) -> GridSnap {
     GridSnap {
         editing: t.editing,
         draft: t.draft.clone(),
-        changes: t.changes.clone(),
+        changes: t.changes.snapshot(),
         cells: t.rows.clone(),
     }
 }
@@ -8032,7 +8049,7 @@ fn result_grid_harness(w: f32, h: f32, editable: bool) -> ResultHarness<'static>
                     &[],
                     &dbs,
                     true,
-                    &[],
+                    None,
                     &Default::default(),
                     None,
                     false,
@@ -8128,7 +8145,7 @@ fn q_snap(h: &ResultHarness<'_>) -> QSnap {
     QSnap {
         editing: q.q_editing,
         draft: q.q_draft.clone(),
-        changes: q.q_changes.clone(),
+        changes: q.q_changes.snapshot(),
         sql: q.sql.clone(),
     }
 }
@@ -12488,7 +12505,7 @@ fn render_sidebar_menus() {
         tree.expanded_db = Some("shop".into());
         tree.tables_by_db.insert(
             "shop".to_string(),
-            vec![shujing_core::TableMeta { name: "users".into(), kind: "table".into(), owner: None }],
+            vec![shujing_core::TableMeta { name: "users".into(), kind: "table".into(), owner: None }].into(),
         );
     }
     let setup_done = std::cell::Cell::new(false);
@@ -15600,7 +15617,7 @@ fn sidebar_grid_app() -> ShujingApp {
             databases: vec!["shop".into()],
             expanded_db: None,
             groups_open: Default::default(),
-            tables_by_db: HashMap::from([("shop".to_string(), vec![])]),
+            tables_by_db: HashMap::from([("shop".to_string(), vec![].into())]),
             loading: false,
             visible_dbs: None,
         },
@@ -15765,7 +15782,7 @@ fn sidebar_rows_follow_tree_grid() {
     let n_tables = {
         let app = sidebar_grid_app();
         app.trees["c1"].tables_by_db["dramato"]
-            .iter()
+            .all().iter()
             .filter(|m| m.kind == "table")
             .count()
     };
@@ -16336,3 +16353,5 @@ fn data_grid_culls_offscreen_cells_but_keeps_visible_ones() {
         "剔除视口外格子后,可见格单击选中必须照常"
     );
 }
+
+mod workspace;

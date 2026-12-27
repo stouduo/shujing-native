@@ -1,0 +1,24 @@
+[app] staging pair=1
+shujing-egui-probe [motion] scale=2 samples=240 advanced=240 last=560 hz=60.0 p50_ms=16.67 p95_ms=17.23 over25=0 cpu_percent=22.2 cpu_ms_per_update=3.70
+[app] default pair=1
+shujing-egui-probe [motion] scale=2 samples=240 advanced=240 last=560 hz=60.0 p50_ms=16.67 p95_ms=17.31 over25=0 cpu_percent=22.0 cpu_ms_per_update=3.66
+[app] default pair=2
+shujing-egui-probe [motion] scale=2 samples=240 advanced=240 last=560 hz=60.0 p50_ms=16.68 p95_ms=17.22 over25=0 cpu_percent=22.2 cpu_ms_per_update=3.70
+[app] staging pair=2
+shujing-egui-probe [motion] scale=2 samples=240 advanced=240 last=560 hz=60.0 p50_ms=16.67 p95_ms=17.17 over25=0 cpu_percent=22.2 cpu_ms_per_update=3.70
+[app] staging pair=3
+shujing-egui-probe [motion] scale=2 samples=240 advanced=240 last=560 hz=60.0 p50_ms=16.65 p95_ms=17.34 over25=0 cpu_percent=22.0 cpu_ms_per_update=3.66
+[app] default pair=3
+shujing-egui-probe [motion] scale=2 samples=240 advanced=240 last=560 hz=60.0 p50_ms=16.69 p95_ms=17.38 over25=0 cpu_percent=22.1 cpu_ms_per_update=3.68
+[app] default pair=4
+shujing-egui-probe [motion] scale=2 samples=240 advanced=240 last=560 hz=60.0 p50_ms=16.68 p95_ms=17.28 over25=0 cpu_percent=22.7 cpu_ms_per_update=3.78
+[app] staging pair=4
+shujing-egui-probe [motion] scale=2 samples=240 advanced=240 last=560 hz=60.0 p50_ms=16.67 p95_ms=17.33 over25=0 cpu_percent=22.3 cpu_ms_per_update=3.72
+[app] staging pair=5
+shujing-egui-probe [motion] scale=2 samples=240 advanced=240 last=560 hz=60.0 p50_ms=16.67 p95_ms=17.19 over25=0 cpu_percent=23.2 cpu_ms_per_update=3.86
+[app] default pair=5
+shujing-egui-probe [motion] scale=2 samples=240 advanced=240 last=560 hz=60.0 p50_ms=16.66 p95_ms=17.31 over25=0 cpu_percent=22.2 cpu_ms_per_update=3.70
+[app] default pair=6
+shujing-egui-probe [motion] scale=2 samples=240 advanced=240 last=560 hz=60.0 p50_ms=16.67 p95_ms=17.37 over25=0 cpu_percent=21.5 cpu_ms_per_update=3.59
+[app] staging pair=6
+shujing-egui-probe [motion] scale=2 samples=240 advanced=240 last=560 hz=60.0 p50_ms=16.67 p95_ms=17.24 over25=0 cpu_percent=21.2 cpu_ms_per_update=3.54

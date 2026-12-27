@@ -14,6 +14,8 @@
 - `crates/ui-kit` — 设计系统(CPUI 风格原语/主题/图标/中文 i18n)
 - `crates/cli` / `crates/mcp-server` — 精简构建的命令行与 MCP 服务(不含重型中间件驱动)
 
+- [experiments/ui-lab](experiments/ui-lab/README.md) — 独立的 CPUI 与 GPUI 验证版，共用只读 SQLite 示例库，含构建脚本和内存对比。
+
 ## 运行
 
 ```bash
@@ -52,9 +54,13 @@ v0.4.0 起界面按高保真原型重做,统一设计令牌(深浅双主题):
   精度保全、事件竞态 13 处(扫描/读取在途换 pattern·topic 不再静默丢请求、对比弹窗按钮不再
   永久失效、关工具页不再误停其他工具的任务、重定向 10 跳内放行等);导出 JSON·CSV 全后台化
   +结果集 Arc 化(大结果克隆变引用计数)、⌘P 候选随树刷新、侧栏每帧克隆清零
+- v0.21 ✓ 优化大库侧栏搜索、工作区恢复和长 SQL 编辑，改进窄窗口布局与多结果集编辑。
+  表格浏览直接读取共享数据，Apple 芯片减少滚动时的 GPU 拷贝，Excel 与 Parquet 导出降低内存峰值。
 
 ## 验收
 
-- `cargo test -p shujing-core --no-default-features --lib`(303)+ `cargo test -p shujing-app`(267):
-  覆盖离屏渲染 + 关键交互(翻页/拖拽/关闭标签/会话恢复/结果集等价导出等)
+- [工作台截图、会话恢复、SQL 编辑、批量粘贴与复制、大库搜索及导出基准](docs/workspace-performance.md)
+- `cargo test --locked -p shujing-core --lib` 和 `cargo test --locked -p shujing-app -p ui-kit`
+  覆盖离屏渲染、翻页、拖拽、关闭标签、会话恢复、SQL 补全、选区复制、多结果集切换、SQLite 回写和导出。
+- 精简核心库可单独运行 `cargo test --locked -p shujing-core --no-default-features --lib`。
 - 各版本界面截图与原型对比见 `docs/ui/`

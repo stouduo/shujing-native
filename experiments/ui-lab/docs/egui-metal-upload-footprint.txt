@@ -1,0 +1,16 @@
+staging 180
+ 97255424 B           0 B           0 B         59    Owned physical footprint (unmapped) (graphics)
+ 38141952 B           0 B           0 B          9    IOSurface
+  5259264 B           0 B           0 B         68    IOAccelerator (graphics)
+staging 420
+ 97255424 B           0 B           0 B         59    Owned physical footprint (unmapped) (graphics)
+ 38141952 B           0 B           0 B          9    IOSurface
+  5357568 B           0 B           0 B         68    IOAccelerator (graphics)
+default 180
+ 54427648 B           0 B     6291456 B         40    Owned physical footprint (unmapped) (graphics)
+ 38141952 B           0 B           0 B          8    IOSurface
+  4538368 B           0 B      393216 B         54    IOAccelerator (graphics)
+default 420
+ 54935552 B           0 B           0 B         39    Owned physical footprint (unmapped) (graphics)
+ 38141952 B           0 B           0 B          8    IOSurface
+  4030464 B           0 B      393216 B         52    IOAccelerator (graphics)

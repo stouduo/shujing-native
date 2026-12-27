@@ -805,6 +805,25 @@ pub fn install_fallback_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fd);
 }
 
+/// 每个窗口单独记录已安装的样式。只有换肤、切密度或 egui 替换样式后才重建。
+/// 弱引用不会让旧 Style 常驻，也能识别系统主题切换时 egui 选中的另一份 Style。
+pub fn apply_if_needed(ctx: &egui::Context) {
+    use std::sync::{Arc, Weak};
+    type Installed = ((usize, usize, usize), Weak<egui::Style>);
+    let id = egui::Id::new("ui-kit-installed-style");
+    let key = (preset_idx(), accent_idx(), density_idx());
+    let style = ctx.style();
+    let installed = ctx.data(|data| data.get_temp::<Installed>(id));
+    if installed.is_some_and(|(old, style_ref)| {
+        old == key && style_ref.ptr_eq(&Arc::downgrade(&style))
+    }) {
+        return;
+    }
+    apply(ctx);
+    let installed = (key, Arc::downgrade(&ctx.style()));
+    ctx.data_mut(|data| data.insert_temp(id, installed));
+}
+
 pub fn apply(ctx: &egui::Context) {
     // 点击位移容忍:egui 默认 6 逻辑px,点按带轻微滑动(触控板/魔术鼠标很常见)
     // 就被判 drag、release 不算 click → 全应用"点了没反应"。
@@ -1791,11 +1810,14 @@ fn input_with_icon(
             p.muted,
         ),
     }
+    // 只在即时搜索框内提供清空操作。筛选框需回车提交，保留原有交互。
+    let clearable = matches!(icon, InputIcon::Search) && !text.is_empty() && width >= 96.0;
+    let right = if clearable { 30.0 } else { 10.0 };
     let inner = egui::Rect::from_min_max(
         egui::pos2(rect.left() + 28.0, rect.top() + 1.0),
-        egui::pos2(rect.right() - 10.0, rect.bottom() - 1.0),
+        egui::pos2(rect.right() - right, rect.bottom() - 1.0),
     );
-    let resp = ui
+    let mut resp = ui
         .allocate_new_ui(
             egui::UiBuilder::new()
                 .max_rect(inner)
@@ -1813,6 +1835,26 @@ fn input_with_icon(
             },
         )
         .inner;
+    if clearable {
+        let center = egui::pos2(rect.right() - 14.0, rect.center().y);
+        let clear = ui.interact(
+            egui::Rect::from_center_size(center, egui::Vec2::splat(22.0)),
+            resp.id.with("clear"),
+            egui::Sense::click(),
+        );
+        let label = crate::t!("Clear search", "清空搜索");
+        clear.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label));
+        crate::icons::paint_icon(
+            ui.painter(), &crate::lucide::CIRCLE_X, center, 14.0,
+            if clear.hovered() { p.text } else { p.muted },
+        );
+        if clear.clicked() {
+            text.clear();
+            resp.mark_changed();
+            resp.request_focus();
+        }
+        clear.tip(label);
+    }
     if resp.has_focus() {
         ui.painter().rect_stroke(
             rect.expand(2.0),
@@ -1849,6 +1891,17 @@ pub fn select(
     options: &[(String, String)],
     width: f32,
 ) -> Option<String> {
+    select_from(ui, id, selected, options.iter().map(|(k, v)| (k.as_str(), v.as_str())), width)
+}
+
+/// 借用已有的值和标签。收起时只找选中项，只有点击了选项才复制返回值。
+pub fn select_from<'a>(
+    ui: &mut egui::Ui,
+    id: &str,
+    selected: &str,
+    options: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+    width: f32,
+) -> Option<String> {
     let p = c();
     let popup_id = egui::Id::new(id).with("popup");
     let opened = ui.memory(|m| m.is_popup_open(popup_id));
@@ -1873,9 +1926,9 @@ pub fn select(
         egui::StrokeKind::Inside,
     );
     let shown = options
-        .iter()
-        .find(|(val, _)| val == selected)
-        .map(|(_, label)| label.as_str())
+        .clone()
+        .find(|(val, _)| *val == selected)
+        .map(|(_, label)| label)
         .unwrap_or(selected);
     // 值为空(尚未选择):显示占位提示,不留一个空框让人猜。
     // 长连接名/库名不能画进右侧箭头:单行省略并留出箭头区(超宽时悬停看全名)。
@@ -1942,7 +1995,7 @@ pub fn select(
                     // 菜单项平铺样式(此前是带底的 egui::Button,和右键菜单两张皮)
                     let b = menu_item_ex(ui, label, is_sel, false, true);
                     if b.clicked() {
-                        picked = Some(val.clone());
+                        picked = Some(val.to_owned());
                         ui.memory_mut(|m| m.close_popup());
                     }
                 }

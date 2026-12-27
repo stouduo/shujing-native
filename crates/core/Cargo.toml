@@ -49,8 +49,9 @@ rumqttc = { workspace = true, optional = true }
 reqwest = { workspace = true }
 flate2 = { workspace = true }
 parquet = { workspace = true }
+snap = "1"
 redis = { workspace = true }
-rust_xlsxwriter = { workspace = true }
+rust_xlsxwriter = { workspace = true, features = ["constant_memory"] }
 calamine = { workspace = true }
 wasmi = { workspace = true }
 qrcodegen = "1.8"

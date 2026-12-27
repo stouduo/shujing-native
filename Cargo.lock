@@ -1975,8 +1975,6 @@ dependencies = [
 [[package]]
 name = "egui-wgpu"
 version = "0.31.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d319dfef570f699b6e9114e235e862a2ddcf75f0d1a061de9e1328d92146d820"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -5719,6 +5717,7 @@ version = "0.79.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c743cb9f2a4524676020e26ee5f298445a82d882b09956811b1e78ca7e42b440"
 dependencies = [
+ "tempfile",
  "zip 2.6.1",
 ]
 
@@ -6214,7 +6213,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "shujing-app"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -6288,6 +6287,7 @@ dependencies = [
  "sha1 0.11.0",
  "sha2 0.10.9",
  "sm4",
+ "snap",
  "tiberius",
  "tokio",
  "tokio-postgres",

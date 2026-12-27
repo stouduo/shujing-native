@@ -1,0 +1,292 @@
+[app] before pair=1
+[baseline] idle_cpu_pct=0.462 footprint_mib=88.7
+[egui] size=[1360.0 860.0] scale=2 row_height=30
+[lab] tables=10 rows=10000 first=10001
+[scroll] round=1
+[interval] updates=60 seconds=1.0004 cpu_pct=22.34 footprint_mib=180.1
+[interval] updates=120 seconds=0.9980 cpu_pct=18.82 footprint_mib=180.5
+[interval] updates=180 seconds=1.0001 cpu_pct=5.13 footprint_mib=180.5
+[interval] updates=240 seconds=1.0018 cpu_pct=20.66 footprint_mib=180.5
+[interval] updates=300 seconds=0.9997 cpu_pct=23.20 footprint_mib=183.3
+[interval] updates=360 seconds=1.0003 cpu_pct=22.75 footprint_mib=183.3
+[interval] updates=420 seconds=0.9985 cpu_pct=18.71 footprint_mib=183.7
+[interval] updates=480 seconds=1.0015 cpu_pct=13.69 footprint_mib=183.2
+[interval] updates=540 seconds=0.9994 cpu_pct=23.35 footprint_mib=183.3
+[interval] updates=600 seconds=0.9994 cpu_pct=22.34 footprint_mib=189.6
+[interval] updates=660 seconds=0.9993 cpu_pct=18.64 footprint_mib=189.9
+[interval] updates=720 seconds=1.0005 cpu_pct=9.98 footprint_mib=189.9
+[interval] updates=780 seconds=0.9998 cpu_pct=7.92 footprint_mib=189.9
+[interval] updates=840 seconds=1.0002 cpu_pct=11.49 footprint_mib=189.9
+[interval] updates=900 seconds=0.9999 cpu_pct=13.24 footprint_mib=189.9
+[interval] updates=960 seconds=1.0011 cpu_pct=12.57 footprint_mib=189.8
+[interval] updates=1020 seconds=0.9999 cpu_pct=23.84 footprint_mib=189.8
+[interval] updates=1080 seconds=0.9986 cpu_pct=16.11 footprint_mib=189.8
+[interval] updates=1140 seconds=1.0017 cpu_pct=9.76 footprint_mib=189.8
+[interval] updates=1200 seconds=0.9985 cpu_pct=21.62 footprint_mib=189.9
+[motion] scale=2 samples=1200 advanced=1200 last=2480 hz=60.0 p50_ms=16.66 p95_ms=17.17 over25=0 cpu_percent=16.8 cpu_ms_per_update=2.80
+[pause] round=1 first_second_pct=0.410 idle_cpu_pct=0.032 footprint_mib=98.2
+[scroll] round=2
+[interval] updates=60 seconds=0.9997 cpu_pct=22.59 footprint_mib=190.0
+[interval] updates=120 seconds=1.0004 cpu_pct=19.18 footprint_mib=189.9
+[interval] updates=180 seconds=0.9995 cpu_pct=18.81 footprint_mib=190.0
+[interval] updates=240 seconds=1.0004 cpu_pct=22.38 footprint_mib=189.6
+[interval] updates=300 seconds=0.9999 cpu_pct=18.70 footprint_mib=189.1
+[interval] updates=360 seconds=1.0002 cpu_pct=22.82 footprint_mib=189.6
+[interval] updates=420 seconds=0.9997 cpu_pct=22.71 footprint_mib=189.6
+[interval] updates=480 seconds=1.0004 cpu_pct=22.31 footprint_mib=189.1
+[interval] updates=540 seconds=0.9994 cpu_pct=22.42 footprint_mib=189.6
+[interval] updates=600 seconds=1.0004 cpu_pct=21.26 footprint_mib=189.6
+[interval] updates=660 seconds=1.0000 cpu_pct=22.45 footprint_mib=189.6
+[interval] updates=720 seconds=1.0000 cpu_pct=22.86 footprint_mib=189.6
+[interval] updates=780 seconds=0.9999 cpu_pct=22.65 footprint_mib=189.6
+[interval] updates=840 seconds=1.0005 cpu_pct=22.38 footprint_mib=189.6
+[interval] updates=900 seconds=0.9995 cpu_pct=21.74 footprint_mib=189.6
+[interval] updates=960 seconds=0.9990 cpu_pct=13.21 footprint_mib=190.0
+[interval] updates=1020 seconds=1.0012 cpu_pct=21.06 footprint_mib=190.0
+[interval] updates=1080 seconds=0.9999 cpu_pct=22.18 footprint_mib=189.6
+[interval] updates=1140 seconds=0.9998 cpu_pct=22.61 footprint_mib=189.6
+[interval] updates=1200 seconds=0.9994 cpu_pct=16.78 footprint_mib=189.6
+[motion] scale=2 samples=1200 advanced=1200 last=2480 hz=60.0 p50_ms=16.67 p95_ms=17.03 over25=0 cpu_percent=21.1 cpu_ms_per_update=3.51
+[pause] round=2 first_second_pct=0.455 idle_cpu_pct=0.019 footprint_mib=98.4
+[scroll] round=3
+[interval] updates=60 seconds=1.0002 cpu_pct=23.21 footprint_mib=189.6
+[interval] updates=120 seconds=0.9998 cpu_pct=20.71 footprint_mib=189.6
+[interval] updates=180 seconds=1.0006 cpu_pct=17.69 footprint_mib=190.0
+[interval] updates=240 seconds=0.9993 cpu_pct=22.48 footprint_mib=189.6
+[interval] updates=300 seconds=1.0004 cpu_pct=22.82 footprint_mib=189.6
+[interval] updates=360 seconds=0.9989 cpu_pct=20.33 footprint_mib=190.0
+[interval] updates=420 seconds=1.0008 cpu_pct=12.08 footprint_mib=190.0
+[interval] updates=480 seconds=1.0003 cpu_pct=22.73 footprint_mib=189.1
+[interval] updates=540 seconds=0.9997 cpu_pct=22.34 footprint_mib=189.6
+[interval] updates=600 seconds=1.0004 cpu_pct=22.89 footprint_mib=189.6
+[interval] updates=660 seconds=0.9993 cpu_pct=22.33 footprint_mib=189.6
+[interval] updates=720 seconds=1.0006 cpu_pct=22.19 footprint_mib=189.6
+[interval] updates=780 seconds=0.9996 cpu_pct=21.06 footprint_mib=189.6
+[interval] updates=840 seconds=0.9987 cpu_pct=12.88 footprint_mib=190.0
+[interval] updates=900 seconds=1.0008 cpu_pct=11.16 footprint_mib=189.9
+[interval] updates=960 seconds=1.0014 cpu_pct=9.91 footprint_mib=189.9
+[interval] updates=1020 seconds=0.9995 cpu_pct=17.74 footprint_mib=189.9
+[interval] updates=1080 seconds=0.9986 cpu_pct=10.20 footprint_mib=189.9
+[interval] updates=1140 seconds=1.0001 cpu_pct=7.64 footprint_mib=189.9
+[interval] updates=1200 seconds=0.9999 cpu_pct=6.43 footprint_mib=189.9
+[motion] scale=2 samples=1200 advanced=1200 last=2480 hz=60.0 p50_ms=16.67 p95_ms=17.06 over25=0 cpu_percent=17.4 cpu_ms_per_update=2.91
+[pause] round=3 first_second_pct=0.208 idle_cpu_pct=0.024 footprint_mib=98.3
+[app] after pair=1
+[baseline] idle_cpu_pct=0.833 footprint_mib=84.0
+[egui] size=[1360.0 860.0] scale=2 row_height=30
+[lab] tables=10 rows=10000 first=10001
+[scroll] round=1
+[interval] updates=60 seconds=1.0001 cpu_pct=5.18 footprint_mib=175.7
+[interval] updates=120 seconds=0.9999 cpu_pct=6.02 footprint_mib=175.8
+[interval] updates=180 seconds=0.9999 cpu_pct=6.55 footprint_mib=175.8
+[interval] updates=240 seconds=1.0002 cpu_pct=6.35 footprint_mib=175.8
+[interval] updates=300 seconds=1.0000 cpu_pct=6.68 footprint_mib=175.7
+[interval] updates=360 seconds=0.9998 cpu_pct=6.02 footprint_mib=175.7
+[interval] updates=420 seconds=1.0001 cpu_pct=6.18 footprint_mib=175.7
+[interval] updates=480 seconds=1.0012 cpu_pct=8.07 footprint_mib=175.7
+[interval] updates=540 seconds=0.9992 cpu_pct=21.22 footprint_mib=175.7
+[interval] updates=600 seconds=1.0012 cpu_pct=21.90 footprint_mib=175.4
+[interval] updates=660 seconds=0.9999 cpu_pct=21.80 footprint_mib=175.8
+[interval] updates=720 seconds=0.9997 cpu_pct=20.98 footprint_mib=175.0
+[interval] updates=780 seconds=1.0005 cpu_pct=21.99 footprint_mib=175.4
+[interval] updates=840 seconds=0.9994 cpu_pct=21.48 footprint_mib=174.9
+[interval] updates=900 seconds=1.0004 cpu_pct=23.43 footprint_mib=175.4
+[interval] updates=960 seconds=0.9988 cpu_pct=17.96 footprint_mib=175.8
+[interval] updates=1020 seconds=1.0012 cpu_pct=20.30 footprint_mib=175.8
+[interval] updates=1080 seconds=0.9997 cpu_pct=22.42 footprint_mib=175.4
+[interval] updates=1140 seconds=1.0006 cpu_pct=20.77 footprint_mib=175.4
+[interval] updates=1200 seconds=0.9996 cpu_pct=22.66 footprint_mib=175.4
+[motion] scale=2 samples=1200 advanced=1200 last=2480 hz=60.0 p50_ms=16.67 p95_ms=17.07 over25=0 cpu_percent=15.4 cpu_ms_per_update=2.57
+[pause] round=1 first_second_pct=0.607 idle_cpu_pct=0.025 footprint_mib=84.2
+[scroll] round=2
+[interval] updates=60 seconds=0.9994 cpu_pct=17.35 footprint_mib=175.5
+[interval] updates=120 seconds=1.0009 cpu_pct=22.16 footprint_mib=175.5
+[interval] updates=180 seconds=1.0000 cpu_pct=21.35 footprint_mib=175.5
+[interval] updates=240 seconds=1.0002 cpu_pct=23.39 footprint_mib=175.5
+[interval] updates=300 seconds=0.9997 cpu_pct=20.96 footprint_mib=175.5
+[interval] updates=360 seconds=1.0001 cpu_pct=22.76 footprint_mib=175.2
+[interval] updates=420 seconds=1.0000 cpu_pct=21.00 footprint_mib=175.5
+[interval] updates=480 seconds=1.0004 cpu_pct=23.02 footprint_mib=175.5
+[interval] updates=540 seconds=0.9982 cpu_pct=18.25 footprint_mib=175.9
+[interval] updates=600 seconds=1.0017 cpu_pct=19.43 footprint_mib=175.9
+[interval] updates=660 seconds=0.9990 cpu_pct=23.10 footprint_mib=175.5
+[interval] updates=720 seconds=1.0006 cpu_pct=20.78 footprint_mib=175.5
+[interval] updates=780 seconds=1.0004 cpu_pct=23.47 footprint_mib=175.5
+[interval] updates=840 seconds=0.9997 cpu_pct=21.42 footprint_mib=175.5
+[interval] updates=900 seconds=1.0002 cpu_pct=22.73 footprint_mib=175.5
+[interval] updates=960 seconds=0.9990 cpu_pct=22.17 footprint_mib=175.5
+[interval] updates=1020 seconds=1.0010 cpu_pct=22.12 footprint_mib=175.5
+[interval] updates=1080 seconds=0.9998 cpu_pct=21.61 footprint_mib=175.5
+[interval] updates=1140 seconds=1.0003 cpu_pct=22.23 footprint_mib=175.5
+[interval] updates=1200 seconds=1.0000 cpu_pct=21.85 footprint_mib=175.3
+[motion] scale=2 samples=1200 advanced=1200 last=2480 hz=60.0 p50_ms=16.67 p95_ms=17.06 over25=0 cpu_percent=21.6 cpu_ms_per_update=3.59
+[pause] round=2 first_second_pct=0.715 idle_cpu_pct=0.023 footprint_mib=84.3
+[scroll] round=3
+[interval] updates=60 seconds=1.0003 cpu_pct=21.51 footprint_mib=175.5
+[interval] updates=120 seconds=1.0001 cpu_pct=23.50 footprint_mib=175.5
+[interval] updates=180 seconds=0.9997 cpu_pct=20.91 footprint_mib=175.5
+[interval] updates=240 seconds=1.0004 cpu_pct=20.51 footprint_mib=175.5
+[interval] updates=300 seconds=0.9997 cpu_pct=21.51 footprint_mib=175.5
+[interval] updates=360 seconds=0.9998 cpu_pct=21.52 footprint_mib=175.5
+[interval] updates=420 seconds=1.0001 cpu_pct=23.06 footprint_mib=175.5
+[interval] updates=480 seconds=1.0000 cpu_pct=21.57 footprint_mib=175.0
+[interval] updates=540 seconds=1.0000 cpu_pct=22.58 footprint_mib=175.5
+[interval] updates=600 seconds=1.0006 cpu_pct=21.81 footprint_mib=175.5
+[interval] updates=660 seconds=0.9997 cpu_pct=17.83 footprint_mib=175.9
+[interval] updates=720 seconds=0.9998 cpu_pct=23.48 footprint_mib=175.5
+[interval] updates=780 seconds=0.9998 cpu_pct=21.42 footprint_mib=175.5
+[interval] updates=840 seconds=0.9999 cpu_pct=21.51 footprint_mib=175.5
+[interval] updates=900 seconds=1.0005 cpu_pct=14.47 footprint_mib=175.9
+[interval] updates=960 seconds=1.0002 cpu_pct=21.16 footprint_mib=175.9
+[interval] updates=1020 seconds=0.9998 cpu_pct=22.41 footprint_mib=175.5
+[interval] updates=1080 seconds=1.0000 cpu_pct=23.69 footprint_mib=175.5
+[interval] updates=1140 seconds=1.0000 cpu_pct=20.12 footprint_mib=175.5
+[interval] updates=1200 seconds=1.0004 cpu_pct=24.23 footprint_mib=175.5
+[motion] scale=2 samples=1200 advanced=1200 last=2480 hz=60.0 p50_ms=16.67 p95_ms=17.10 over25=0 cpu_percent=21.4 cpu_ms_per_update=3.57
+[pause] round=3 first_second_pct=0.738 idle_cpu_pct=0.018 footprint_mib=84.4
+[app] after pair=2
+[baseline] idle_cpu_pct=0.716 footprint_mib=84.6
+[egui] size=[1360.0 860.0] scale=2 row_height=30
+[lab] tables=10 rows=10000 first=10001
+[scroll] round=1
+[interval] updates=60 seconds=1.0009 cpu_pct=17.20 footprint_mib=175.7
+[interval] updates=120 seconds=0.9996 cpu_pct=23.23 footprint_mib=175.3
+[interval] updates=180 seconds=0.9993 cpu_pct=22.29 footprint_mib=175.8
+[interval] updates=240 seconds=1.0001 cpu_pct=18.35 footprint_mib=176.2
+[interval] updates=300 seconds=1.0005 cpu_pct=20.70 footprint_mib=176.2
+[interval] updates=360 seconds=1.0001 cpu_pct=23.07 footprint_mib=175.7
+[interval] updates=420 seconds=1.0002 cpu_pct=21.18 footprint_mib=175.7
+[interval] updates=480 seconds=0.9997 cpu_pct=23.16 footprint_mib=175.3
+[interval] updates=540 seconds=1.0002 cpu_pct=20.80 footprint_mib=175.8
+[interval] updates=600 seconds=1.0003 cpu_pct=21.78 footprint_mib=175.6
+[interval] updates=660 seconds=0.9998 cpu_pct=23.65 footprint_mib=175.8
+[interval] updates=720 seconds=0.9997 cpu_pct=23.06 footprint_mib=175.8
+[interval] updates=780 seconds=0.9993 cpu_pct=17.74 footprint_mib=175.6
+[interval] updates=840 seconds=1.0008 cpu_pct=20.29 footprint_mib=175.8
+[interval] updates=900 seconds=0.9999 cpu_pct=22.43 footprint_mib=175.8
+[interval] updates=960 seconds=1.0001 cpu_pct=21.10 footprint_mib=175.3
+[interval] updates=1020 seconds=1.0000 cpu_pct=22.24 footprint_mib=175.8
+[interval] updates=1080 seconds=0.9992 cpu_pct=19.87 footprint_mib=175.8
+[interval] updates=1140 seconds=1.0010 cpu_pct=22.18 footprint_mib=175.8
+[interval] updates=1200 seconds=1.0004 cpu_pct=22.24 footprint_mib=175.5
+[motion] scale=2 samples=1200 advanced=1200 last=2480 hz=60.0 p50_ms=16.67 p95_ms=17.25 over25=0 cpu_percent=21.3 cpu_ms_per_update=3.55
+[pause] round=1 first_second_pct=0.720 idle_cpu_pct=0.026 footprint_mib=84.6
+[scroll] round=2
+[interval] updates=60 seconds=1.0005 cpu_pct=6.23 footprint_mib=176.2
+[interval] updates=120 seconds=0.9995 cpu_pct=6.14 footprint_mib=176.2
+[interval] updates=180 seconds=1.0000 cpu_pct=6.75 footprint_mib=176.2
+[interval] updates=240 seconds=1.0000 cpu_pct=6.91 footprint_mib=176.2
+[interval] updates=300 seconds=1.0001 cpu_pct=6.80 footprint_mib=176.3
+[interval] updates=360 seconds=0.9997 cpu_pct=7.76 footprint_mib=176.3
+[interval] updates=420 seconds=1.0003 cpu_pct=7.88 footprint_mib=176.3
+[interval] updates=480 seconds=1.0000 cpu_pct=8.98 footprint_mib=176.3
+[interval] updates=540 seconds=0.9999 cpu_pct=8.18 footprint_mib=176.2
+[interval] updates=600 seconds=0.9998 cpu_pct=7.00 footprint_mib=176.2
+[interval] updates=660 seconds=1.0003 cpu_pct=7.80 footprint_mib=176.2
+[interval] updates=720 seconds=0.9999 cpu_pct=9.51 footprint_mib=176.2
+[interval] updates=780 seconds=1.0000 cpu_pct=8.79 footprint_mib=176.2
+[interval] updates=840 seconds=1.0005 cpu_pct=8.47 footprint_mib=176.2
+[interval] updates=900 seconds=0.9996 cpu_pct=8.50 footprint_mib=176.2
+[interval] updates=960 seconds=1.0001 cpu_pct=8.42 footprint_mib=176.2
+[interval] updates=1020 seconds=0.9998 cpu_pct=8.41 footprint_mib=176.2
+[interval] updates=1080 seconds=1.0004 cpu_pct=8.79 footprint_mib=176.2
+[interval] updates=1140 seconds=1.0169 cpu_pct=15.17 footprint_mib=176.2
+[interval] updates=1200 seconds=0.9995 cpu_pct=8.70 footprint_mib=176.2
+[motion] scale=2 samples=1200 advanced=1200 last=2480 hz=59.9 p50_ms=16.66 p95_ms=16.98 over25=1 cpu_percent=8.3 cpu_ms_per_update=1.38
+[pause] round=2 first_second_pct=0.267 idle_cpu_pct=0.020 footprint_mib=84.7
+[scroll] round=3
+[interval] updates=60 seconds=0.9994 cpu_pct=10.60 footprint_mib=176.2
+[interval] updates=120 seconds=1.0015 cpu_pct=20.61 footprint_mib=176.2
+[interval] updates=180 seconds=0.9997 cpu_pct=16.82 footprint_mib=176.2
+[interval] updates=240 seconds=1.0004 cpu_pct=20.97 footprint_mib=175.8
+[interval] updates=300 seconds=0.9996 cpu_pct=22.99 footprint_mib=175.8
+[interval] updates=360 seconds=1.0003 cpu_pct=20.28 footprint_mib=175.8
+[interval] updates=420 seconds=0.9997 cpu_pct=23.13 footprint_mib=175.8
+[interval] updates=480 seconds=0.9999 cpu_pct=18.70 footprint_mib=176.2
+[interval] updates=540 seconds=1.0001 cpu_pct=20.91 footprint_mib=176.2
+[interval] updates=600 seconds=1.0002 cpu_pct=23.08 footprint_mib=175.8
+[interval] updates=660 seconds=0.9997 cpu_pct=21.97 footprint_mib=175.8
+[interval] updates=720 seconds=1.0001 cpu_pct=21.02 footprint_mib=175.8
+[interval] updates=780 seconds=1.0000 cpu_pct=20.27 footprint_mib=175.8
+[interval] updates=840 seconds=1.0000 cpu_pct=22.76 footprint_mib=175.8
+[interval] updates=900 seconds=1.0003 cpu_pct=20.78 footprint_mib=175.8
+[interval] updates=960 seconds=0.9994 cpu_pct=21.74 footprint_mib=175.8
+[interval] updates=1020 seconds=0.9999 cpu_pct=16.86 footprint_mib=176.2
+[interval] updates=1080 seconds=1.0002 cpu_pct=20.72 footprint_mib=176.2
+[interval] updates=1140 seconds=0.9993 cpu_pct=11.40 footprint_mib=176.2
+[interval] updates=1200 seconds=0.9998 cpu_pct=6.97 footprint_mib=175.9
+[motion] scale=2 samples=1200 advanced=1200 last=2480 hz=60.0 p50_ms=16.67 p95_ms=17.28 over25=0 cpu_percent=19.1 cpu_ms_per_update=3.19
+[pause] round=3 first_second_pct=0.249 idle_cpu_pct=0.016 footprint_mib=84.7
+[app] before pair=2
+[baseline] idle_cpu_pct=0.184 footprint_mib=87.0
+[egui] size=[1360.0 860.0] scale=2 row_height=30
+[lab] tables=10 rows=10000 first=10001
+[scroll] round=1
+[interval] updates=60 seconds=1.0016 cpu_pct=12.87 footprint_mib=180.0
+[interval] updates=120 seconds=0.9996 cpu_pct=20.04 footprint_mib=179.9
+[interval] updates=180 seconds=0.9994 cpu_pct=21.73 footprint_mib=181.2
+[interval] updates=240 seconds=1.0009 cpu_pct=16.69 footprint_mib=181.2
+[interval] updates=300 seconds=1.0001 cpu_pct=21.49 footprint_mib=184.4
+[interval] updates=360 seconds=1.0003 cpu_pct=23.81 footprint_mib=184.0
+[interval] updates=420 seconds=0.9983 cpu_pct=19.75 footprint_mib=184.0
+[interval] updates=480 seconds=0.9999 cpu_pct=4.29 footprint_mib=184.4
+[interval] updates=540 seconds=0.9999 cpu_pct=13.83 footprint_mib=184.4
+[interval] updates=600 seconds=1.0020 cpu_pct=15.38 footprint_mib=190.7
+[interval] updates=660 seconds=0.9994 cpu_pct=22.98 footprint_mib=189.8
+[interval] updates=720 seconds=1.0001 cpu_pct=20.89 footprint_mib=189.8
+[interval] updates=780 seconds=0.9985 cpu_pct=14.17 footprint_mib=190.7
+[interval] updates=840 seconds=1.0006 cpu_pct=8.20 footprint_mib=190.7
+[interval] updates=900 seconds=1.0000 cpu_pct=8.22 footprint_mib=190.7
+[interval] updates=960 seconds=0.9996 cpu_pct=9.52 footprint_mib=190.7
+[interval] updates=1020 seconds=1.0018 cpu_pct=22.05 footprint_mib=190.7
+[interval] updates=1080 seconds=0.9996 cpu_pct=23.34 footprint_mib=190.3
+[interval] updates=1140 seconds=0.9998 cpu_pct=19.24 footprint_mib=190.7
+[interval] updates=1200 seconds=0.9992 cpu_pct=15.94 footprint_mib=190.7
+[motion] scale=2 samples=1200 advanced=1200 last=2480 hz=60.0 p50_ms=16.66 p95_ms=17.16 over25=0 cpu_percent=16.7 cpu_ms_per_update=2.79
+[pause] round=1 first_second_pct=0.239 idle_cpu_pct=0.014 footprint_mib=99.2
+[scroll] round=2
+[interval] updates=60 seconds=1.0003 cpu_pct=24.38 footprint_mib=190.4
+[interval] updates=120 seconds=1.0000 cpu_pct=16.29 footprint_mib=190.8
+[interval] updates=180 seconds=0.9998 cpu_pct=22.32 footprint_mib=190.8
+[interval] updates=240 seconds=0.9992 cpu_pct=13.40 footprint_mib=190.8
+[interval] updates=300 seconds=1.0001 cpu_pct=18.59 footprint_mib=190.8
+[interval] updates=360 seconds=1.0005 cpu_pct=18.40 footprint_mib=190.4
+[interval] updates=420 seconds=0.9999 cpu_pct=24.29 footprint_mib=190.4
+[interval] updates=480 seconds=1.0000 cpu_pct=22.65 footprint_mib=190.4
+[interval] updates=540 seconds=0.9999 cpu_pct=19.78 footprint_mib=190.4
+[interval] updates=600 seconds=1.0001 cpu_pct=21.71 footprint_mib=190.4
+[interval] updates=660 seconds=1.0004 cpu_pct=24.15 footprint_mib=190.4
+[interval] updates=720 seconds=0.9996 cpu_pct=22.03 footprint_mib=190.4
+[interval] updates=780 seconds=1.0004 cpu_pct=24.30 footprint_mib=190.4
+[interval] updates=840 seconds=0.9990 cpu_pct=22.07 footprint_mib=190.4
+[interval] updates=900 seconds=1.0011 cpu_pct=22.83 footprint_mib=190.4
+[interval] updates=960 seconds=0.9996 cpu_pct=21.25 footprint_mib=190.4
+[interval] updates=1020 seconds=1.0004 cpu_pct=23.09 footprint_mib=190.4
+[interval] updates=1080 seconds=0.9996 cpu_pct=23.11 footprint_mib=190.4
+[interval] updates=1140 seconds=0.9993 cpu_pct=22.44 footprint_mib=190.4
+[interval] updates=1200 seconds=0.9995 cpu_pct=11.87 footprint_mib=190.8
+[motion] scale=2 samples=1200 advanced=1200 last=2480 hz=60.0 p50_ms=16.67 p95_ms=17.15 over25=0 cpu_percent=20.9 cpu_ms_per_update=3.49
+[pause] round=2 first_second_pct=0.235 idle_cpu_pct=0.028 footprint_mib=99.3
+[scroll] round=3
+[interval] updates=60 seconds=1.0016 cpu_pct=20.04 footprint_mib=190.1
+[interval] updates=120 seconds=0.9998 cpu_pct=23.43 footprint_mib=190.5
+[interval] updates=180 seconds=0.9995 cpu_pct=21.32 footprint_mib=190.6
+[interval] updates=240 seconds=1.0005 cpu_pct=16.88 footprint_mib=190.8
+[interval] updates=300 seconds=1.0001 cpu_pct=22.26 footprint_mib=190.5
+[interval] updates=360 seconds=0.9999 cpu_pct=20.36 footprint_mib=190.8
+[interval] updates=420 seconds=0.9999 cpu_pct=20.93 footprint_mib=190.5
+[interval] updates=480 seconds=1.0006 cpu_pct=25.87 footprint_mib=190.5
+[interval] updates=540 seconds=0.9993 cpu_pct=25.13 footprint_mib=190.5
+[interval] updates=600 seconds=1.0001 cpu_pct=21.98 footprint_mib=190.5
+[interval] updates=660 seconds=0.9985 cpu_pct=19.20 footprint_mib=190.8
+[interval] updates=720 seconds=1.0003 cpu_pct=9.43 footprint_mib=190.8
+[interval] updates=780 seconds=1.0004 cpu_pct=8.80 footprint_mib=190.8
+[interval] updates=840 seconds=1.0008 cpu_pct=15.87 footprint_mib=190.8
+[interval] updates=900 seconds=0.9986 cpu_pct=11.78 footprint_mib=190.8
+[interval] updates=960 seconds=1.0002 cpu_pct=8.23 footprint_mib=190.8
+[interval] updates=1020 seconds=1.0001 cpu_pct=6.57 footprint_mib=190.8
+[interval] updates=1080 seconds=1.0012 cpu_pct=13.78 footprint_mib=190.8
+[interval] updates=1140 seconds=0.9999 cpu_pct=21.96 footprint_mib=190.5
+[interval] updates=1200 seconds=1.0002 cpu_pct=24.46 footprint_mib=190.5
+[motion] scale=2 samples=1200 advanced=1200 last=2480 hz=60.0 p50_ms=16.67 p95_ms=17.14 over25=0 cpu_percent=17.9 cpu_ms_per_update=2.99
+[pause] round=3 first_second_pct=0.647 idle_cpu_pct=0.021 footprint_mib=99.2

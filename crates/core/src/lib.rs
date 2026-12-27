@@ -23,6 +23,8 @@ pub mod exec;
 pub mod hashing;
 pub mod jwt;
 mod model;
+mod row_access;
+pub use row_access::RowAccess;
 pub mod redis_ops;
 pub mod regex_tool;
 pub mod rsa_tool;
@@ -62,7 +64,7 @@ pub mod updater;
 pub use search::SearchHit;
 pub use model::{
     AppState, ColumnDef, ConnInfo, ConnectResult, DbType, ExecResult, IndexDef, LiveConn, Perm,
-    RowStore, SessionInfo, SshConfig, TableMeta, TableStructure, is_readonly_redis, is_readonly_sql,
+    RowStore, TableRows, SessionInfo, SshConfig, TableMeta, TableStructure, is_readonly_redis, is_readonly_sql,
     sql_write_kind,
 };
 
