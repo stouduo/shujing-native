@@ -1,6 +1,5 @@
 //! 左侧栏:连接 + 库/表树 + 表搜索 + toast。
-//! 严格对齐原型:220pt 宽、顶部"数镜 + ＋"、搜索框、
-//! 连接行(绿点/粗体名/版本)、展开库标题、表行(34pt 行高、选中蓝色药丸)。
+//! 连接标题和搜索框固定，下方是独立滚动的对象树。
 use ui_kit::theme::RespTip;
 
 use crate::app::{BgEvent, ConnModal, ShujingApp, TabKind};
@@ -10,12 +9,10 @@ use egui::{Color32, RichText, Sense, Vec2};
 
 // ---------------------------------------------------------------- 树网格
 
-/// 侧栏树的统一网格。侧栏里每一行(工具箱/工具行/分组头/连接/库头/表行/对象组/
+/// 侧栏树的统一网格。侧栏里每一行(分组头/连接/库头/表行/对象组/
 /// 程序对象行/搜索态/控制台行)都按深度取两列:图标列(三角/状态点/图标)居中于
 /// [`tree_glyph`],文字起于 [`tree_text`];每深一层整体右移 [`TREE_STEP`]。
-/// 深度 2 的两列(34/48)就是原来表行的位置——最深的常见层级不动,其余行向它看齐。
-/// 此前七类行各对各的硬编码(工具箱 14/30/44、分组头 8、连接 5/17、库头 14/28、
-/// 表行 34/48、对象组 26/40、工具行 60),改一处别的乱一处:新行一律走这两个函数。
+/// 连接行的品牌图标前另留一格给折叠箭头，子树随品牌图标缩进。
 const TREE_STEP: f32 = 12.0;
 const TREE_GLYPH0: f32 = 10.0;
 const TREE_TEXT_GAP: f32 = 14.0;
@@ -157,33 +154,61 @@ pub(crate) fn paint_conn_mark(
             .ok()
             .map(|v| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
     });
-    let state_col = accent.filter(|_| online).unwrap_or(if online { p.green } else { p.dot_off });
-    match db_brand(c.db_type) {
-        Some(b) => {
-            let col = accent.filter(|_| online).unwrap_or_else(|| {
-                if online {
-                    icons::brand_color(b, theme::is_dark())
-                } else {
-                    p.dot_off
-                }
-            });
-            icons::paint_db_brand(painter, b, center, 14.0, col);
+    let tint = if online { accent } else { Some(p.dot_off) };
+    paint_db_type_mark(painter, c.db_type, center, 14., tint);
+}
+
+/// 类型选择器和连接列表共用标识。未指定颜色时根据主题使用品牌色。
+pub(crate) fn paint_db_type_mark(
+    painter: &egui::Painter,
+    ty: shujing_core::DbType,
+    center: egui::Pos2,
+    size: f32,
+    tint: Option<Color32>,
+) {
+    use shujing_core::DbType;
+    let p = theme::c();
+    match db_brand(ty) {
+        Some(brand) => {
+            let col = tint.unwrap_or_else(|| icons::brand_color(brand, theme::is_dark()));
+            icons::paint_db_brand(painter, brand, center, size, col);
         }
-        None if c.db_type == shujing_core::DbType::Plugin => {
-            icons::paint_icon(painter, &icons::PLUG, center, 14.0, state_col);
+        None if ty == DbType::Plugin => {
+            icons::paint_icon(painter, &icons::PLUG, center, size, tint.unwrap_or(p.text2));
         }
         None => {
-            let label = if c.db_type == shujing_core::DbType::Mssql { "MS" } else { "N" };
-            let fg = if online { p.bg } else { Color32::from_gray(210) };
-            icons::paint_db_monogram(painter, center, 14.0, state_col, fg, label);
+            let (label, color) = if ty == DbType::Mssql { ("MS", p.red) } else { ("N", p.accent) };
+            let fg = if tint == Some(p.dot_off) { Color32::from_gray(210) } else { p.bg };
+            icons::paint_db_monogram(painter, center, size, tint.unwrap_or(color), fg, label);
         }
     }
 }
 
+/// 搜索时默认显示匹配结果。临时折叠不影响清空搜索后的浏览位置。
+fn search_collapsed(ui: &egui::Ui, key: egui::Id, clicked: bool) -> bool {
+    ui.data_mut(|data| {
+        let mut closed = data.get_temp::<bool>(key).unwrap_or(false);
+        if clicked {
+            closed = !closed;
+            data.insert_temp(key, closed);
+        }
+        closed
+    })
+}
+
+/// 选中态沿树的外缘定位，悬停行才使用整行底色。
+fn mark_current_object(ui: &egui::Ui, row: egui::Rect) {
+    let y = row.center().y;
+    ui.painter().vline(row.left() + 2., y - 7.0..=y + 7.0, egui::Stroke::new(2., theme::c().accent));
+}
+
 impl ShujingApp {
     pub fn draw_sidebar_panel(&mut self, ctx: &egui::Context) {
+        if crate::appbar::sidebar_hidden(ctx) {
+            return;
+        }
         egui::SidePanel::left("sidebar")
-            .default_width(220.0)
+            .default_width(236.0)
             .min_width(196.0)
             .max_width(340.0)
             .resizable(true)
@@ -291,22 +316,35 @@ impl ShujingApp {
         let p = theme::c();
         let w = ui.available_width();
 
+        ui.allocate_ui_with_layout(
+            egui::vec2(w, theme::tabbar_h() - 1.),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                crate::appbar::sidebar_toggle(ui);
+                ui.label(theme::strong(ui_kit::t!("Connections", "连接"), 13.).color(p.text));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::tool_button(
+                        ui, Some(&icons::PLUS), "", ui_kit::t!("New Connection", "新建连接"),
+                    ) {
+                        self.conn_modal = Some(ConnModal::new());
+                    }
+                });
+            },
+        );
         // 改关键词时从顶部展示结果。
         let search = theme::search_box(
             ui,
             "side-table-search",
             &mut self.table_filter,
-            ui_kit::t!("Search objects", "搜索表、视图和程序对象"),
+            ui_kit::t!("Search objects", "搜索表、视图或程序对象"),
             w,
         );
         ui.add_space(6.0);
 
-        // 底部栏(版本+主题)固定高度,滚动区让出空间
-        let bottom_bar_h = 30.0;
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("sidebar-scroll")
             .auto_shrink([false, false])
-            .max_height((ui.available_height() - bottom_bar_h).max(40.0));
+            .max_height(ui.available_height().max(40.0));
         if search.changed() {
             scroll = scroll.vertical_scroll_offset(0.0);
         }
@@ -314,109 +352,6 @@ impl ShujingApp {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let _ = ctx;
 
-                // 工具箱组:与连接列表同一滚动容器——工具箱展开时整棵树一起滚,
-                // 不再把连接挤进残余高度里各自滚动。Area 内 item_spacing.y=0,
-                // 间隔全部显式(add_space 即实值);行宽用滚动区内的实际宽度
-                {
-                    let p = theme::c();
-                    let sel_active = matches!(
-                        self.tabs.get(self.active_tab).map(|t| &t.kind),
-                        Some(TabKind::Tool(_))
-                    );
-                    let (rect, resp) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 28.0),
-                        Sense::click(),
-                    );
-                    self.note_row("toolbox", 0, rect);
-                    if resp.hovered() || sel_active {
-                        ui.painter().rect_filled(
-                            rect,
-                            egui::CornerRadius::same(theme::radius_ctrl() as u8),
-                            // CPUI SidebarItem:选中 muted 全填,悬停半档
-                            if sel_active {
-                                p.hover
-                            } else {
-                                theme::mix(p.hover, p.bg, 0.5)
-                            },
-                        );
-                    }
-                    icons::paint_triangle(
-                        ui.painter(),
-                        egui::pos2(rect.left() + tree_glyph(0), rect.center().y),
-                        self.toolbox_open,
-                        if resp.hovered() { p.text } else { p.text2 },
-                    );
-                    // 与分组头同一款行:三角 + 文字(此前多一个魔杖图标,文字比
-                    // 别的顶层行靠右 16,是顶部三行对不上的源头之一)
-                    ui.painter().text(
-                        egui::pos2(rect.left() + tree_text(0), rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        ui_kit::t!("Toolbox", "工具箱"),
-                        egui::FontId::proportional(theme::fs_px(12.0)),
-                        if sel_active { p.text } else { p.text2 },
-                    );
-                    if resp.clicked() {
-                        self.toolbox_open = !self.toolbox_open;
-                    }
-                    resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::WidgetType::Button,
-                            true,
-                            ui_kit::t!("Toolbox", "工具箱").to_owned(),
-                        )
-                    });
-                    if self.toolbox_open {
-                        // 头行 → 工具行 8(原滚动区外 item_spacing 6 + add_space 2)
-                        ui.add_space(8.0);
-                        for (_, name, tool) in crate::toolbox::tools() {
-                            let active = matches!(
-                                self.tabs.get(self.active_tab).map(|t| &t.kind),
-                                Some(TabKind::Tool(x)) if *x == tool
-                            );
-                            let tw = ui.available_width();
-                            let (trect, tresp) = ui.allocate_exact_size(
-                                egui::vec2(tw, theme::tree_row_h()),
-                                Sense::click(),
-                            );
-                            self.note_row("tool", 1, trect);
-                            if active || tresp.hovered() {
-                                let hl = egui::Rect::from_min_max(
-                                    egui::pos2(trect.left() - 4.0, trect.top() + 2.0),
-                                    egui::pos2(trect.right() + 2.0, trect.bottom() - 2.0),
-                                );
-                                ui.painter().rect_filled(
-                                    hl,
-                                    egui::CornerRadius::same(theme::radius_card() as u8),
-                                    if active { p.active_row } else { p.row_hover },
-                                );
-                            }
-                            let color = if active { p.text } else { p.text2 };
-                            // 工具行是叶子、没有图标:文字直接落在深度 1 的文字列
-                            ui.painter().text(
-                                egui::pos2(trect.left() + tree_text(1), trect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                name,
-                                egui::FontId::proportional(theme::fs_px(12.0)),
-                                color,
-                            );
-                            tresp.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::WidgetType::Button,
-                                    true,
-                                    name.to_owned(),
-                                )
-                            });
-                            if tresp.clicked() {
-                                self.open_tool_tab(tool);
-                            }
-                            // 工具行距 6(原滚动区外 item_spacing);
-                            // 末行尾随的 6 即工具箱 → 连接的顶层间隔
-                            ui.add_space(6.0);
-                        }
-                    } else {
-                        ui.add_space(6.0);
-                    }
-                }
                 let conns = std::rc::Rc::clone(&self.conns);
                 // 分组渲染:按 group 分节(可折叠,状态存 egui memory),组内保持保存顺序;
                 // 未分组的连接排在全部组之后,行为与旧版一致
@@ -444,7 +379,7 @@ impl ShujingApp {
                         let (rect, resp) =
                             ui.allocate_exact_size(egui::vec2(w, 22.0), egui::Sense::click());
                         self.note_row("group", 0, rect);
-                        // 与工具箱行同款:深度 0 的三角列 + 文字列
+                        // 深度 0 的展开标记和文字
                         crate::icons::paint_triangle(
                             ui.painter(),
                             egui::pos2(rect.left() + tree_glyph(0), rect.center().y),
@@ -523,8 +458,8 @@ impl ShujingApp {
                     ui.add_space(20.0);
                     ui.label(
                         RichText::new(ui_kit::t!(
-                            "No connections yet\nClick \"New Connection\" in the toolbar to add one",
-                            "还没有连接\n点击顶部「新建连接」添加数据库"
+                            "No connections yet\nClick + above to add a connection",
+                            "还没有连接\n点击上方「+」添加数据库"
                         ))
                             .size(theme::fs_px(12.0))
                             .color(p.muted),
@@ -532,7 +467,7 @@ impl ShujingApp {
                 }
             });
 
-        // 只有下方仍有内容时才提示可滚动，渐隐不能覆盖固定版本栏。
+        // 只有下方仍有内容时才提示可滚动。
         let r = output.inner_rect;
         if output.state.offset.y + r.height() + 1.0 < output.content_size.y {
             for i in 0..8 {
@@ -541,30 +476,6 @@ impl ShujingApp {
                 ui.painter().rect_filled(band, 0, theme::tint(p.panel, (8 - i) * 24));
             }
         }
-
-        // 底部栏:版本号(有新版时变成可点的下载入口)。外观切换只在顶部工具栏
-        ui.add_space(3.0);
-        ui.horizontal(|ui| {
-            // 版本号;有新版时变为可点链接(打开 Release 页)
-            let upd = self.update_available.clone();
-            if let Some((tag, url)) = upd {
-                let btn = ui.button(RichText::new(format!("{} {tag}", ui_kit::t!("Update:", "新版本:"))).size(theme::fs_px(10.5)));
-                let clicked = btn.clicked();
-                btn.tip(ui_kit::t!(
-                    "New version available, click to open the download page",
-                    "有新版本,点击打开下载页"
-                ));
-                if clicked {
-                    let _ = ui.ctx().open_url(egui::output::OpenUrl::new_tab(url));
-                }
-            } else {
-                ui.label(
-                    RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                        .size(theme::fs_px(10.5))
-                        .color(p.muted),
-                );
-            }
-        });
     }
 
     /// 连接行。`depth`:未分组 0、分组内 1;它下面的库/表子树从这个深度往下排
@@ -577,93 +488,92 @@ impl ShujingApp {
         conn_rects: &mut Vec<(String, Option<String>, egui::Rect)>,
     ) {
         let p = theme::c();
-        let online = self.trees.get(&c.id).map(|t| t.online).unwrap_or(false);
         let w = ui.available_width();
         // 整行可点可拖(右键菜单需要可点;拖拽 = 在同分组内排序,见下方拖拽块)
-        let (rect, row_resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), Sense::click_and_drag());
+        let h = theme::tree_row_h() + 4.;
+        let (rect, row_resp) = ui.allocate_exact_size(egui::vec2(w, h), Sense::click_and_drag());
+        // 箭头占一格，品牌标识与下级的库、表仍按每级一格缩进。
+        let depth = depth + 1;
         self.note_conn_row(depth, rect, conn_id);
-        conn_rects.push((conn_id.to_string(), c.group.clone(), rect));
+        conn_rects.push((conn_id.to_owned(), c.group.clone(), rect));
+        let online_tree = self.trees.get_mut(conn_id).filter(|tree| tree.online);
+        let online = online_tree.is_some();
         let painter = ui.painter().clone();
-        // 连接标识占图标列(品牌图标 / 字母徽标 / 插头;着色与兜底规则见 paint_conn_mark)
-        paint_conn_mark(
-            &painter,
-            c,
-            online,
-            egui::pos2(rect.left() + tree_glyph(depth), rect.center().y),
-        );
-        // 同一行里不同字号的文字统一按基线排,而不是各自垂直居中
-        let baseline = rect.center().y + 5.0;
-        let name_font = egui::FontId::proportional(theme::fs_px(12.0));
+        // 和其它树节点共用图标列和文字列。右侧预留数据库筛选按钮的热区。
+        if ui.rect_contains_pointer(rect) {
+            painter.rect_filled(rect.shrink2(egui::vec2(0., 2.)), 4, p.hover);
+        }
+        let y = rect.center().y;
+        let arrow = egui::pos2(rect.left() + tree_glyph(depth - 1), y);
+        let center = egui::pos2(rect.left() + tree_glyph(depth), y);
+        paint_conn_mark(&painter, c, online, center);
+        let dot = center + egui::vec2(5., 5.);
+        painter.circle_filled(dot, 4., p.panel);
+        painter.circle_filled(dot, 2.7, if online { p.green } else { p.dot_off });
+
         let text_x = rect.left() + tree_text(depth);
-        // 行内只留 状态点+名字+权限徽标(Navicat/TablePlus 式克制):
-        // 版本号不再行内展示(PG 完整串 170pt 曾与名字叠印),进 hover tooltip;
-        // 名字预留只给徽标链+悬停漏斗位
+        let right = rect.right() - 24.;
+        let kind = crate::table_view::db_type_label(c.db_type);
+        let (meta, color) = match c.perm() {
+            shujing_core::Perm::Full => (kind.to_owned(), p.muted),
+            shujing_core::Perm::ReadOnly => {
+                (format!("{kind} · {}", ui_kit::t!("Read-only", "只读")), p.orange)
+            }
+            _ => (format!("{kind} · DML"), p.orange),
+        };
+        let desc = icons::text_galley(
+            &painter, meta.clone(), egui::FontId::proportional(theme::fs_px(11.)),
+            color, ((right - text_x) * 0.46).max(24.),
+        );
+        let meta_x = right - desc.size().x;
+        painter.galley(egui::pos2(meta_x, y - desc.size().y / 2.), desc, color);
         let name_galley = icons::text_galley(
-            &painter,
-            c.name.clone(),
-            name_font,
-            Color32::PLACEHOLDER,
-            (rect.width() - tree_text(depth) - 64.0).max(60.0),
+            &painter, c.name.clone(), theme::bold(13.), Color32::PLACEHOLDER,
+            (meta_x - text_x - 8.).max(20.),
         );
         painter.galley(
-            egui::pos2(
-                text_x,
-                baseline - icons::baseline_top(&name_galley, theme::fs_px(12.0)),
-            ),
+            egui::pos2(text_x, y - name_galley.size().y / 2.),
             name_galley.clone(),
             if online { p.text } else { p.text2 },
         );
-        // 名字右侧的徽标链(权限 chip / SQLite 徽标):x 依次右移,避免互相压字
-        let mut badge_x = text_x + name_galley.size().x + 6.0;
-        let perm = c.perm();
-        if perm != shujing_core::Perm::Full {
-            let (label, width) = if perm == shujing_core::Perm::ReadOnly {
-                (ui_kit::t!("Read-only", "只读"), 34.0)
-            } else {
-                (ui_kit::t!("DML", "DML"), 32.0)
-            };
-            let chip = egui::Rect::from_center_size(
-                egui::pos2(badge_x + 17.0, rect.center().y),
-                egui::vec2(width, 15.0),
-            );
-            painter.rect_filled(chip, egui::CornerRadius::same(theme::radius_small() as u8), theme::tint(theme::c().orange, 40));
-            painter.text(
-                chip.center(),
-                egui::Align2::CENTER_CENTER,
-                label,
-                theme::bold(9.0),
-                theme::c().orange,
-            );
-            badge_x = chip.right() + 6.0;
-        }
-        if matches!(
-            c.db_type,
-            shujing_core::DbType::Sqlite | shujing_core::DbType::DuckDB
-        ) {
-            let label = match c.db_type {
-                shujing_core::DbType::DuckDB => "DuckDB",
-                _ => "SQLite",
-            };
-            let sg = painter.layout_no_wrap(
-                label.to_owned(),
-                egui::FontId::proportional(theme::fs_px(11.5)),
-                Color32::PLACEHOLDER,
-            );
-            painter.galley(
-                egui::pos2(
-                    badge_x,
-                    baseline - icons::baseline_top(&sg, 11.5),
-                ),
-                sg,
-                p.muted,
-            );
-        }
         // 名字热区:文字前 5px 到文字后 7px(离线时点它连接;悬停提示与右键菜单也挂这里)
         let name_rect = egui::Rect::from_min_size(
             egui::pos2(text_x - 5.0, rect.top()),
             egui::vec2(name_galley.size().x + 12.0, rect.height()),
         );
         let name_resp = ui.allocate_rect(name_rect, Sense::click_and_drag());
+        // 点击在线连接只收起或展开子树。断开连接仍须使用右键菜单。
+        let clicked = name_resp.clicked() || row_resp.clicked();
+        let collapsed = match online_tree {
+            None => {
+                if clicked {
+                    self.toggle_connect(c);
+                }
+                true
+            }
+            Some(tree) if self.table_filter.is_empty() => {
+                if clicked {
+                    tree.collapsed = !tree.collapsed;
+                }
+                tree.collapsed
+            }
+            Some(_) => search_collapsed(
+                ui, egui::Id::new(("search-conn", conn_id, &self.table_filter)), clicked,
+            ),
+        };
+        if online {
+            icons::paint_triangle(&painter, arrow, !collapsed, p.text2);
+        }
+        let action = if !online {
+            ui_kit::t!("Connect", "连接")
+        } else if collapsed {
+            ui_kit::t!("Expand", "展开")
+        } else {
+            ui_kit::t!("Collapse", "收起")
+        };
+        row_resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{action} · {}", c.name))
+        });
         // 版本等元信息并入悬停提示(行内不再展示,保持列表克制)
         let ver_line = self
             .trees
@@ -671,13 +581,14 @@ impl ShujingApp {
             .map(|t| t.version.clone())
             .filter(|v| !v.is_empty() && online);
         let tip = if online {
-            let base = ui_kit::t!(
-                "Connected · right-click: disconnect/edit/delete",
-                "已连接 · 右键:断开/编辑/删除"
-            );
+            let base = if collapsed {
+                ui_kit::t!("Click to expand · Right-click for actions", "点击展开 · 右键管理连接")
+            } else {
+                ui_kit::t!("Click to collapse · Right-click for actions", "点击收起 · 右键管理连接")
+            };
             match &ver_line {
                 Some(v) => format!("{v}\n{base}"),
-                None => base.to_string(),
+                None => base.to_owned(),
             }
         } else {
             ui_kit::t!(
@@ -686,11 +597,7 @@ impl ShujingApp {
             )
             .to_string()
         };
-        name_resp.clone().tip(tip);
-        // 只有离线时点击才连接;在线时点击不做任何事(防止误触断开)
-        if name_resp.clicked() && !online {
-            self.toggle_connect(c);
-        }
+        name_resp.clone().tip(format!("{} · {meta}\n{tip}", c.name));
 
         // 连接操作的右键菜单同时挂在整行和名字上:名字是行内上层控件,只挂行的话正好
         // 点在名字上反而不出菜单;只挂名字则点到行内空白没反应(此前就是这样,与库行/
@@ -782,7 +689,7 @@ impl ShujingApp {
                     .map(|v| v.len() < t.databases.len())
                     .unwrap_or(false)
             }) == Some(true);
-            if has_filter || fres.hovered() {
+            if has_filter || fres.hovered() || row_resp.hovered() || name_resp.hovered() {
                 let fcol = if has_filter { p.accent } else { p.text };
                 icons::funnel_glyph(ui.painter(), frec.center(), fcol);
             }
@@ -795,8 +702,9 @@ impl ShujingApp {
                 self.open_db_filter(&c.id);
             }
         }
-        let cid = c.id.clone();
-        self.draw_tree(ui, &cid, online, depth);
+        if !collapsed {
+            self.draw_tree(ui, conn_id, depth);
+        }
 
         // ---- 拖拽排序(同分组内):按下源行拖到目标行,松手落位。
         // 会话态存 egui 临时(拖起 → 移动中每帧更新落点 → 松手重排并落盘)。
@@ -893,8 +801,8 @@ impl ShujingApp {
     }
 
     /// 连接下的库/表子树。深度从连接行起算，库头 +1、表和分组 +2、组内对象 +3。
-    fn draw_tree(&mut self, ui: &mut egui::Ui, conn_id: &str, online: bool, depth: u8) {
-        let Some(tree) = self.trees.get(conn_id).filter(|_| online) else {
+    fn draw_tree(&mut self, ui: &mut egui::Ui, conn_id: &str, depth: u8) {
+        let Some(tree) = self.trees.get(conn_id) else {
             return;
         };
         let mut databases = tree.databases.clone();
@@ -926,11 +834,21 @@ impl ShujingApp {
                 }
                 matched = true;
                 ui.add_space(2.0);
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::hover());
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
                 self.note_row("searchdb", depth + 1, rect);
+                let closed = search_collapsed(
+                    ui, egui::Id::new(("search-db", conn_id, &db, &filter)), resp.clicked(),
+                );
                 let start = rect.left() + tree_text(depth + 1);
                 let p = theme::c();
+                if resp.hovered() {
+                    ui.painter().rect_filled(rect, 4, p.row_hover);
+                }
+                icons::paint_triangle(
+                    ui.painter(), egui::pos2(rect.left() + tree_glyph(depth + 1), rect.center().y),
+                    !closed, p.text2,
+                );
                 let count = ui.painter().text(
                     egui::pos2(rect.right() - 4.0, rect.center().y),
                     egui::Align2::RIGHT_CENTER, hits.len().to_string(), theme::mono(11.0), p.muted,
@@ -942,7 +860,9 @@ impl ShujingApp {
                 ui.painter().galley(
                     egui::pos2(start, rect.center().y - g.size().y / 2.0), g, p.text2,
                 );
-                self.draw_objects(ui, conn_id, &db, &objects, &hits, depth + 2);
+                if !closed {
+                    self.draw_objects(ui, conn_id, &db, &objects, &hits, depth + 2);
+                }
                 continue;
             }
             let count = objects.as_ref().map_or(0, |o| o.tables().len());
@@ -985,7 +905,7 @@ impl ShujingApp {
         }
     }
 
-    /// 与工具箱和连接共用同一个滚动区，不能在组内嵌套 ScrollArea。
+    /// 与连接共用同一个滚动区，不能在组内嵌套 ScrollArea。
     /// 跳过的行仍占据高度和自动 ID，滚动时后续行的按下/松开能命中同一控件。
     fn draw_objects(
         &mut self,
@@ -1169,8 +1089,7 @@ impl ShujingApp {
             egui::pos2(rect.right() + 2.0, rect.bottom() - 2.0),
         );
         if active {
-            ui.painter()
-                .rect_filled(hl, egui::CornerRadius::same(theme::radius_card() as u8), p.active_row);
+            mark_current_object(ui, hl);
         } else if resp.hovered() {
             ui.painter()
                 .rect_filled(hl, egui::CornerRadius::same(theme::radius_card() as u8), p.row_hover);
@@ -1560,7 +1479,7 @@ impl ShujingApp {
                     .iter()
                     .any(|t| matches!(&t.kind, TabKind::Rabbit(r) if r.conn_id == conn_id));
                 if active {
-                    ui.painter().rect_filled(hl, egui::CornerRadius::same(theme::radius_card() as u8), p.active_row);
+                    mark_current_object(ui, hl);
                 } else if resp.hovered() {
                     ui.painter().rect_filled(hl, egui::CornerRadius::same(theme::radius_card() as u8), p.row_hover);
                 }
@@ -1602,7 +1521,7 @@ impl ShujingApp {
                     .iter()
                     .any(|t| matches!(&t.kind, TabKind::Mqtt(m) if m.conn_id == conn_id));
                 if active {
-                    ui.painter().rect_filled(hl, egui::CornerRadius::same(theme::radius_card() as u8), p.active_row);
+                    mark_current_object(ui, hl);
                 } else if resp.hovered() {
                     ui.painter().rect_filled(hl, egui::CornerRadius::same(theme::radius_card() as u8), p.row_hover);
                 }
@@ -1644,7 +1563,7 @@ impl ShujingApp {
                     .iter()
                     .any(|t| matches!(&t.kind, TabKind::Kv(k) if k.conn_id == conn_id));
                 if active {
-                    ui.painter().rect_filled(hl, egui::CornerRadius::same(theme::radius_card() as u8), p.active_row);
+                    mark_current_object(ui, hl);
                 } else if resp.hovered() {
                     ui.painter().rect_filled(hl, egui::CornerRadius::same(theme::radius_card() as u8), p.row_hover);
                 }
@@ -1687,7 +1606,7 @@ impl ShujingApp {
                     .iter()
                     .any(|t| matches!(&t.kind, TabKind::Kafka(k) if k.conn_id == conn_id));
                 if active {
-                    ui.painter().rect_filled(hl, egui::CornerRadius::same(theme::radius_card() as u8), p.active_row);
+                    mark_current_object(ui, hl);
                 } else if resp.hovered() {
                     ui.painter().rect_filled(hl, egui::CornerRadius::same(theme::radius_card() as u8), p.row_hover);
                 }
@@ -1737,8 +1656,7 @@ impl ShujingApp {
             egui::pos2(rect.right() + 2.0, rect.bottom() - 2.0),
         );
         if active {
-            ui.painter()
-                .rect_filled(hl, egui::CornerRadius::same(theme::radius_card() as u8), p.active_row);
+            mark_current_object(ui, hl);
         } else if resp.hovered() {
             ui.painter()
                 .rect_filled(hl, egui::CornerRadius::same(theme::radius_card() as u8), p.row_hover);
@@ -1746,8 +1664,8 @@ impl ShujingApp {
         // 轨道线:表行左侧 1px 竖线,归属感由"缩进+轨道"双信号承担
         ui.painter().line_segment(
             [
-                egui::pos2(rect.left() + tree_glyph(depth) - 6.0, rect.top() + 2.0),
-                egui::pos2(rect.left() + tree_glyph(depth) - 6.0, rect.bottom() - 2.0),
+                egui::pos2(rect.left() + tree_glyph(depth) - 13.0, rect.top() + 2.0),
+                egui::pos2(rect.left() + tree_glyph(depth) - 13.0, rect.bottom() - 2.0),
             ],
             egui::Stroke::new(1.0, p.row_line),
         );
@@ -1765,17 +1683,11 @@ impl ShujingApp {
                 p.muted
             },
         );
-        let color = if active {
-            p.text
-        } else if resp.hovered() {
-            p.text
-        } else {
-            p.text2
-        };
+        let color = if active || resp.hovered() { p.text } else { p.text2 };
         let g = icons::text_galley(
             ui.painter(),
             name.to_string(),
-            egui::FontId::proportional(theme::fs_px(12.0)),
+            egui::FontId::proportional(theme::fs_px(13.0)),
             Color32::PLACEHOLDER,
             rect.width() - tree_text(depth) - 8.0,
         );
@@ -2065,8 +1977,7 @@ impl ShujingApp {
             egui::pos2(rect.right() + 2.0, rect.bottom() - 2.0),
         );
         if active {
-            ui.painter()
-                .rect_filled(hl, egui::CornerRadius::same(theme::radius_card() as u8), p.active_row);
+            mark_current_object(ui, hl);
         } else if resp.hovered() {
             ui.painter()
                 .rect_filled(hl, egui::CornerRadius::same(theme::radius_card() as u8), p.row_hover);
@@ -2199,25 +2110,13 @@ impl ShujingApp {
     }
 
     fn toggle_database(&mut self, conn_id: &str, db: &str) {
-        let state = self.trees.get_mut(conn_id);
-        let Some(tree) = state else { return };
+        let Some(tree) = self.trees.get_mut(conn_id) else { return };
         if tree.expanded_db.as_deref() == Some(db) {
             tree.expanded_db = None;
             return;
         }
         tree.expanded_db = Some(db.to_string());
-        tree.loading = true;
-        let tx = self.event_tx.clone();
-        let service = self.service.clone();
-        let (cid, db) = (conn_id.to_string(), db.to_string());
-        net::spawn(async move {
-            let tables = service.list_tables(&cid, Some(db.clone())).await;
-            let _ = tx.send(BgEvent::TablesLoaded {
-                conn_id: cid,
-                database: Some(db),
-                tables: crate::app::DbObjects::prepare(tables.unwrap_or_default()).await,
-            });
-        });
+        self.reload_tables(conn_id, db);
     }
 
     pub(crate) fn delete_connection(&mut self, id: &str) {

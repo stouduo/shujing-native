@@ -132,9 +132,9 @@ pub(crate) fn norm_range(r: ((usize, usize), (usize, usize))) -> ((usize, usize)
     ((r1.min(r2), c1.min(c2)), (r1.max(r2), c1.max(c2)))
 }
 
-/// 选区浸染色(强调色低透明)
-pub(crate) fn range_tint(accent: Color32) -> Color32 {
-    Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 30)
+/// 范围用中性浅底区分，避免高饱和底色盖过数据。
+pub(crate) fn range_tint(neutral: Color32) -> Color32 {
+    Color32::from_rgba_unmultiplied(neutral.r(), neutral.g(), neutral.b(), 30)
 }
 
 /// 网格持焦点时,这些键留给网格(不给 egui 做焦点遍历)
@@ -844,6 +844,7 @@ fn draw_grid<R: RowAccess + ?Sized>(
     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
     let cells = Cells(rows);
     // 列宽/数值列缓存:签名(列名+类型+首末行内容)不变就不重算
+    let bar = crate::query::bars::current(ui, id_salt);
     let sig = grid_meta_sig(columns, column_types, rows);
     let rows_len = rows.row_count();
     let cached = ui.ctx().memory(|m| m.data.get_temp::<GridMetaCache>(meta_id(id_salt)));
@@ -922,14 +923,7 @@ fn draw_grid<R: RowAccess + ?Sized>(
     let pointer_here = hover_pos.is_some_and(|pt| outer.contains(pt));
     let menu_open = Cell::new(false);
 
-    // 结果网格和表数据页共用同一套横向滚动条策略:常驻、实体、高可见度
-    ui.spacing_mut().scroll.floating = false;
-    ui.spacing_mut().scroll.dormant_handle_opacity = 0.9;
-    ui.spacing_mut().scroll.dormant_background_opacity = 0.15;
-    ui.spacing_mut().scroll.interact_handle_opacity = 1.0;
-    ui.spacing_mut().scroll.active_handle_opacity = 1.0;
-    ui.spacing_mut().scroll.bar_width = 12.0;
-    ui.spacing_mut().scroll.bar_inner_margin = 2.0;
+    theme::grid_scroll_style(ui);
     // 网格的键盘焦点位:一块只可获焦点的区域(不拦点击)。持焦时把 Tab/方向键/Esc
     // 锁给网格,否则 egui 会拿它们在控件间遍历焦点
     let grid_resp = ui.interact(outer, grid_id, Sense::focusable_noninteractive());
@@ -941,10 +935,10 @@ fn draw_grid<R: RowAccess + ?Sized>(
         // 内建拖拽滚动与矩形拖选冲突:按住数据格拖动是选区,平移走滚轮/滚动条
         .drag_to_scroll(false)
         .auto_shrink([false, false])
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width().max(desired_w));
-            // body 闭包内外层 ui 被 builder 借用,先 clone painter 供空行延伸
+            // body 闭包内外层 ui 被 builder 借用,先取 painter 绘制可见行
             let body_painter = ui.painter().clone();
             let mut tb = TableBuilder::new(ui)
                 .id_salt(id_salt)
@@ -1099,6 +1093,7 @@ fn draw_grid<R: RowAccess + ?Sized>(
                                     out.refocus.set(true);
                                 }
                             } else {
+                                crate::query::bars::paint(painter, rect, bar, ci, shown);
                                 theme::paint_grid_cell_text(
                                     painter,
                                     rect,
@@ -1141,37 +1136,6 @@ fn draw_grid<R: RowAccess + ?Sized>(
                     geom.vis_rows.push((ri, row_y.get()));
                 });
 
-                // 空白区网格延续(与数据表格页同款):斑马纹 + 列分隔线,竖线位置与数据列右缘对齐
-                {
-                    let mut y = brect.top() + rows.row_count() as f32 * theme::row_h();
-                    let mut empty_ri = rows.row_count();
-                    while y + theme::row_h() <= brect.bottom() + 0.5 {
-                        let band = egui::Rect::from_min_max(
-                            egui::pos2(brect.left(), y),
-                            egui::pos2(brect.right(), y + theme::row_h()),
-                        );
-                        if empty_ri % 2 == 1 {
-                            body_painter.rect_filled(band, 0, p.stripe);
-                        }
-                        let mut ex = band.left();
-                        // 末位是 remainder 占位列,没有右缘
-                        for w in ws.iter().take(ws.len().saturating_sub(1)) {
-                            ex += *w;
-                            if ex >= band.right() - 1.0 {
-                                break;
-                            }
-                            body_painter.line_segment(
-                                [
-                                    egui::pos2(ex - 0.5, band.top()),
-                                    egui::pos2(ex - 0.5, band.bottom()),
-                                ],
-                                egui::Stroke::new(1.0, p.row_line),
-                            );
-                        }
-                        y += theme::row_h();
-                        empty_ri += 1;
-                    }
-                }
             });
         });
 
@@ -1786,7 +1750,7 @@ fn paint_selection(
     if x1 <= x0 {
         return;
     }
-    let tint = range_tint(p.accent);
+    let tint = range_tint(p.muted);
     let stroke = egui::Stroke::new(1.5, p.accent);
     for &(ri, y) in &geom.vis_rows {
         // 正在编辑的那一格不浸染(编辑框自己有描边)
@@ -1799,6 +1763,10 @@ fn paint_selection(
             continue;
         }
         let painter = ui.painter().with_clip_rect(rect);
+        if r1 == r2 && c1 == c2 {
+            theme::cell_focus(&painter, full);
+            continue;
+        }
         painter.rect_filled(full, 0, tint);
         // 描线画在选区真实的边上:滚出视口的那一侧不画,免得在视口边缘冒出一条假边
         let (lx, rx) = (full.left().max(rect.left()), full.right().min(rect.right()));
@@ -1894,6 +1862,7 @@ fn draw_frozen_grid_overlay<R: RowAccess + ?Sized>(
     if frozen_n == 0 || offset_x <= 0.5 {
         return;
     }
+    let bar = crate::query::bars::current(ui, id_salt);
     let frozen_ws: Vec<f32> = (0..frozen_n)
         .map(|v| widths.get(1 + v).copied().unwrap_or(120.0))
         .collect();
@@ -2013,6 +1982,7 @@ fn draw_frozen_grid_overlay<R: RowAccess + ?Sized>(
                         menu_open.set(true);
                     }
                 }
+                crate::query::bars::paint(&cp, rect, bar, ci, shown);
                 theme::paint_grid_cell_text(
                     &cp,
                     rect,

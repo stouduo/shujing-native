@@ -3067,7 +3067,7 @@ fn draw_shortcut_list(ui: &mut egui::Ui) {
     }
 }
 
-/// 键盘快捷键弹窗(独立窗口,不放在设置里)。入口:顶栏「更多 → 键盘快捷键…」与 ⌘⇧/
+/// 键盘快捷键弹窗(独立窗口,不放在设置里)。入口:顶栏「管理 → 键盘快捷键…」与 ⌘⇧/
 pub fn draw_shortcuts_modal(app: &mut ShujingApp, ctx: &egui::Context) {
     if !app.shortcuts_open {
         return;
@@ -4367,7 +4367,7 @@ ui.add_space(6.0);
             ui.add_space(6.0);
             ui.label(RichText::new(ui_kit::t!("Theme", "主题")).size(theme::fs_px(11.0)).color(p.muted));
             ui.horizontal(|ui| {
-                // 跟随系统开关(手动点顶栏的日/月会解除跟随)
+                // 跟随系统开关(手动切换深浅色会解除跟随)
                 let on = app.follow_system_theme;
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(38.0, 22.0), Sense::click());
                 ui.painter().rect_filled(
@@ -4399,7 +4399,7 @@ ui.add_space(6.0);
                     RichText::new(if on {
                         ui_kit::t!("Follow system appearance", "跟随系统外观")
                     } else {
-                        ui_kit::t!("Manual (toggle with the sun/moon button in the toolbar)", "手动(用顶栏的日/月按钮切换)")
+                        ui_kit::t!("Manual (Settings menu or ⌘⇧L)", "手动切换（右上角「设置」或 ⌘⇧L）")
                     })
                     .size(theme::fs_px(12.0))
                     .color(p.text2),

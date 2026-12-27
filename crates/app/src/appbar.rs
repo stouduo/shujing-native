@@ -1,180 +1,167 @@
-//! 顶部应用工具栏(40pt,对齐 DBX):应用名 + 主功能直达(新建连接 / 新建查询 / 数据传输 /
-//! 数据对比 / 结构对比 / 插件管理 / 更多),右侧 外观切换 / 设置。
-//!
-//! 全局功能只在这里有一份入口(此前散落在侧栏右键菜单、表页 ··· 菜单里的重复项已删):
-//! 一个功能一个入口,入口放在它作用的层级——对象操作在侧栏右键菜单,页面操作在页面工具栏。
-
+//! 工作台全局命令。右端常驻开发工具与设置入口。
+mod menus;
 use crate::app::{ShujingApp, TabKind};
-use crate::icons;
-use crate::theme;
-use egui::{Align, Color32, Layout, Sense};
+use crate::{icons, theme};
+use ui_kit::theme::RespTip;
 
-/// 应用工具栏高度的标准密度值:渲染测试的坐标锚点(CHROME_TOP)。
-/// 实际绘制走 theme::appbar_h()(紧凑档 36)
-pub(crate) const BAR_H: f32 = 40.0;
+pub(crate) fn sidebar_hidden(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(egui::Id::new("sidebar-hidden")).unwrap_or(false))
+}
 
+pub(crate) fn sidebar_toggle(ui: &mut egui::Ui) {
+    let hidden = sidebar_hidden(ui.ctx());
+    let label = if hidden {
+        ui_kit::t!("Show sidebar", "显示侧栏")
+    } else {
+        ui_kit::t!("Hide sidebar", "收起侧栏")
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(27., 28.), egui::Sense::click());
+    let p = theme::c();
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 5, p.hover);
+    }
+    let r = egui::Rect::from_center_size(rect.center(), egui::vec2(14., 12.));
+    let stroke = egui::Stroke::new(1.3, p.text2);
+    ui.painter()
+        .rect_stroke(r, 2, stroke, egui::StrokeKind::Inside);
+    ui.painter().vline(r.left() + 5., r.y_range(), stroke);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    if resp.clicked() {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new("sidebar-hidden"), !hidden));
+    }
+    resp.tip(label);
+}
 
 impl ShujingApp {
-    pub fn draw_app_toolbar(&mut self, ctx: &egui::Context) {
+    /// 标签栏右端。没有标签时仍可创建查询或管理连接。
+    pub(crate) fn workbench_commands(&mut self, ui: &mut egui::Ui, small: bool) {
+        self.workbench_menus(ui);
+        theme::vsep(ui);
+        let label = ui_kit::t!("New Query", "新建查询");
+        let tip = ui_kit::t!("New Query (⌘T)", "新建查询 (⌘T)");
         let p = theme::c();
-        // 动作延后到面板闭包结束后执行(闭包里不改 self)
-        let mut act: Option<u8> = None;
-        let ctx_conn = self.toolbar_ctx();
-        let mut menu_act: Option<u8> = None;
-        egui::TopBottomPanel::top("appbar")
-            .show_separator_line(false)
-            .exact_height(theme::appbar_h())
-            .frame(
-                egui::Frame::new()
-                    .fill(p.chrome)
-                    .inner_margin(egui::Margin::symmetric(12, 0)),
-            )
-            .show(ctx, |ui| {
-                theme::hairline_bottom(ui);
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    // 应用名
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(62.0, 28.0), Sense::hover());
-                    crate::icons::tab_glyph(ui, 0, p.accent, rect.left() + 2.0, rect.center().y);
-                    let g = ui
-                        .painter()
-                        .layout_no_wrap("数镜".to_owned(), theme::bold(13.5), p.text);
-                    ui.painter().galley(
-                        egui::pos2(rect.left() + 20.0, rect.center().y - g.size().y / 2.0),
-                        g,
-                        p.text,
-                    );
-                    ui.add_space(10.0);
-
-                    // 窄窗口只留图标(悬停看全名)
-                    let narrow = ui.available_width() < 860.0;
-                    let lbl = |full: &str| if narrow { String::new() } else { full.to_string() };
-                    let tip = [
-                        ui_kit::t!("New Connection", "新建连接"),
-                        ui_kit::t!("New Query (⌘T)", "新建查询 (⌘T)"),
-                        ui_kit::t!("Data Transfer…", "数据传输…"),
-                        ui_kit::t!("Compare Data…", "数据对比…"),
-                        ui_kit::t!("Compare Structure…", "结构对比…"),
-                        ui_kit::t!("Plugins", "插件管理"),
-                    ];
-                    // 数据对比与结构对比是两件事,图标也要分开(此前共用一个)
-                    for (i, icon) in [
-                        &icons::PLUG,
-                        &icons::SQUARE_PEN,
-                        &icons::TRANSFER,
-                        &icons::COMPARE,
-                        &icons::FILE_DIFF,
-                        &icons::BLOCKS,
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        if theme::tool_button(ui, Some(icon), &lbl(tip[i]), tip[i]) {
-                            act = Some(i as u8);
-                        }
-                    }
-                    ui.add_space(2.0);
-                    // 更多:低频的全局入口(连接的导入导出)。设置在右侧齿轮,不在这里重复
-                    let _ = theme::tool_menu(
-                        ui,
-                        Some(&icons::ELLIPSIS),
-                        &lbl(ui_kit::t!("More", "更多")),
-                        ui_kit::t!("More", "更多"),
-                        |ui| {
-                            ui.set_min_width(250.0);
-                            for (label, a) in [
-                                (
-                                    ui_kit::t!(
-                                        "Import Connections (DBeaver/Navicat)…",
-                                        "导入连接(DBeaver/Navicat)…"
-                                    ),
-                                    8u8,
-                                ),
-                                (
-                                    ui_kit::t!(
-                                        "Export Connections (Encrypted Backup)…",
-                                        "导出连接(加密备份)…"
-                                    ),
-                                    9,
-                                ),
-                                (
-                                    ui_kit::t!("Keyboard Shortcuts…", "键盘快捷键…"),
-                                    11u8,
-                                ),
-                                (
-                                    ui_kit::t!(
-                                        "Import Connections (Encrypted Backup)…",
-                                        "导入连接(加密备份)…"
-                                    ),
-                                    10,
-                                ),
-                            ] {
-                                if theme::menu_item(ui, label).clicked() {
-                                    menu_act = Some(a);
-                                    ui.close_menu();
-                                }
-                            }
-                        },
-                    );
-
-                    // 右侧:外观切换 / 设置
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        if icons::icon_button(ui, &icons::SETTINGS, ui_kit::t!("Settings", "设置"))
-                            .clicked()
-                        {
-                            act = Some(7);
-                        }
-                        // 深色时画太阳(点了变浅色),浅色时画月亮
-                        let glyph = if theme::is_dark() {
-                            &icons::SUN
-                        } else {
-                            &icons::MOON
-                        };
-                        if icons::icon_button(
-                            ui,
-                            glyph,
-                            ui_kit::t!("Toggle light/dark appearance", "切换深浅外观"),
-                        )
-                        .clicked()
-                        {
-                            act = Some(12);
-                        }
-                    });
-                });
-            });
-
-        if let Some(a) = menu_act {
-            act = Some(a);
+        let (rect, new) = ui.allocate_exact_size(
+            egui::vec2(
+                if small {
+                    30.
+                } else if ui_kit::i18n::is_english() {
+                    118.
+                } else {
+                    102.
+                },
+                30.,
+            ),
+            egui::Sense::click(),
+        );
+        if new.hovered() {
+            ui.painter().rect_filled(rect, 5, p.hover);
         }
-        // 动作码:0-5 = 上面循环里六个按钮的序号(按数组顺序)、7 设置、8-11「更多」菜单、
-        // 12 外观切换。工具箱的顶栏入口已删(批次128,唯一入口在侧栏「链接」上方)。
-        // 加/删按钮必须同步改这里,行为测试 appbar_buttons_dispatch_right_actions 会逐个钉住
-        match act {
-            Some(0) => self.conn_modal = Some(crate::app::ConnModal::new()),
-            Some(1) => self.open_query_tab(None),
-            // 传输/对比沿用当前标签(或第一个在线连接)的上下文;当前标签是表页时连表名
-            // 一起带上——表页 ··· 菜单里那几个重复入口删掉后,预选表的便利由这里接住
-            Some(2..=4) => {
-                if let Some((cid, db, table)) = ctx_conn {
-                    let db = db.unwrap_or_default();
-                    match act {
-                        Some(2) => self.open_transfer(&cid, Some(&db), &table),
-                        Some(3) => self.open_data_diff(&cid, Some(&db), &table),
-                        _ => self.open_schema_diff(&cid, Some(&db), &table),
+        let fg = if new.hovered() { p.text } else { p.text2 };
+        icons::paint_icon(
+            ui.painter(),
+            &icons::SQUARE_PEN,
+            egui::pos2(rect.left() + if small { 15. } else { 20. }, rect.center().y),
+            16.,
+            fg,
+        );
+        if !small {
+            ui.painter().text(
+                egui::pos2(rect.left() + 34., rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                label,
+                egui::FontId::proportional(theme::fs_px(13.)),
+                fg,
+            );
+        }
+        new.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
+        if new.clicked() {
+            self.open_query_tab(None);
+        }
+        new.tip(tip);
+        let manage = ui_kit::t!("Manage", "管理");
+        theme::tool_menu(
+            ui,
+            if small { Some(&icons::ELLIPSIS) } else { None },
+            if small { "" } else { manage },
+            manage,
+            |ui| {
+                ui.set_min_width(248.);
+                if sidebar_hidden(ui.ctx())
+                    && theme::menu_item(ui, ui_kit::t!("New Connection", "新建连接")).clicked()
+                {
+                    self.conn_modal = Some(crate::app::ConnModal::new());
+                }
+                let context = self.toolbar_ctx();
+                for (i, label) in [
+                    ui_kit::t!("Data Transfer…", "数据传输…"),
+                    ui_kit::t!("Compare Data…", "数据对比…"),
+                    ui_kit::t!("Compare Structure…", "结构对比…"),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let response = theme::menu_item_ex(ui, label, false, false, context.is_some());
+                    if let Some((cid, db, table)) = &context {
+                        if response.clicked() {
+                            let db = Some(db.as_deref().unwrap_or_default());
+                            match i {
+                                0 => self.open_transfer(cid, db, table),
+                                1 => self.open_data_diff(cid, db, table),
+                                _ => self.open_schema_diff(cid, db, table),
+                            }
+                        }
+                    } else {
+                        response.on_disabled_hover_text(ui_kit::t!(
+                            "Connect to a database first",
+                            "请先连接数据库"
+                        ));
                     }
                 }
-            }
-            Some(5) => self.plugin_manager_open = true,
-            Some(7) => self.settings_open = true,
-            Some(8) => self.import_connections_file(),
-            Some(9) => self.export_connections_encrypted(),
-            Some(10) => self.import_connections_encrypted(),
-            Some(11) => self.shortcuts_open = true,
-            Some(12) => self.theme_toggle_requested = true,
-            _ => {}
-        }
+                ui.separator();
+                if theme::menu_item(ui, ui_kit::t!("Plugins", "插件管理")).clicked() {
+                    self.plugin_manager_open = true;
+                }
+                if theme::menu_item(
+                    ui,
+                    ui_kit::t!(
+                        "Import Connections (DBeaver/Navicat)…",
+                        "导入连接(DBeaver/Navicat)…"
+                    ),
+                )
+                .clicked()
+                {
+                    self.import_connections_file();
+                }
+                if theme::menu_item(
+                    ui,
+                    ui_kit::t!(
+                        "Import Connections (Encrypted Backup)…",
+                        "导入连接(加密备份)…"
+                    ),
+                )
+                .clicked()
+                {
+                    self.import_connections_encrypted();
+                }
+                if theme::menu_item(
+                    ui,
+                    ui_kit::t!(
+                        "Export Connections (Encrypted Backup)…",
+                        "导出连接(加密备份)…"
+                    ),
+                )
+                .clicked()
+                {
+                    self.export_connections_encrypted();
+                }
+                ui.separator();
+                if theme::menu_item(ui, ui_kit::t!("Keyboard Shortcuts…", "键盘快捷键…")).clicked()
+                {
+                    self.shortcuts_open = true;
+                }
+            },
+        );
     }
 
     /// 全局动作的上下文:(连接, 库, 表)。当前标签优先(表页/结构页带表名),否则第一个
@@ -200,10 +187,3 @@ impl ShujingApp {
         })
     }
 }
-
-
-
-
-
-
-

@@ -101,7 +101,7 @@ impl ShujingApp {
         for (i, t) in self.tabs.iter().enumerate() {
             let before = tabs.len();
             match &t.kind {
-                // 工具页不入会话(重启后从侧栏工具箱树重开)
+                // 工具页不入会话(重启后从右上角工具箱重开)
                 TabKind::Tool(_) => {}
                 TabKind::Table(x) => tabs.push(SessionTab::Table {
                     conn: x.conn_id.clone(),

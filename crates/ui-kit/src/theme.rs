@@ -26,14 +26,14 @@
 //! 字号用法:结构性文字(列头/树/标签/数据格/辅助说明)用对应 `fs_*()` 槽;
 //! 长尾小字(徽章/时间戳/占位提示)直接 `fs_px(9.5~12.5)` 保真,不强行归档
 //! (13 档并 7 档会让全站文字肉眼变样,收益不抵回归风险)。
-//! 节奏:行高 30、工具条 44、标签栏 38、通用列头 36、数据列头 52、状态栏 34。圆角 6/8。
+//! 节奏:行高 34、工具条 50、标签栏 51、通用列头 36、数据列头 48、状态栏 36。圆角 6/8。
 //!
 //! # 皮肤系统:色彩预设(Palette)× 密度(Metrics)
 //!
 //! 皮肤由两个正交维度组成,用户在设置弹窗切换,持久化在 settings.json
 //! (preset / accent / density):
 //!
-//! - **色彩**:PRESETS 表(9 个,7 个经 `..DARK`/`..LIGHT` 继承基底)。
+//! - **色彩**:PRESETS 表(9 个,深色继承 DARK_BASE，浅色继承 LIGHT)。
 //!   加一个色彩预设 = 写一个 `Palette` 字面量加进 PRESETS;
 //! - **度量**:DENSITIES 表(标准 STANDARD / 紧凑 COMPACT)。
 //!   加一个密度皮肤 = 写一个 `Metrics` 字面量加进 DENSITIES。
@@ -69,8 +69,6 @@ pub struct Metrics {
     pub fs_aux: f32,
     // 结构高度
     pub tabbar_h: f32,
-    /// 应用顶栏(数镜名 + 主功能直达,40=应用级 chrome;与页面级工具条 toolbar_h 区分)
-    pub appbar_h: f32,
     pub toolbar_h: f32,
     /// 单行列头(只有列名):结构页的字段/索引表在用。
     /// 注意与 data_header_h 的区别——名字相近,曾把两行列头的结果网格误设成这个值
@@ -106,25 +104,24 @@ pub struct Metrics {
     pub interact_h: f32,
 }
 
-/// 标准(历史定稿值,默认密度)
+/// 标准工作台密度
 pub const STANDARD: Metrics = Metrics {
     font_scale: 1.0,
     fs_table_title: 15.0,
-    fs_tab: 12.0,
+    fs_tab: 13.0,
     fs_header: 13.0,
-    fs_type: 10.0,
+    fs_type: 11.0,
     fs_data: 13.0,
     fs_aux: 11.0,
-    tabbar_h: 38.0,
-    appbar_h: 40.0,
-    toolbar_h: 44.0,
+    tabbar_h: 51.0,
+    toolbar_h: 50.0,
     header_h: 36.0,
-    data_header_h: 52.0,
+    data_header_h: 48.0,
     content_head_h: 34.0,
-    querybar_h: 36.0,
-    row_h: 30.0,
+    querybar_h: 50.0,
+    row_h: 34.0,
     tree_row_h: 34.0,
-    footer_h: 34.0,
+    footer_h: 36.0,
     field_h: 30.0,
     ctrl_h: 26.0,
     chip_h: 22.0,
@@ -141,23 +138,22 @@ pub const STANDARD: Metrics = Metrics {
     interact_h: 26.0,
 };
 
-/// 紧凑:结构高度收一档、字号整体 ×0.94、圆角收小(行高 26 ≈ +15% 同屏行数)
+/// 紧凑:结构高度收一档、字号整体 ×0.94、圆角收小(行高 27)
 pub const COMPACT: Metrics = Metrics {
     font_scale: 0.94,
     fs_table_title: 15.0,
-    fs_tab: 12.0,
+    fs_tab: 13.0,
     fs_header: 13.0,
-    fs_type: 10.0,
+    fs_type: 11.0,
     fs_data: 13.0,
     fs_aux: 11.0,
-    tabbar_h: 34.0,
-    appbar_h: 36.0,
-    toolbar_h: 36.0,
+    tabbar_h: 45.0,
+    toolbar_h: 42.0,
     header_h: 32.0,
     data_header_h: 44.0,
     content_head_h: 30.0,
-    querybar_h: 32.0,
-    row_h: 26.0,
+    querybar_h: 42.0,
+    row_h: 27.0,
     tree_row_h: 30.0,
     footer_h: 30.0,
     field_h: 26.0,
@@ -204,7 +200,6 @@ pub fn fs_type() -> f32 { m().fs_type * m().font_scale }
 pub fn fs_data() -> f32 { m().fs_data * m().font_scale }
 pub fn fs_aux() -> f32 { m().fs_aux * m().font_scale }
 pub fn tabbar_h() -> f32 { m().tabbar_h }
-pub fn appbar_h() -> f32 { m().appbar_h }
 pub fn toolbar_h() -> f32 { m().toolbar_h }
 /// 单行列头高度(结构页)。两行列头请用 [`data_header_h`]
 pub fn header_h() -> f32 { m().header_h }
@@ -277,85 +272,109 @@ pub struct Palette {
     pub sql_comment: Color32,
 }
 
-pub const DARK: Palette = Palette {
-    // CPUI 默认暗色(Zinc 灰阶):底色 → surface 两级表面,无色相偏移;强调/选中才带蓝。
-    // 官方 8 值:background 18181B / surface 1F1F23 / muted 27272A / border 2E2E33 /
-    // muted-fg A1A1AA / fg F4F4F5。官方只有"底色/surface"两级表面,这里的四级梯度是
-    // 在两级之间和之上插的档:底色 18181B → 外框/侧栏 1C1C20 → surface 1F1F23
-    // (输入框/弹层)→ 列头 232327。列头必须和正上方的工具栏、编辑器底色可区分
-    // (同色时刻头色带会和它们连成一片)
-    bg: Color32::from_rgb(0x18, 0x18, 0x1b),
-    panel: Color32::from_rgb(0x1c, 0x1c, 0x20),
-    chrome: Color32::from_rgb(0x1c, 0x1c, 0x20),
-    header: Color32::from_rgb(0x23, 0x23, 0x27),
-    elevated: Color32::from_rgb(0x1f, 0x1f, 0x23),
-    hover: Color32::from_rgb(0x27, 0x27, 0x2a),
-    border: Color32::from_rgb(0x2e, 0x2e, 0x33),
-    row_line: Color32::from_rgb(0x26, 0x26, 0x2a),
-    text: Color32::from_rgb(0xf4, 0xf4, 0xf5),
-    text2: Color32::from_rgb(0xa1, 0xa1, 0xaa),
-    muted: Color32::from_rgb(0x85, 0x85, 0x8e),
-    cell_text: Color32::from_rgb(0xf4, 0xf4, 0xf5),
-    null_text: Color32::from_rgb(0x85, 0x85, 0x8e),
-    accent: Color32::from_rgb(0x3b, 0x82, 0xf6),
-    orange: Color32::from_rgb(0xf5, 0x9e, 0x0b),
-    green: Color32::from_rgb(0x22, 0xc5, 0x5e),
-    red: Color32::from_rgb(0xef, 0x44, 0x44),
-    primary_bg: Color32::from_rgb(0x3b, 0x82, 0xf6),
+// 彩色暗色预设保留原有的强调色和文本色。
+const DARK_BASE: Palette = Palette {
+    bg: Color32::from_rgb(0x17, 0x1a, 0x22),
+    panel: Color32::from_rgb(0x13, 0x16, 0x1d),
+    chrome: Color32::from_rgb(0x13, 0x16, 0x1d),
+    header: Color32::from_rgb(0x1c, 0x20, 0x2a),
+    elevated: Color32::from_rgb(0x20, 0x25, 0x30),
+    hover: Color32::from_rgb(0x23, 0x29, 0x35),
+    border: Color32::from_rgb(0x31, 0x36, 0x43),
+    row_line: Color32::from_rgb(0x29, 0x2e, 0x3a),
+    text: Color32::from_rgb(0xe6, 0xe9, 0xf1),
+    text2: Color32::from_rgb(0xbd, 0xc5, 0xd6),
+    muted: Color32::from_rgb(0x96, 0x9f, 0xb4),
+    cell_text: Color32::from_rgb(0xe6, 0xe9, 0xf1),
+    null_text: Color32::from_rgb(0x89, 0x94, 0xaa),
+    accent: Color32::from_rgb(0xaf, 0xb6, 0xff),
+    orange: Color32::from_rgb(0xff, 0xa9, 0x52),
+    green: Color32::from_rgb(0x4e, 0xce, 0xa5),
+    red: Color32::from_rgb(0xff, 0x83, 0x8b),
+    primary_bg: Color32::from_rgb(0x56, 0x5c, 0xdf),
     primary_fg: Color32::WHITE,
-    // 行悬停 = 提亮(官方表格行悬停取 muted:底色上约 +6%)
     row_hover: Color32::from_rgba_premultiplied(14, 14, 14, 14),
-    // 选中行 = 强调色 14%/当前行 24% 预乘到底色上(官方表格/树的选中行)
-    active_row: Color32::from_rgb(0x20, 0x31, 0x50),
-    selected_row: Color32::from_rgb(0x1d, 0x27, 0x3a),
-    change_bg: Color32::from_rgb(0x12, 0x26, 0x1c),
-    change_fg: Color32::from_rgb(0x22, 0xc5, 0x5e),
-    dot_off: Color32::from_rgb(0x3f, 0x3f, 0x46),
-    stripe: Color32::from_rgb(0x1c, 0x1c, 0x1f),
-    input_bg: Color32::from_rgb(0x1f, 0x1f, 0x23),
+    active_row: Color32::from_rgb(0x2c, 0x34, 0x56),
+    selected_row: Color32::from_rgb(0x26, 0x2e, 0x47),
+    change_bg: Color32::from_rgb(0x39, 0x2e, 0x20),
+    change_fg: Color32::from_rgb(0xff, 0xb8, 0x59),
+    dot_off: Color32::from_rgb(0x80, 0x8b, 0xa2),
+    stripe: Color32::from_rgb(0x17, 0x1a, 0x22),
+    input_bg: Color32::from_rgb(0x20, 0x25, 0x30),
     overlay: Color32::from_black_alpha(153),
     shadow: Color32::from_black_alpha(180),
-    sql_keyword: Color32::from_rgb(0x7b, 0xa7, 0xff),
-    sql_string: Color32::from_rgb(0x5e, 0xea, 0xd4),
-    sql_number: Color32::from_rgb(0xfb, 0xbf, 0x24),
-    sql_comment: Color32::from_rgb(0x7d, 0x84, 0x8f),
+    sql_keyword: Color32::from_rgb(0xa7, 0xa7, 0xff),
+    sql_string: Color32::from_rgb(0x68, 0xd4, 0xb1),
+    sql_number: Color32::from_rgb(0xf4, 0xb4, 0x7b),
+    sql_comment: Color32::from_rgb(0x93, 0x9e, 0xb4),
+};
+
+/// 石墨灰。中性的工作区只在选中、焦点和主操作上使用蓝色。
+pub const DARK: Palette = Palette {
+    bg: Color32::from_rgb(0x1c, 0x1d, 0x1f),
+    panel: Color32::from_rgb(0x17, 0x18, 0x1a),
+    chrome: Color32::from_rgb(0x17, 0x18, 0x1a),
+    header: Color32::from_rgb(0x22, 0x23, 0x25),
+    elevated: Color32::from_rgb(0x28, 0x29, 0x2c),
+    hover: Color32::from_rgb(0x2c, 0x2d, 0x30),
+    border: Color32::from_rgb(0x34, 0x35, 0x38),
+    row_line: Color32::from_rgb(0x26, 0x27, 0x29),
+    text: Color32::from_rgb(0xe8, 0xe9, 0xeb),
+    text2: Color32::from_rgb(0xbf, 0xc1, 0xc5),
+    muted: Color32::from_rgb(0x98, 0x9b, 0xa2),
+    cell_text: Color32::from_rgb(0xdc, 0xdd, 0xdf),
+    null_text: Color32::from_rgb(0x92, 0x95, 0x9c),
+    accent: Color32::from_rgb(0x92, 0xbb, 0xeb),
+    primary_bg: Color32::from_rgb(0x36, 0x5e, 0x89),
+    active_row: Color32::from_rgb(0x29, 0x36, 0x45),
+    selected_row: Color32::from_rgb(0x2b, 0x2e, 0x32),
+    dot_off: Color32::from_rgb(0x72, 0x75, 0x7a),
+    stripe: Color32::from_rgb(0x1d, 0x1e, 0x20),
+    input_bg: Color32::from_rgb(0x24, 0x25, 0x28),
+    green: Color32::from_rgb(0x6e, 0xb8, 0xa1),
+    orange: Color32::from_rgb(0xe0, 0xa3, 0x65),
+    red: Color32::from_rgb(0xef, 0x8a, 0x87),
+    sql_keyword: Color32::from_rgb(0x96, 0xbc, 0xee),
+    sql_string: Color32::from_rgb(0x84, 0xc6, 0xac),
+    sql_number: Color32::from_rgb(0xe2, 0xad, 0x7e),
+    sql_comment: Color32::from_rgb(0x91, 0x96, 0x9f),
+    ..DARK_BASE
 };
 
 pub const LIGHT: Palette = Palette {
-    // CPUI 默认浅色(Zinc):白底 + 近灰侧栏/外框,边框 E4E4E7 一档到底
     bg: Color32::from_rgb(0xff, 0xff, 0xff),
-    panel: Color32::from_rgb(0xf4, 0xf4, 0xf5),
-    chrome: Color32::from_rgb(0xf4, 0xf4, 0xf5),
-    header: Color32::from_rgb(0xee, 0xee, 0xf0),
+    panel: Color32::from_rgb(0xf5, 0xf6, 0xfa),
+    chrome: Color32::from_rgb(0xf5, 0xf6, 0xfa),
+    header: Color32::from_rgb(0xf7, 0xf8, 0xfb),
     elevated: Color32::from_rgb(0xff, 0xff, 0xff),
-    hover: Color32::from_rgb(0xf4, 0xf4, 0xf5),
-    border: Color32::from_rgb(0xe4, 0xe4, 0xe7),
-    row_line: Color32::from_rgb(0xef, 0xef, 0xf1),
-    text: Color32::from_rgb(0x18, 0x18, 0x1b),
-    text2: Color32::from_rgb(0x71, 0x71, 0x7a),
-    muted: Color32::from_rgb(0x8e, 0x8e, 0x97),
-    cell_text: Color32::from_rgb(0x18, 0x18, 0x1b),
-    null_text: Color32::from_rgb(0xa1, 0xa1, 0xaa),
-    accent: Color32::from_rgb(0x25, 0x63, 0xeb),
-    orange: Color32::from_rgb(0xd9, 0x77, 0x06),
-    green: Color32::from_rgb(0x16, 0xa3, 0x4a),
-    red: Color32::from_rgb(0xdc, 0x26, 0x26),
-    primary_bg: Color32::from_rgb(0x25, 0x63, 0xeb),
+    hover: Color32::from_rgb(0xec, 0xef, 0xf6),
+    border: Color32::from_rgb(0xdf, 0xe3, 0xed),
+    row_line: Color32::from_rgb(0xe9, 0xec, 0xf3),
+    text: Color32::from_rgb(0x20, 0x25, 0x34),
+    text2: Color32::from_rgb(0x46, 0x4f, 0x64),
+    muted: Color32::from_rgb(0x64, 0x70, 0x87),
+    cell_text: Color32::from_rgb(0x20, 0x25, 0x34),
+    null_text: Color32::from_rgb(0x7b, 0x85, 0x9a),
+    accent: Color32::from_rgb(0x41, 0x49, 0xce),
+    orange: Color32::from_rgb(0xbc, 0x74, 0x1f),
+    green: Color32::from_rgb(0x15, 0x86, 0x67),
+    red: Color32::from_rgb(0xbd, 0x53, 0x58),
+    primary_bg: Color32::from_rgb(0x50, 0x56, 0xdc),
     primary_fg: Color32::WHITE,
     row_hover: Color32::from_rgba_premultiplied(0, 0, 0, 9),
-    active_row: Color32::from_rgb(0xcb, 0xda, 0xfa),
-    selected_row: Color32::from_rgb(0xe0, 0xe9, 0xfc),
-    change_bg: Color32::from_rgb(0xe9, 0xf8, 0xef),
-    change_fg: Color32::from_rgb(0x15, 0x80, 0x3d),
-    dot_off: Color32::from_rgb(0xc4, 0xc4, 0xcc),
-    stripe: Color32::from_rgb(0xfa, 0xfa, 0xfa),
+    active_row: Color32::from_rgb(0xe2, 0xe8, 0xff),
+    selected_row: Color32::from_rgb(0xf0, 0xf2, 0xf4),
+    change_bg: Color32::from_rgb(0xff, 0xf6, 0xe2),
+    change_fg: Color32::from_rgb(0x98, 0x59, 0x05),
+    dot_off: Color32::from_rgb(0x97, 0xa2, 0xb5),
+    stripe: Color32::from_rgb(0xff, 0xff, 0xff),
     input_bg: Color32::from_rgb(0xff, 0xff, 0xff),
     overlay: Color32::from_black_alpha(82),
     shadow: Color32::from_black_alpha(45),
-    sql_keyword: Color32::from_rgb(0x25, 0x63, 0xeb),
-    sql_string: Color32::from_rgb(0x0f, 0x76, 0x6e),
-    sql_number: Color32::from_rgb(0xc2, 0x41, 0x0c),
-    sql_comment: Color32::from_rgb(0x8a, 0x92, 0x9e),
+    sql_keyword: Color32::from_rgb(0x51, 0x56, 0xd6),
+    sql_string: Color32::from_rgb(0x08, 0x7f, 0x65),
+    sql_number: Color32::from_rgb(0xae, 0x62, 0x14),
+    sql_comment: Color32::from_rgb(0x70, 0x7e, 0x98),
 };
 
 /// 主题预设:每个 = 明暗基调 + 表面配色(文字/语义色随基底派生)。
@@ -381,7 +400,7 @@ const AMOLED: Palette = Palette {
     active_row: Color32::from_rgb(0x0e, 0x1a, 0x2a),
     selected_row: Color32::from_rgb(0x0c, 0x14, 0x20),
     change_bg: Color32::from_rgb(0x06, 0x1a, 0x10),
-    ..DARK
+    ..DARK_BASE
 };
 
 const JADE: Palette = Palette {
@@ -397,7 +416,7 @@ const JADE: Palette = Palette {
     active_row: Color32::from_rgb(0x12, 0x27, 0x1b),
     selected_row: Color32::from_rgb(0x0f, 0x1f, 0x16),
     change_bg: Color32::from_rgb(0x0f, 0x24, 0x18),
-    ..DARK
+    ..DARK_BASE
 };
 
 const OCEAN: Palette = Palette {
@@ -412,7 +431,7 @@ const OCEAN: Palette = Palette {
     stripe: Color32::from_rgb(0x0c, 0x11, 0x18),
     active_row: Color32::from_rgb(0x0e, 0x21, 0x30),
     selected_row: Color32::from_rgb(0x0c, 0x1a, 0x27),
-    ..DARK
+    ..DARK_BASE
 };
 
 const WINE: Palette = Palette {
@@ -427,7 +446,7 @@ const WINE: Palette = Palette {
     stripe: Color32::from_rgb(0x0e, 0x0a, 0x12),
     active_row: Color32::from_rgb(0x22, 0x15, 0x30),
     selected_row: Color32::from_rgb(0x1a, 0x11, 0x23),
-    ..DARK
+    ..DARK_BASE
 };
 
 const WARM_SAND: Palette = Palette {
@@ -495,7 +514,7 @@ static ACCENT_IDX: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsi
 /// 强调色板(与 dbclient 外观设置一致;index 0 = 默认)
 pub const ACCENTS: &[&str] = &["Indigo", "Violet", "Cyan", "Emerald", "Amber", "Rose"];
 const ACCENT_DARK: [Color32; 6] = [
-    Color32::from_rgb(0x8a, 0x8c, 0xfa),
+    DARK.accent,
     Color32::from_rgb(0xA7, 0x8B, 0xFA),
     Color32::from_rgb(0x4D, 0xD0, 0xE1),
     Color32::from_rgb(0x4E, 0xC9, 0x8A),
@@ -503,7 +522,7 @@ const ACCENT_DARK: [Color32; 6] = [
     Color32::from_rgb(0xF2, 0x77, 0x8C),
 ];
 const ACCENT_LIGHT: [Color32; 6] = [
-    Color32::from_rgb(0x5E, 0x5F, 0xE0),
+    LIGHT.accent,
     Color32::from_rgb(0x7C, 0x5C, 0xE0),
     Color32::from_rgb(0x08, 0x91, 0xB2),
     Color32::from_rgb(0x16, 0x80, 0x3F),
@@ -527,6 +546,11 @@ pub fn set_dark(dark: bool) {
     if cur != dark {
         set_preset(if dark { 0 } else { 1 });
     }
+}
+
+/// 石墨灰下隐藏静止控件的多余描边，其它预设保留原有外观。
+pub fn is_graphite() -> bool {
+    preset_idx() == 0
 }
 
 pub fn is_dark() -> bool {
@@ -1867,6 +1891,8 @@ fn input_with_icon(
         p.accent
     } else if ui.rect_contains_pointer(rect) {
         border_strong()
+    } else if card && is_graphite() {
+        p.input_bg
     } else {
         p.border
     };
@@ -1902,8 +1928,46 @@ pub fn select_from<'a>(
     options: impl Iterator<Item = (&'a str, &'a str)> + Clone,
     width: f32,
 ) -> Option<String> {
-    let p = c();
+    let shown = options
+        .clone()
+        .find(|(val, _)| *val == selected)
+        .map(|(_, label)| label)
+        .unwrap_or(selected);
     let popup_id = egui::Id::new(id).with("popup");
+    let resp = select_trigger(ui, popup_id, (!selected.is_empty()).then_some(shown), width, None);
+    let mut picked = None;
+    if ui.memory(|m| m.is_popup_open(popup_id)) {
+        let _area_out = egui::popup_below_widget(
+            ui,
+            popup_id,
+            &resp,
+            egui::PopupCloseBehavior::CloseOnClick,
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (val, label) in options {
+                    let is_sel = val == selected;
+                    // 菜单项平铺样式(此前是带底的 egui::Button,和右键菜单两张皮)
+                    let b = menu_item_ex(ui, label, is_sel, false, true);
+                    if b.clicked() {
+                        picked = Some(val.to_owned());
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                }
+            },
+        );
+    }
+    picked
+}
+
+/// 标准下拉框的触发按钮。自定义弹层可以在值前绘制 16pt 图标。
+pub fn select_trigger(
+    ui: &mut egui::Ui,
+    popup_id: egui::Id,
+    shown: Option<&str>,
+    width: f32,
+    leading: Option<&dyn Fn(&egui::Painter, egui::Pos2)>,
+) -> egui::Response {
+    let p = c();
     let opened = ui.memory(|m| m.is_popup_open(popup_id));
     // 与表单输入框同高(field_h):此前 30,和并排的输入框/按钮差一截
     let h = field_h();
@@ -1925,18 +1989,19 @@ pub fn select_from<'a>(
         Stroke::new(1.0, edge),
         egui::StrokeKind::Inside,
     );
-    let shown = options
-        .clone()
-        .find(|(val, _)| *val == selected)
-        .map(|(_, label)| label)
-        .unwrap_or(selected);
     // 值为空(尚未选择):显示占位提示,不留一个空框让人猜。
     // 长连接名/库名不能画进右侧箭头:单行省略并留出箭头区(超宽时悬停看全名)。
-    let placeholder = selected.is_empty();
-    let max_text_w = (rect.width() - 12.0 - 26.0).max(12.0);
+    let placeholder = shown.is_none();
+    let shown = shown.unwrap_or_else(|| crate::t!("Select…", "请选择…"));
+    let mut text_x = rect.left() + 12.0;
+    if let Some(paint) = leading {
+        paint(painter, egui::pos2(text_x + 8.0, rect.center().y));
+        text_x += 24.0;
+    }
+    let max_text_w = (rect.right() - text_x - 26.0).max(12.0);
     let text_g = crate::icons::text_galley(
         painter,
-        if placeholder { crate::t!("Select…", "请选择…") } else { shown },
+        shown,
         egui::FontId::proportional(fs_px(13.0)),
         Color32::PLACEHOLDER,
         max_text_w,
@@ -1944,7 +2009,7 @@ pub fn select_from<'a>(
     // 真被省略号截掉才挂全名提示(按排版结果判定,不按字数估宽)
     let elided = !placeholder && crate::icons::text_galley_elided(&text_g, shown);
     painter.galley(
-        egui::pos2(rect.left() + 12.0, rect.center().y - text_g.size().y / 2.0),
+        egui::pos2(text_x, rect.center().y - text_g.size().y / 2.0),
         text_g,
         if placeholder { p.muted } else { p.text },
     );
@@ -1968,41 +2033,8 @@ pub fn select_from<'a>(
     }
     // 闭合的下拉框也要有可访问身份:此前整个控件没写 widget_info,读屏器看不见
     // 它的名称与当前值,kittest 也查不到——只能靠强开弹层绕过
-    resp.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::ComboBox,
-            true,
-            if placeholder {
-                crate::t!("Select…", "请选择…")
-            } else {
-                shown
-            },
-        )
-    });
-
-    let mut picked = None;
-    if opened {
-        let _area_out = egui::popup_below_widget(
-            ui,
-            popup_id,
-            &resp,
-            egui::PopupCloseBehavior::CloseOnClick,
-            |ui| {
-                ui.set_min_width(width);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for (val, label) in options {
-                    let is_sel = val == selected;
-                    // 菜单项平铺样式(此前是带底的 egui::Button,和右键菜单两张皮)
-                    let b = menu_item_ex(ui, label, is_sel, false, true);
-                    if b.clicked() {
-                        picked = Some(val.to_owned());
-                        ui.memory_mut(|m| m.close_popup());
-                    }
-                }
-            },
-        );
-    }
-    picked
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, shown));
+    resp
 }
 
 // ---------------------------------------------------------------- 控制台面板
@@ -2355,14 +2387,14 @@ mod tests {
     fn density_switch_and_font_scale() {
         set_density(0);
         assert_eq!(density_idx(), 0);
-        assert!((row_h() - 30.0).abs() < 1e-6);
+        assert!((row_h() - 34.0).abs() < 1e-6);
         assert!((fs_px(12.0) - 12.0).abs() < 1e-6, "标准档不缩放");
         assert!((fs_aux() - 11.0).abs() < 1e-6);
         assert!((bold(13.0).size - 13.0).abs() < 1e-6);
 
         set_density(1);
         assert_eq!(density_idx(), 1);
-        assert!((row_h() - 26.0).abs() < 1e-6, "紧凑档行高 26");
+        assert!((row_h() - 27.0).abs() < 1e-6, "紧凑档行高 27");
         assert!((data_header_h() - 44.0).abs() < 1e-6);
         assert!((fs_px(12.0) - 12.0 * 0.94).abs() < 1e-3, "紧凑档字号整体缩放");
         assert!((fs_aux() - 11.0 * 0.94).abs() < 1e-3, "字号槽同样走缩放");

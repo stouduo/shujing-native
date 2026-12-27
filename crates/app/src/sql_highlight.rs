@@ -109,13 +109,26 @@ pub fn highlight(sql: &str) -> LayoutJob {
         text: sql.to_owned(),
         ..Default::default()
     };
-    let font = theme::mono(12.0);
+    let font = theme::mono(14.0);
     let colors = theme::c();
     let mut rest = sql;
     while !rest.is_empty() {
         let (token, next) = next_token(rest);
         let end = sql.len() - next.len();
-        let color = token_color(token, &colors);
+        let color = if token.len() <= 8
+            && next.starts_with('(')
+            && ["COUNT", "SUM", "AVG", "MIN", "MAX", "ROUND", "COALESCE"]
+                .iter()
+                .any(|name| token.eq_ignore_ascii_case(name))
+        {
+            if theme::is_dark() {
+                egui::Color32::from_rgb(215, 169, 248)
+            } else {
+                egui::Color32::from_rgb(134, 82, 191)
+            }
+        } else {
+            token_color(token, &colors)
+        };
         if let Some(last) = job.sections.last_mut() {
             if token.as_bytes()[0].is_ascii_whitespace() || last.format.color == color {
                 last.byte_range.end = end;
@@ -126,7 +139,10 @@ pub fn highlight(sql: &str) -> LayoutJob {
         job.sections.push(egui::text::LayoutSection {
             leading_space: 0.0,
             byte_range: sql.len() - rest.len()..end,
-            format: egui::TextFormat::simple(font.clone(), color),
+            format: egui::TextFormat {
+                line_height: Some(theme::fs_px(23.)),
+                ..egui::TextFormat::simple(font.clone(), color)
+            },
         });
         rest = next;
     }

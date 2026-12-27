@@ -13,11 +13,6 @@ use std::sync::{Arc, Mutex};
 /// 主题是全局状态;测试并行执行会互相覆盖,渲染全部串行化
 pub(crate) static RENDER_LOCK: Mutex<()> = Mutex::new(());
 
-/// 走真实 eframe::App::update 路径的测试:顶部应用工具栏把其下所有内容下推的高度。
-/// 这些测试里的点击坐标一律写成"原逻辑坐标 + CHROME_TOP"(弹窗居中、不随面板移动的除外);
-/// draw_app 夹具不含工具栏,走它的测试不加
-const CHROME_TOP: f32 = crate::appbar::BAR_H;
-
 fn render(name: &str, w: f32, h: f32, dark: bool, draw: impl FnMut(&egui::Context) + 'static) {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     render_locked(name, w, h, dark, draw);
@@ -148,7 +143,8 @@ fn test_app(tabs: Vec<Tab>, active_tab: usize) -> ShujingApp {
     };
     let conn2 = shujing_core::ConnInfo {
         id: "c2".into(),
-        name: "本地".into(),
+        // 连接名现在也会读给辅助功能，英文界面的测试数据与该语言一致。
+        name: ui_kit::t!("Local SQLite", "本地").into(),
         db_type: shujing_core::DbType::Sqlite,
         host: None,
         port: None,
@@ -216,6 +212,7 @@ fn test_app(tabs: Vec<Tab>, active_tab: usize) -> ShujingApp {
         .collect();
     let tree = ConnTree {
         online: true,
+        collapsed: false,
         version: "8.0.36".into(),
         databases: vec!["dramato".into(), "archive".into(), "comic".into()],
         expanded_db: Some("dramato".into()),
@@ -262,7 +259,6 @@ fn test_app(tabs: Vec<Tab>, active_tab: usize) -> ShujingApp {
         auto_backup_queue: Vec::new(),
         auto_backup_running: false,
         toolbox: Default::default(),
-        toolbox_open: false,
         last_table_id: None,
         plugin_manager_open: false,
         plugin_drivers_cache: None,
@@ -645,11 +641,7 @@ fn render_full_light() {
     });
 }
 
-/// 真实整帧:顶部应用工具栏 + 侧栏 + 标签栏 + 内容。其余"全窗口"快照为了让测试坐标
-/// 不随工具栏变而不画它(坐标按"原逻辑坐标 + CHROME_TOP"写),和用户实际看到的差一排——
-/// 审视觉、做前后对比以这组为准
 fn draw_shell(app: &mut ShujingApp, ctx: &egui::Context) {
-    app.draw_app_toolbar(ctx);
     draw_app(app, ctx);
 }
 
@@ -746,7 +738,6 @@ fn render_shell_empty() {
     let app = std::cell::RefCell::new(test_app(vec![], 0));
     render("shell_empty", 1440.0, 900.0, true, move |ctx| {
         let mut b = app.borrow_mut();
-        b.draw_app_toolbar(ctx);
         draw_app(&mut b, ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(crate::theme::c().bg))
@@ -2117,7 +2108,7 @@ fn render_designer_create() {
 /// 回归:新建模式删除中间列曾因 for-range 上限定死而越界 panic
 /// 删除按钮逻辑坐标(从 designer_create.png 校准,1200×700 视口)
 const DESIGNER_DEL_X: f32 = 1134.0;
-const DESIGNER_DEL_Y0: f32 = 140.0;
+const DESIGNER_DEL_Y0: f32 = 162.0;
 #[test]
 fn designer_delete_column_no_panic() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -2767,7 +2758,7 @@ fn filter_bar_clicks_work() {
     // 从截图核对的实际逻辑坐标:操作符下拉 ≈ (440, 175)。
     // 表页头部现为两行(标签栏 38 + 内容头 34 + 查询栏 36 = 108),筛选栏比旧的单行
     // 工具条布局整体下移 26pt,下面的弹层/选项坐标同步 +26
-    click(&mut harness, egui::pos2(440.0, 141.0));
+    click(&mut harness, egui::pos2(450.0, 166.0));
     harness.step();
     let out = harness.output().clone();
     let popup_rect = egui::Rect::from_min_size(egui::pos2(399.0, 162.0), egui::vec2(96.0, 250.0));
@@ -2778,7 +2769,7 @@ fn filter_bar_clicks_work() {
         .count();
     eprintln!("[popup-shapes] {popup_shapes}");
     // 弹层选项第一项(= )在按钮下方 ~30px;第二项(!=)≈ +28
-    click(&mut harness, egui::pos2(440.0, 197.0));
+    click(&mut harness, egui::pos2(450.0, 222.0));
     let b = harness.state();
     let conds_op = b.borrow().tabs[2]
         .table_data()
@@ -2818,9 +2809,7 @@ fn where_chip_toggles_filter_bar() {
     let _ = std::fs::create_dir_all("/tmp/shujing_ui");
     img.save("/tmp/shujing_ui/where_chip.png")
         .expect("保存 PNG 失败");
-    // 查询栏 WHERE 芯片(取代了旧的"高级筛选"按钮):芯片紧贴查询栏左侧,
-    // x = 侧栏 220 + 边距 14 + 芯片宽 76 / 2 ≈ 272;y = 标签栏 38 + 查询栏 36 / 2 = 56(批次131:内容头行删除)
-    let pos = egui::pos2(272.0, 56.0);
+    let pos = node_rect(&harness.get_by_label("筛选")).center();
     harness.input_mut().events.push(egui::Event::PointerMoved(pos));
     harness.step();
     harness.input_mut().events.push(egui::Event::PointerButton {
@@ -2850,121 +2839,56 @@ fn where_chip_toggles_filter_bar() {
 #[test]
 fn appbar_buttons_open_modals() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut app = full_app("role");
-    app.conn_modal = None;
-    app.settings_open = false;
-    let cell = std::cell::RefCell::new(app);
-    let setup_done = std::cell::Cell::new(false);
-    let mut harness = egui_kittest::Harness::builder()
-        .with_size(egui::vec2(1200.0, 700.0))
-        .with_pixels_per_point(2.0)
-        .build_state(
-            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
-                if !setup_done.get() {
-                    setup_done.set(true);
-                    ShujingApp::apply_fonts(ctx);
-                    crate::theme::set_dark(true);
-                    crate::theme::apply(ctx);
-                    return;
-                }
-                let mut b = app.borrow_mut();
-                b.draw_app_toolbar(ctx);
-            },
-            cell,
-        );
-    harness.run_steps(6);
-    let img = harness.render().expect("render 失败");
+    let mut h = workspace::shell_harness(full_app("role"));
     let _ = std::fs::create_dir_all("/tmp/shujing_ui");
-    img.save("/tmp/shujing_ui/appbar.png")
-        .expect("保存 PNG 失败");
-    let tap = |h: &mut egui_kittest::Harness<std::cell::RefCell<ShujingApp>>, pos: egui::Pos2| {
-        h.input_mut().events.push(egui::Event::PointerMoved(pos));
-        h.step();
-        h.input_mut().events.push(egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: Default::default(),
-        });
-        h.step();
-        h.input_mut().events.push(egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: Default::default(),
-        });
-        h.step();
-        h.step();
-    };
-    // 工具栏高 40:按钮中心 y = 20。「新建连接」是应用名(62) + 间距后的第一个按钮;
-    // 齿轮在最右(右边距 12 + 按钮半宽 14)
-    tap(&mut harness, egui::pos2(146.0, 20.0));
-    assert!(
-        harness.state().borrow().conn_modal.is_some(),
-        "点击「新建连接」应打开连接弹窗"
-    );
-    harness.state().borrow_mut().conn_modal = None;
-    tap(&mut harness, egui::pos2(1174.0, 20.0));
-    assert!(
-        harness.state().borrow().settings_open,
-        "点击齿轮应打开设置(此前设置只能从表页 ··· 菜单进)"
-    );
+    h.render()
+        .unwrap()
+        .save("/tmp/shujing_ui/appbar.png")
+        .unwrap();
+    h.get_by_label("新建连接").simulate_click();
+    h.run_steps(3);
+    assert!(h.state().conn_modal.is_some());
+    h.state_mut().conn_modal = None;
+    h.run_steps(4);
+    h.get_by_label("设置").simulate_click();
+    h.run_steps(4);
+    h.get_by_label("全部设置…").simulate_click();
+    h.run_steps(3);
+    assert!(h.state().settings_open);
 }
 
-/// 顶栏按钮逐个对动作码:工具箱开工具箱标签、外观按钮请求切主题。此前工具箱
-/// 按钮在循环里发序号 6,分发表里 6 = 切主题、工具箱 = 12 而没人发 12——
-/// 点工具箱切了主题、工具箱永远打不开,四个版本没人发现(只测了标签 UI 没测入口)。
-/// 这条把「每个顶栏按钮点下去发生什么」全部钉住,新按钮加进来必须同时改这里
 #[test]
 fn appbar_buttons_dispatch_right_actions() {
-    use egui_kittest::kittest::Queryable as _;
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let cell = std::cell::RefCell::new(full_app("role"));
-    let setup_done = std::cell::Cell::new(false);
-    let mut h = egui_kittest::Harness::builder()
-        .with_size(egui::vec2(1200.0, 700.0))
-        .with_pixels_per_point(2.0)
-        .build_state(
-            move |ctx, app: &mut std::cell::RefCell<ShujingApp>| {
-                if !setup_done.get() {
-                    setup_done.set(true);
-                    ShujingApp::apply_fonts(ctx);
-                    crate::theme::set_dark(true);
-                    crate::theme::apply(ctx);
-                    return;
-                }
-                let mut b = app.borrow_mut();
-                b.draw_app_toolbar(ctx);
-            },
-            cell,
-        );
-    h.run_steps(6);
-
-    // 顶栏不再有工具箱按钮(批次128:唯一入口在侧栏「链接」上方)——防止它回来
-    assert!(
-        h.query_by_label("工具箱").is_none(),
-        "顶栏不应再有工具箱按钮"
-    );
-
-    // 外观切换 → 请求切主题,不开任何东西
-    let dark_before = crate::theme::is_dark();
-    h.get_by_label("切换深浅外观").simulate_click();
-    h.run_steps(3);
-    let st = h.state().borrow();
-    assert!(st.theme_toggle_requested, "点外观按钮应请求切主题");
-    assert_eq!(st.tabs.len(), 3, "点外观按钮不该新开标签");
-    drop(st);
-    h.state().borrow_mut().theme_toggle_requested = false;
-    let _ = dark_before;
-
-    // 设置 → 开设置弹窗
+    let mut h = workspace::shell_harness(full_app("role"));
+    let n = h.state().tabs.len();
+    let toggle = if crate::theme::is_dark() {
+        "切换浅色模式"
+    } else {
+        "切换深色模式"
+    };
+    assert!(h.query_by_label(toggle).is_none());
     h.get_by_label("设置").simulate_click();
-    h.run_steps(3);
-    assert!(h.state().borrow().settings_open, "点齿轮应打开设置");
+    h.run_steps(4);
+    assert!(h.query_by_label(toggle).is_some());
+    h.get_by_label("管理").simulate_click();
+    h.run_steps(4);
+    for name in [
+        "数据传输…",
+        "数据对比…",
+        "结构对比…",
+        "插件管理",
+        "键盘快捷键…",
+    ] {
+        assert!(h.query_by_label(name).is_some(), "缺失 {name}");
+    }
+    h.get_by_label("插件管理").simulate_click();
+    h.run_steps(4);
+    assert!(h.state().plugin_manager_open);
+    assert_eq!(h.state().tabs.len(), n);
 }
 
-/// 工具箱是侧栏常驻树(批次131):每个工具是右侧独立标签——同一工具再点 = 激活
-/// 已有标签,不同工具并存;标签不入会话
+/// 每个开发工具独立开标签，再次使用激活已有标签。
 #[test]
 fn toolbox_tools_are_tabs() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -3035,17 +2959,17 @@ fn entry_points_are_unique() {
         );
     h.run_steps(6);
 
-    // 顶栏「更多」:只有连接的导入导出;设置由右侧齿轮进
-    open_menu(&mut h, "更多");
+    // 「管理」保留连接导入导出和快捷键，设置从右上角进入
+    open_menu(&mut h, "管理");
     for keep in [
         "键盘快捷键…",
         "导入连接(DBeaver/Navicat)…",
         "导出连接(加密备份)…",
         "导入连接(加密备份)…",
     ] {
-        assert!(has(&h, keep), "「更多」应保留:{keep}");
+        assert!(has(&h, keep), "「管理」应保留 {keep}");
     }
-    assert!(!has(&h, "设置…"), "「更多」里不该再有设置(右侧齿轮是唯一入口)");
+    assert!(!has(&h, "设置…"), "「管理」不应重复显示设置");
     key_once(&mut h, egui::Key::Escape, plain);
     assert!(!has(&h, "导入连接(DBeaver/Navicat)…"), "Esc 应关掉菜单");
 
@@ -3067,10 +2991,10 @@ fn entry_points_are_unique() {
     ] {
         assert!(!has(&h, gone), "表页 ··· 不该再有:{gone}(别处已有唯一入口)");
     }
-    // 与顶栏按钮同名的两项:菜单开着时全窗口也只能各有一个(就是顶栏那个)
+    // 对比属于管理菜单，表格菜单不提供重复入口。
     for dup in ["数据对比…", "结构对比…"] {
         let n = h.query_all_by_label(dup).count();
-        assert_eq!(n, 1, "「{dup}」应只有顶栏这一个入口,实际找到 {n} 个");
+        assert_eq!(n, 0, "「{dup}」不应出现在表格菜单里");
     }
     key_once(&mut h, egui::Key::Escape, plain);
 
@@ -3083,6 +3007,7 @@ fn entry_points_are_unique() {
 
     // 顶栏的传输/对比带上当前标签的表:表页 ··· 里的重复入口删掉后,预选表的便利不丢
     {
+        open_menu(&mut h, "管理");
         h.get_by_label("数据传输…").simulate_click();
     }
     h.run_steps(3);
@@ -4428,6 +4353,8 @@ fn diff_entry_gates_and_target_lists() {
             ("结构对比…", "schema_diff"),
         ] {
             h.state().borrow_mut().error_toast = None;
+            h.get_by_label("管理").simulate_click();
+            h.run_steps(3);
             {
                 h.get_by_label(label).simulate_click();
             }
@@ -4520,7 +4447,7 @@ fn diff_entry_gates_and_target_lists() {
 }
 
 /// 键盘快捷键速查是独立弹窗(用户要求:不放在设置里)。入口:顶栏
-/// 「更多 → 键盘快捷键…」与 ⌘⇧/;设置弹窗里不再有速查表。
+/// 「管理 → 键盘快捷键…」与 ⌘⇧/;设置弹窗里不再有速查表。
 /// (本测试覆盖菜单路径;⌘⇧/ 见 shortcuts_modal_toggles_with_keyboard)
 #[test]
 fn shortcuts_modal_is_standalone() {
@@ -4568,9 +4495,9 @@ fn shortcuts_modal_is_standalone() {
     h.state().borrow_mut().settings_open = false;
     h.run_steps(2);
 
-    // 顶栏「更多 → 键盘快捷键…」
+    // 顶栏「管理 → 键盘快捷键…」
     {
-        h.get_by_label("更多").simulate_click();
+        h.get_by_label("管理").simulate_click();
     }
     h.run_steps(3);
     assert!(has(&h, "键盘快捷键…"), "「更多」菜单应有速查入口");
@@ -5191,8 +5118,8 @@ fn query_grid_frozen_columns_pin() {
             let img = h.render().expect("render");
             let raw = img.as_raw();
             let width = img.width() as usize;
-            // 逻辑 (250..360, 460..700) → 物理 ×2:冻结区内、分界线(≈x381)左侧、表头下、滚动条上
-            let (x0, x1, y0, y1) = (250usize * 2, 360usize * 2, 460usize * 2, 700usize * 2);
+            // 逻辑 (120..290, 460..700) → 物理 ×2:结果表格从窗口左缘开始，取首列内部、表头下、滚动条上
+            let (x0, x1, y0, y1) = (120usize * 2, 290usize * 2, 460usize * 2, 700usize * 2);
             let mut out = Vec::with_capacity((x1 - x0) * (y1 - y0) * 4);
             for y in y0..y1 {
                 let base = y * width * 4;
@@ -5656,10 +5583,11 @@ fn tab_overflow_click_close_context_menu_work() {
         "溢出标签栏中带手抖点击也应激活 tab"
     );
 
-    // 点第 1 个标签的 ×(标题宽度实测右缘≈394.7,× 中心≈378.7)
+    let title = harness.state().borrow().tabs[0].title.clone();
+    let r = node_rect(&harness.get_by_label(&format!("标签 · {title}")));
     click(
         &mut harness,
-        egui::pos2(378.7, 14.0),
+        egui::pos2(r.right() - 16., r.center().y),
         egui::PointerButton::Primary,
         0.0,
     );
@@ -5719,7 +5647,7 @@ fn grid_wheel_scroll_settles_fast() {
     harness
         .input_mut()
         .events
-        .push(egui::Event::PointerMoved(egui::pos2(600.0, 380.0 + CHROME_TOP)));
+        .push(egui::Event::PointerMoved(egui::pos2(600.0, 380.0)));
     harness.step();
     let before = off();
     harness.input_mut().events.push(egui::Event::MouseWheel {
@@ -5778,7 +5706,7 @@ fn tabbar_wheel_scroll_settles_fast() {
     harness
         .input_mut()
         .events
-        .push(egui::Event::PointerMoved(egui::pos2(500.0, 14.0 + CHROME_TOP)));
+        .push(egui::Event::PointerMoved(egui::pos2(500.0, 14.0)));
     harness.step();
     let before = off();
     // 一格大步进滚轮(负向=滚进溢出区;Point |120| ≥ 8 → egui 归入
@@ -5838,27 +5766,12 @@ fn tabbar_autoscroll_is_instant() {
     harness.run_steps(8);
     let off =
         || f32::from_bits(table_view::TABBAR_OFFSET_X.load(std::sync::atomic::Ordering::Relaxed));
-    // 激活远端标签(x=800 实测命中溢出区)→ 触发 scroll_to_rect
-    harness
-        .input_mut()
-        .events
-        .push(egui::Event::PointerMoved(egui::pos2(800.0, 14.0 + CHROME_TOP)));
-    harness.step();
-    harness.input_mut().events.push(egui::Event::PointerButton {
-        pos: egui::pos2(800.0, 14.0 + CHROME_TOP),
-        button: egui::PointerButton::Primary,
-        pressed: true,
-        modifiers: Default::default(),
-    });
-    harness.step();
-    harness.input_mut().events.push(egui::Event::PointerButton {
-        pos: egui::pos2(800.0, 14.0 + CHROME_TOP),
-        button: egui::PointerButton::Primary,
-        pressed: false,
-        modifiers: Default::default(),
-    });
-    harness.step();
-    assert!(harness.state().active_tab >= 3, "前置:应激活了溢出区的标签");
+    // 通过实际的溢出菜单选末项，避免工具栏宽度变化导致固定坐标点中按钮。
+    harness.get_by_label("全部标签").simulate_click();
+    harness.run_steps(4);
+    let last_item = node_rect(&harness.get_by_label("溢出标签 7"));
+    click_at(&mut harness, last_item.center());
+    assert_eq!(harness.state().active_tab, 10, "应激活最后的标签");
     // 随后 12 帧:自动滚入产生的偏移变化帧数必须 ≤3(瞬跳=1-2 帧;动画=6-18 帧)
     let mut drift_frames = 0;
     let mut last = off();
@@ -5870,6 +5783,7 @@ fn tabbar_autoscroll_is_instant() {
         }
         last = cur;
     }
+    assert!(off() > 100.0, "激活的标签必须滚入视口");
     assert!(
         drift_frames <= 3,
         "激活标签自动滚入必须瞬跳(实际漂移 {drift_frames} 帧)—— \
@@ -5909,7 +5823,7 @@ fn tabbar_overflow_shows_no_scrollbar() {
     // ~320px × 6 行)
     let stray = |img: &image::RgbaImage| -> usize {
         let ppp = 2.0f32;
-        let bar_bottom = CHROME_TOP + ui_kit::theme::tabbar_h() - 1.0;
+        let bar_bottom = ui_kit::theme::tabbar_h() - 1.0;
         let bg = crate::theme::c().chrome;
         let mut n = 0;
         for y in ((bar_bottom - 6.0) * ppp) as u32..((bar_bottom - 2.0) * ppp) as u32 {
@@ -5929,7 +5843,7 @@ fn tabbar_overflow_shows_no_scrollbar() {
     harness
         .input_mut()
         .events
-        .push(egui::Event::PointerMoved(egui::pos2(600.0, CHROME_TOP + 2.0)));
+        .push(egui::Event::PointerMoved(egui::pos2(600.0, 2.0)));
     harness.run_steps(20);
     let hovered = stray(&harness.render().expect("render 失败"));
     let _ = std::fs::create_dir_all("/tmp/shujing_ui");
@@ -5946,7 +5860,7 @@ fn tabbar_overflow_shows_no_scrollbar() {
     harness
         .input_mut()
         .events
-        .push(egui::Event::PointerMoved(egui::pos2(500.0, 19.0 + CHROME_TOP)));
+        .push(egui::Event::PointerMoved(egui::pos2(500.0, 19.0)));
     harness.step();
     let before = off();
     harness.input_mut().events.push(egui::Event::MouseWheel {
@@ -6178,17 +6092,17 @@ fn tab_close_button_works() {
         harness
             .input_mut()
             .events
-            .push(egui::Event::PointerMoved(egui::pos2(x, 14.0 + CHROME_TOP)));
+            .push(egui::Event::PointerMoved(egui::pos2(x, 14.0)));
         harness.step();
         harness.input_mut().events.push(egui::Event::PointerButton {
-            pos: egui::pos2(x, 14.0 + CHROME_TOP),
+            pos: egui::pos2(x, 14.0),
             button: egui::PointerButton::Primary,
             pressed: true,
             modifiers: Default::default(),
         });
         harness.step();
         harness.input_mut().events.push(egui::Event::PointerButton {
-            pos: egui::pos2(x, 14.0 + CHROME_TOP),
+            pos: egui::pos2(x, 14.0),
             button: egui::PointerButton::Primary,
             pressed: false,
             modifiers: Default::default(),
@@ -6429,7 +6343,7 @@ fn activating_visible_tab_does_not_scroll_strip() {
     harness
         .input_mut()
         .events
-        .push(egui::Event::PointerMoved(egui::pos2(500.0, 19.0 + CHROME_TOP)));
+        .push(egui::Event::PointerMoved(egui::pos2(500.0, 19.0)));
     harness.step();
     harness.input_mut().events.push(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
@@ -6444,17 +6358,17 @@ fn activating_visible_tab_does_not_scroll_strip() {
     harness
         .input_mut()
         .events
-        .push(egui::Event::PointerMoved(egui::pos2(450.0, 19.0 + CHROME_TOP)));
+        .push(egui::Event::PointerMoved(egui::pos2(450.0, 19.0)));
     harness.step();
     harness.input_mut().events.push(egui::Event::PointerButton {
-        pos: egui::pos2(450.0, 19.0 + CHROME_TOP),
+        pos: egui::pos2(450.0, 19.0),
         button: egui::PointerButton::Primary,
         pressed: true,
         modifiers: Default::default(),
     });
     harness.step();
     harness.input_mut().events.push(egui::Event::PointerButton {
-        pos: egui::pos2(450.0, 19.0 + CHROME_TOP),
+        pos: egui::pos2(450.0, 19.0),
         button: egui::PointerButton::Primary,
         pressed: false,
         modifiers: Default::default(),
@@ -6523,17 +6437,19 @@ fn tab_click_realistic_timing_patterns() {
     let active = |h: &egui_kittest::Harness<ShujingApp>| h.state().active_tab;
     let reset = |h: &mut egui_kittest::Harness<ShujingApp>| {
         // 切回 tab1(点 tab1 标题中部,稳妥坐标)
-        h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(450.0, 19.0 + CHROME_TOP)));
+        h.input_mut()
+            .events
+            .push(egui::Event::PointerMoved(egui::pos2(450.0, 19.0)));
         h.step();
         h.input_mut().events.push(egui::Event::PointerButton {
-            pos: egui::pos2(450.0, 19.0 + CHROME_TOP),
+            pos: egui::pos2(450.0, 19.0),
             button: egui::PointerButton::Primary,
             pressed: true,
             modifiers: Default::default(),
         });
         h.step();
         h.input_mut().events.push(egui::Event::PointerButton {
-            pos: egui::pos2(450.0, 19.0 + CHROME_TOP),
+            pos: egui::pos2(450.0, 19.0),
             button: egui::PointerButton::Primary,
             pressed: false,
             modifiers: Default::default(),
@@ -6542,7 +6458,7 @@ fn tab_click_realistic_timing_patterns() {
         h.step();
     };
     // tab0 标题坐标(此前多个测试校准过 (300,19) 有效命中 tab0)
-    let (x, y) = (300.0, 19.0 + CHROME_TOP);
+    let (x, y) = (300.0, 19.0);
 
     // 形态1:按下与松开合并进同一帧(快点)
     reset(&mut harness);
@@ -6613,17 +6529,20 @@ fn tab_click_realistic_timing_patterns() {
     assert_eq!(active(&harness), 0, "移动与松开同帧(8px 手抖)应激活");
 
     // 形态4:松开后紧接下一帧立即再点(快速连点第二次)
-    harness.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(450.0, 19.0 + CHROME_TOP)));
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(egui::pos2(450.0, 19.0)));
     harness.step();
     harness.input_mut().events.push(egui::Event::PointerButton {
-        pos: egui::pos2(450.0, 19.0 + CHROME_TOP),
+        pos: egui::pos2(450.0, 19.0),
         button: egui::PointerButton::Primary,
         pressed: true,
         modifiers: Default::default(),
     });
     harness.step();
     harness.input_mut().events.push(egui::Event::PointerButton {
-        pos: egui::pos2(450.0, 19.0 + CHROME_TOP),
+        pos: egui::pos2(450.0, 19.0),
         button: egui::PointerButton::Primary,
         pressed: false,
         modifiers: Default::default(),
@@ -6779,7 +6698,7 @@ fn tab_click_survives_wobble_and_no_phantom_swap() {
 
     // 场景 1:40px 手抖点击 tab0(松开位移 28px,超出 egui 20px 与手势 24px 双阈值)
     // → 应激活,标签顺序不变
-    wobble_click(&mut harness, 300.0, 19.0 + CHROME_TOP, 40.0);
+    wobble_click(&mut harness, 300.0, 19.0, 40.0);
     assert_eq!(
         harness.state().active_tab, 0,
         "30px 手抖的点击应照常激活标签(egui 20px 阈值过严,手势层须放宽)"
@@ -6787,7 +6706,7 @@ fn tab_click_survives_wobble_and_no_phantom_swap() {
     assert_eq!(titles(&harness), before, "手抖点击不得触发换位");
 
     // 场景 2:紧接着 25px 手抖再点 tab0 → 不得因残留累计触发换位/失灵
-    wobble_click(&mut harness, 300.0, 19.0 + CHROME_TOP, 25.0);
+    wobble_click(&mut harness, 300.0, 19.0, 25.0);
     assert_eq!(
         harness.state().active_tab, 0,
         "第二次手抖点击应照常激活"
@@ -6800,7 +6719,7 @@ fn tab_click_survives_wobble_and_no_phantom_swap() {
     // 场景 3:无溢出时低带点击(tab 底缘上 3px = y35,在 × 区 y≤32.5 之外)带 12px
     // 手抖 → 应激活 tab1;不得误触右侧 × 关闭区(× 为 22×22 居中矩形),不得换位
     // 标签条紧贴顶栏下缘(条顶 0)、标签高 TABBAR_H-1:底缘上 3px = 34,在 × 区(居中 22 高,7.5~29.5)之外
-    let low_y = CHROME_TOP + (ui_kit::theme::tabbar_h() - 1.0) - 3.0;
+    let low_y = (ui_kit::theme::tabbar_h() - 1.0) - 3.0;
     let order_low = titles(&harness);
     wobble_click(&mut harness, 430.0, low_y, 12.0);
     assert_eq!(
@@ -6817,10 +6736,10 @@ fn tab_click_survives_wobble_and_no_phantom_swap() {
     harness
         .input_mut()
         .events
-        .push(egui::Event::PointerMoved(egui::pos2(300.0, 19.0 + CHROME_TOP)));
+        .push(egui::Event::PointerMoved(egui::pos2(300.0, 19.0)));
     harness.step();
     harness.input_mut().events.push(egui::Event::PointerButton {
-        pos: egui::pos2(300.0, 19.0 + CHROME_TOP),
+        pos: egui::pos2(300.0, 19.0),
         button: egui::PointerButton::Primary,
         pressed: true,
         modifiers: Default::default(),
@@ -6830,11 +6749,11 @@ fn tab_click_survives_wobble_and_no_phantom_swap() {
         harness
             .input_mut()
             .events
-            .push(egui::Event::PointerMoved(egui::pos2(x, 19.0 + CHROME_TOP)));
+            .push(egui::Event::PointerMoved(egui::pos2(x, 19.0)));
         harness.step();
     }
     harness.input_mut().events.push(egui::Event::PointerButton {
-        pos: egui::pos2(370.0, 19.0 + CHROME_TOP),
+        pos: egui::pos2(370.0, 19.0),
         button: egui::PointerButton::Primary,
         pressed: false,
         modifiers: Default::default(),
@@ -6870,17 +6789,17 @@ fn tab_double_click_switches_not_renames() {
         harness
             .input_mut()
             .events
-            .push(egui::Event::PointerMoved(egui::pos2(260.0, 14.0 + CHROME_TOP)));
+            .push(egui::Event::PointerMoved(egui::pos2(260.0, 14.0)));
         harness.step();
         harness.input_mut().events.push(egui::Event::PointerButton {
-            pos: egui::pos2(260.0, 14.0 + CHROME_TOP),
+            pos: egui::pos2(260.0, 14.0),
             button: egui::PointerButton::Primary,
             pressed: true,
             modifiers: Default::default(),
         });
         harness.step();
         harness.input_mut().events.push(egui::Event::PointerButton {
-            pos: egui::pos2(260.0, 14.0 + CHROME_TOP),
+            pos: egui::pos2(260.0, 14.0),
             button: egui::PointerButton::Primary,
             pressed: false,
             modifiers: Default::default(),
@@ -6947,7 +6866,7 @@ fn menu_overlay_click_does_not_hit_underlying_tab() {
     // 右键第 0 个标签 → 菜单浮层展开(菜单项几何上覆盖标签条底部)
     click(
         &mut harness,
-        egui::pos2(260.0, 14.0 + CHROME_TOP),
+        egui::pos2(260.0, 14.0),
         egui::PointerButton::Secondary,
     );
     // 点菜单第 4 项「重命名标签…」(菜单项 y≈30 附近,同时也在标签矩形内)
@@ -6955,7 +6874,7 @@ fn menu_overlay_click_does_not_hit_underlying_tab() {
     for y in [120.0f32, 96.0, 144.0, 30.0, 108.0, 132.0] {
         click(
             &mut harness,
-            egui::pos2(272.0, y + CHROME_TOP),
+            egui::pos2(272.0, y),
             egui::PointerButton::Primary,
         );
         let renaming = harness.ctx.memory(|m| {
@@ -7036,8 +6955,8 @@ fn tab_rename_via_context_menu() {
     // 菜单项 y 位置不确定:扫候选,未命中菜单已关(CloseOnClick)则重开再试
     let mut entered = false;
     for y in [120.0f32, 96.0, 144.0, 108.0, 132.0, 84.0] {
-        right_click(&mut harness, egui::pos2(260.0, 14.0 + CHROME_TOP));
-        click(&mut harness, egui::pos2(272.0, y + CHROME_TOP));
+        right_click(&mut harness, egui::pos2(260.0, 14.0));
+        click(&mut harness, egui::pos2(272.0, y));
         let renaming = harness.ctx.memory(|m| {
             m.data
                 .get_temp::<(usize, String)>(egui::Id::new("tab-rename"))
@@ -7111,28 +7030,14 @@ fn tab_close_button_real_path() {
         h.step();
     };
 
-    // 干净的非激活标签:× 中心 ≈ 标签右缘-16(插桩实测标签0 右缘 394.7)
-    let mut ok = false;
-    for right in [394.0f32, 392.0, 396.0, 384.0] {
-        click(&mut harness, egui::pos2(right - 16.0, 14.0 + CHROME_TOP));
-        let n = harness.state().tabs.len();
-        eprintln!("[x-real] right={right} tabs={n}");
-        if n == 2 {
-            ok = true;
-            break;
-        }
-        // 没关掉可能误点了激活标签的标签体:恢复(若弹了确认就 Escape)
-        harness.input_mut().events.push(egui::Event::Key {
-            key: egui::Key::Escape,
-            pressed: true,
-            repeat: false,
-            modifiers: Default::default(),
-            physical_key: None,
-        });
-        harness.step();
-        harness.step();
-    }
-    assert!(ok, "真实路径点 × 应能关闭非激活干净标签");
+    let title = &harness.state().tabs[0].title;
+    let r = node_rect(&harness.get_by_label(&format!("标签 · {title}")));
+    click(&mut harness, egui::pos2(r.right() - 16., r.center().y));
+    assert_eq!(
+        harness.state().tabs.len(),
+        2,
+        "真实路径点 × 应能关闭非激活干净标签"
+    );
 }
 
 #[test]
@@ -7183,7 +7088,7 @@ fn tab_rename_exit_by_drag_and_enter_commit() {
         harness.step();
     }
     harness.input_mut().events.push(egui::Event::PointerButton {
-        pos: egui::pos2(440.0, 350.0 + CHROME_TOP),
+        pos: egui::pos2(440.0, 350.0),
         button: egui::PointerButton::Primary,
         pressed: false,
         modifiers: Default::default(),
@@ -7342,10 +7247,10 @@ fn tab_click_with_hand_slopp_activates() {
     harness
         .input_mut()
         .events
-        .push(egui::Event::PointerMoved(egui::pos2(250.0, 14.0 + CHROME_TOP)));
+        .push(egui::Event::PointerMoved(egui::pos2(250.0, 14.0)));
     harness.step();
     harness.input_mut().events.push(egui::Event::PointerButton {
-        pos: egui::pos2(250.0, 14.0 + CHROME_TOP),
+        pos: egui::pos2(250.0, 14.0),
         button: egui::PointerButton::Primary,
         pressed: true,
         modifiers: Default::default(),
@@ -7355,11 +7260,11 @@ fn tab_click_with_hand_slopp_activates() {
         harness
             .input_mut()
             .events
-            .push(egui::Event::PointerMoved(egui::pos2(x, 14.0 + CHROME_TOP)));
+            .push(egui::Event::PointerMoved(egui::pos2(x, 14.0)));
         harness.step();
     }
     harness.input_mut().events.push(egui::Event::PointerButton {
-        pos: egui::pos2(258.0, 14.0 + CHROME_TOP),
+        pos: egui::pos2(258.0, 14.0),
         button: egui::PointerButton::Primary,
         pressed: false,
         modifiers: Default::default(),
@@ -7807,7 +7712,7 @@ fn grid_keyboard_navigation_moves_selection() {
     };
     use egui::Key::*;
     // 点选 role 列第一行 =(0,1)
-    click_grid(&mut h, egui::pos2(380.0, 148.0));
+    click_grid(&mut h, egui::pos2(380.0, 165.0));
     // 点选本身也落一个 1×1 的矩形选区(拖选状态机的起点,既有行为)
     assert_eq!(selection(&h), (Some((0, 1)), Some(((0, 1), (0, 1)))), "点选后应选中 (0,1)");
 
@@ -7862,7 +7767,7 @@ fn grid_keyboard_edit_then_commit_moves_on() {
     let mut h = keyboard_grid_harness(8);
     let plain = egui::Modifiers::NONE;
     use egui::Key::*;
-    click_grid(&mut h, egui::pos2(380.0, 148.0));
+    click_grid(&mut h, egui::pos2(380.0, 165.0));
     assert_eq!(selection(&h).0, Some((0, 1)));
 
     // 选中格上直接打字 = 进入编辑,首字符就是打的内容
@@ -7916,7 +7821,7 @@ fn grid_keyboard_edit_then_commit_moves_on() {
     assert_eq!(selection(&h).0, Some((1, 1)));
 
     // Delete 不动主键列(与右键菜单"设为 NULL"同一条规则)
-    click_grid(&mut h, egui::pos2(285.0, 178.0));
+    click_grid(&mut h, egui::pos2(313.0, 242.0));
     assert_eq!(selection(&h).0, Some((1, 0)), "点选 id 列第二行");
     let before = snap(&h).changes.len();
     press_key(&mut h, Delete, plain);
@@ -7929,7 +7834,7 @@ fn grid_keyboard_edit_then_commit_moves_on() {
 fn grid_paste_block_and_single_value_fill() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = keyboard_grid_harness(8);
-    click_grid(&mut h, egui::pos2(380.0, 148.0));
+    click_grid(&mut h, egui::pos2(380.0, 165.0));
     assert_eq!(selection(&h).0, Some((0, 1)));
 
     // 从 Excel 那样复制来的 3×2 块:贴到以选中格为左上角的位置
@@ -8775,15 +8680,15 @@ fn cell_double_click_needs_same_cell() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = keyboard_grid_harness(8);
     // 先点 role 列第一行,紧接着点同列第二行
-    click_grid(&mut h, egui::pos2(380.0, 148.0));
+    click_grid(&mut h, egui::pos2(380.0, 165.0));
     assert_eq!(selection(&h).0, Some((0, 1)));
-    click_grid(&mut h, egui::pos2(380.0, 178.0));
+    click_grid(&mut h, egui::pos2(380.0, 199.0));
     assert_eq!(selection(&h).0, Some((1, 1)));
     assert_eq!(snap(&h).editing, None, "连点两个不同的格不应进入编辑");
 
     // 隔开双击间隔后,同一格连点两下:进入编辑
     h.run_steps(40);
-    let at = egui::pos2(380.0, 148.0);
+    let at = egui::pos2(380.0, 165.0);
     click_grid(&mut h, at);
     click_grid(&mut h, at);
     assert_eq!(snap(&h).editing, Some((0, 1)), "同一格双击应进入编辑");
@@ -11465,7 +11370,7 @@ fn toolbox_ws_states() {
     assert_eq!(labels(&h, "WebSocket(明文) · ws://127.0.0.1:"), 1, "地址解读行");
 
     // 连接被拒:真实后台会话回报,进时间线(红),回到可重连的状态
-    h.get_by_label("连接").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "连接").click();
     let t = ws_wait(&mut h, "连接被拒", &|t| t.state == WS_ENDED);
     assert!(t.note.contains("连接被拒绝"), "{}", t.note);
     assert!(ws_rows(&t).iter().any(|r| r.contains("失败") && r.contains("连接被拒绝")), "{:?}", ws_rows(&t));
@@ -11477,7 +11382,7 @@ fn toolbox_ws_states() {
         t.headers = vec![("X-Trace-Id".into(), "ws-test-001".into())];
     });
     h.run_steps(3);
-    h.get_by_label("连接").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "连接").click();
     h.run_steps(1);
     let t = ws_wait(&mut h, "已连接", &|t| t.state == WS_CONNECTED);
     assert!(t.note.contains("HTTP 101") && t.note.contains("已连接"), "{}", t.note);
@@ -11546,7 +11451,7 @@ fn toolbox_ws_states() {
     set(&mut h, &|t| t.address = "ws://".into());
     h.run_steps(3);
     assert_eq!(labels(&h, "主机名为空"), 1);
-    h.get_by_label("连接").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "连接").click();
     ws_wait(&mut h, "地址错误进时间线", &|t| t.rows.iter().any(|r| r.text.contains("主机名为空")));
 
     // TCP:地址是 主机:端口,没有请求头与 Ping;收发是原始字节
@@ -11558,7 +11463,7 @@ fn toolbox_ws_states() {
     h.run_steps(3);
     assert_eq!(labels(&h, "TCP · "), 1, "TCP 的地址解读");
     assert_eq!(labels(&h, "+ 添加请求头"), 0, "TCP 没有请求头");
-    h.get_by_label("连接").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "连接").click();
     ws_wait(&mut h, "TCP 已连接", &|t| t.state == WS_CONNECTED && t.note.contains("TCP 已建立"));
     set(&mut h, &|t| t.input = "raw bytes".into());
     h.run_steps(3);
@@ -12014,7 +11919,7 @@ fn toolbox_row_actions_are_centered() {
     h.run_steps(3);
     let removes: Vec<_> = h.query_all_by_label("删除此行").collect();
     assert_eq!(removes.len(), 2, "应有 2 个删除按钮");
-    // 横向也得对:名称在最左、值居中、删除在最右,整行落在页面列里(310..1270)。
+    // 横向也得对:名称在最左、值居中、删除在最右,整行落在页面列里(318..1278)。
     // 只有纵向断言的话,"ui.vertical 包的格子跑到行首、把输入框挤到负坐标"测不出来
     for (i, (name, value)) in [("Alpha", "1"), ("Beta", "2")].iter().enumerate() {
         let name_r = node_rect(&value_node(&h, name));
@@ -12022,10 +11927,28 @@ fn toolbox_row_actions_are_centered() {
         let remove_r = node_rect(&removes[i]);
         let dy = (name_r.center().y - remove_r.center().y).abs();
         assert!(dy <= 0.5, "第 {i} 行删除按钮与输入框中心差 {dy}");
-        assert!((310.0..=312.0).contains(&name_r.left()), "第 {i} 行名称框应在页面列左缘,实际 {:?}", name_r);
-        assert!(name_r.right() < value_r.left(), "第 {i} 行值框应在名称框右侧: {:?} / {:?}", name_r, value_r);
-        assert!(value_r.right() < remove_r.left(), "第 {i} 行删除按钮应在值框右侧: {:?} / {:?}", value_r, remove_r);
-        assert!((1268.0..=1272.0).contains(&remove_r.right()), "第 {i} 行删除按钮应在页面列右缘,实际 {:?}", remove_r);
+        assert!(
+            (318.0..=320.0).contains(&name_r.left()),
+            "第 {i} 行名称框应在页面列左缘,实际 {:?}",
+            name_r
+        );
+        assert!(
+            name_r.right() < value_r.left(),
+            "第 {i} 行值框应在名称框右侧: {:?} / {:?}",
+            name_r,
+            value_r
+        );
+        assert!(
+            value_r.right() < remove_r.left(),
+            "第 {i} 行删除按钮应在值框右侧: {:?} / {:?}",
+            value_r,
+            remove_r
+        );
+        assert!(
+            (1276.0..=1280.0).contains(&remove_r.right()),
+            "第 {i} 行删除按钮应在页面列右缘,实际 {:?}",
+            remove_r
+        );
     }
     // 测试数据字段表:三行,删除按钮与"唯一"复选框都要居中
     let mut h = tool_fixture(crate::toolbox::Tool::Faker, egui::vec2(1360.0, 860.0));
@@ -12050,7 +11973,11 @@ fn toolbox_row_actions_are_centered() {
         assert!(dy_ck <= 0.5, "字段第 {i} 行唯一开关与输入框中心差 {dy_ck}");
         // 删除按钮在页面列右缘(与参数框之间隔着"唯一"开关)
         let remove_r = node_rect(&removes[i]);
-        assert!((1268.0..=1272.0).contains(&remove_r.right()), "字段第 {i} 行删除按钮应在页面列右缘,实际 {:?}", remove_r);
+        assert!(
+            (1276.0..=1280.0).contains(&remove_r.right()),
+            "字段第 {i} 行删除按钮应在页面列右缘,实际 {:?}",
+            remove_r
+        );
     }
 }
 
@@ -12494,7 +12421,6 @@ fn render_redis_detail_inline() {
 /// 连接/表行右键菜单的菜单项样式快照(平铺行+分隔线,危险项红字)
 #[test]
 fn render_sidebar_menus() {
-    use egui_kittest::kittest::Queryable as _;
     let app = std::cell::RefCell::new(online_conn_app(
         conn_of("mg", "MongoDB·shop", shujing_core::DbType::Mongo),
         &["shop"],
@@ -13134,8 +13060,7 @@ fn english_toolbox_page(
     use egui_kittest::kittest::Queryable;
     let mut app = test_app(vec![], 0);
     app.open_tool_tab(tool);
-    // 导航断言指侧栏工具树:展开它,树的工具行带同名字标签
-    app.toolbox_open = true;
+    // 导航断言在下方展开开发工具菜单后执行。
     { let tb = &mut app.toolbox;
         fill(tb);
     }
@@ -13164,6 +13089,10 @@ fn english_toolbox_page(
         .expect("render 失败")
         .save(format!("/tmp/shujing_ui/toolbox_en_{name}.png"))
         .unwrap();
+    if check_nav {
+        h.get_by_label("Toolbox").simulate_click();
+        h.run_steps(4);
+    }
     let nav_hit = check_nav
         && h
             .query_all_by_label(nav_name_of(tool))
@@ -14065,7 +13994,6 @@ fn toolbox_dump_pngs() {
         }
         let mut app = full_app("role");
         app.open_tool_tab(tool);
-        app.toolbox_open = true;
         // SHOT_DENSITY=compact:紧凑档渲染(工具页此前只有标准档图;行高写死的
         // 页面要在两档下都看过才算数)
         let density = match shot_env("SHOT_DENSITY").as_deref() {
@@ -15589,13 +15517,12 @@ fn toolbox_ts_zone_conversion() {
     assert_text_contains(&h, "2026-01-15 17:00:00.000"); // 上海 = UTC+8
 }
 
-/// 侧栏完整树场景(自检图与网格回归共用):工具箱展开 + 分组「本地测试」里两个
+/// 侧栏完整树场景(自检图与网格回归共用):分组「本地测试」里两个
 /// 在线连接(c1 的 dramato 库展开:表 + 视图组 + 程序对象组全开,archive 折叠;
 /// c3 库全折叠)+ 未分组离线连接。活动标签不在树里——不给任何行画选中底色,
 /// 像素检测只看得到文字与图标本身
 fn sidebar_grid_app() -> ShujingApp {
     let mut app = test_app(vec![stub_tab("not_in_tree", "not_in_tree")], 0);
-    app.toolbox_open = true;
     {
         let mut v = (*app.conns).clone();
         v[0].group = Some("本地测试".into());
@@ -15613,6 +15540,7 @@ fn sidebar_grid_app() -> ShujingApp {
         "c3".into(),
         ConnTree {
             online: true,
+            collapsed: false,
             version: "8.0.36".into(),
             databases: vec!["shop".into()],
             expanded_db: None,
@@ -15633,15 +15561,14 @@ fn sidebar_grid_app() -> ShujingApp {
 fn ui_dump_layout_scenes() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _ = std::fs::create_dir_all("/tmp/shujing_ui");
-    // 场景一:侧栏完整树(分组/未分组/展开库表/视图组/程序对象/工具箱全展开)
+    // 场景一:侧栏完整树(分组/未分组/展开库表/视图组/程序对象展开)
     render_locked("sidebar_layout", 1280.0, 1700.0, true, |ctx| {
         let mut app = sidebar_grid_app();
         app.draw_sidebar_panel(ctx);
     });
-    // 场景一·二:侧栏收起态(工具箱收起 + 连接分组收起)——顶层块间隔节奏
+    // 场景一·二:侧栏收起态(连接分组收起)——顶层块间隔节奏
     render_locked("sidebar_collapsed", 1280.0, 900.0, true, |ctx| {
         let mut app = sidebar_grid_app();
-        app.toolbox_open = false;
         ctx.memory_mut(|m| {
             m.data.insert_temp(
                 egui::Id::new(("conn-grp", "本地测试".to_string())),
@@ -15826,11 +15753,11 @@ fn sidebar_rows_follow_tree_grid() {
             // 图标半宽:展开三角 / 折叠三角 / 14px 品牌图标(连接行;归一化后各标
             // 左缘在 7.0±0.5 间浮动,取 6.5 容差 1.0)/ 14px 图标盒;None = 无图标
             let half = match r.kind {
-                "toolbox" | "group" | "db" | "objgroup" => Some(3.0),
+                "group" | "db" | "objgroup" | "searchdb" => Some(3.0),
                 "dbcol" => Some(1.5),
                 "conn" => Some(6.5),
                 "table" => Some(7.0),
-                "tool" | "prog" | "searchdb" => None,
+                "prog" => None,
                 other => panic!("{what}: 未知行类型 {other}"),
             };
             let tag = format!(
@@ -15840,7 +15767,7 @@ fn sidebar_rows_follow_tree_grid() {
                 r.rect.center().y
             );
             if let Some(h) = half {
-                let gx = first_ink(r, left, g + 2.0)
+                let gx = first_ink(r, if matches!(r.kind, "table" | "conn") { g - 9. } else { left }, g + 2.0)
                     .unwrap_or_else(|| panic!("{tag}: 图标列没有墨迹(应在 x≈{:.1})", g - h));
                 assert!(
                     (gx - (g - h)).abs() <= 1.0,
@@ -15862,45 +15789,31 @@ fn sidebar_rows_follow_tree_grid() {
     let img = harness.render().expect("render 失败");
     let rows = harness.state().sidebar_rows.clone();
     let shape: Vec<(&str, u8)> = rows.iter().map(|r| (r.kind, r.depth)).collect();
-    let mut expected = vec![("toolbox", 0)];
-    expected.extend(std::iter::repeat_n(("tool", 1), 15));
-    expected.extend([("group", 0), ("conn", 1), ("db", 2)]);
-    expected.extend(std::iter::repeat_n(("table", 3), n_tables));
+    let mut expected = vec![("group", 0), ("conn", 2), ("db", 3)];
+    expected.extend(std::iter::repeat_n(("table", 4), n_tables));
     expected.extend([
-        ("objgroup", 3), // 视图组
-        ("table", 4),    // 组里的视图
-        ("objgroup", 3), // 程序对象组
-        ("prog", 4),
-        ("prog", 4),
-        ("dbcol", 2),
-        ("dbcol", 2),
-        ("conn", 1), // 分组里第二个连接
-        ("dbcol", 2),
-        ("conn", 0), // 未分组连接
+        ("objgroup", 4), // 视图组
+        ("table", 5),    // 组里的视图
+        ("objgroup", 4), // 程序对象组
+        ("prog", 5),
+        ("prog", 5),
+        ("dbcol", 3),
+        ("dbcol", 3),
+        ("conn", 2), // 分组里第二个连接
+        ("dbcol", 3),
+        ("conn", 1), // 未分组连接
     ]);
-    assert_eq!(shape, expected, "各行的深度必须逐级 +1(子节点在父节点右边一格)");
+    assert_eq!(
+        shape, expected,
+        "连接的箭头占一格，其余子节点逐级缩进一格"
+    );
     check(&img, &rows, "浏览态");
 
-    // —— 间隔节奏:组头→子连接 4pt;末工具行→分组头 6pt;工具箱→工具行 8pt
-    //    (工具箱区在 ScrollArea 外,item_spacing.y=6 叠加:2+6=8,惯例节奏) ——
     let rect_of = |kind: &str, idx: usize| {
         rows.iter().filter(|r| r.kind == kind).nth(idx).map(|r| r.rect)
     };
-    let tb = rect_of("toolbox", 0).expect("toolbox 行");
-    let t0 = rect_of("tool", 0).expect("首个工具行");
-    let t14 = rect_of("tool", 14).expect("末个工具行");
     let g0 = rect_of("group", 0).expect("分组头行");
     let c0 = rect_of("conn", 0).expect("首个连接行");
-    assert!(
-        (t0.top() - tb.bottom() - 8.0).abs() < 0.01,
-        "工具箱→工具行应差 8pt(add_space 2 + item_spacing 6),实为 {}",
-        t0.top() - tb.bottom()
-    );
-    assert!(
-        (g0.top() - t14.bottom() - 6.0).abs() < 0.01,
-        "末工具行→分组头应差 6pt(add_space 0 + item_spacing 6),实为 {}",
-        g0.top() - t14.bottom()
-    );
     assert!(
         (c0.top() - g0.bottom() - 4.0).abs() < 0.01,
         "组头→子连接应差 4pt,实为 {}",
@@ -15917,8 +15830,8 @@ fn sidebar_rows_follow_tree_grid() {
         "搜索态应有库名小标题行"
     );
     assert!(
-        rows.iter().filter(|r| r.kind == "table").all(|r| r.depth == 3),
-        "分组内连接的搜索命中表行应为深度 3"
+        rows.iter().filter(|r| r.kind == "table").all(|r| r.depth == 4),
+        "分组内连接的搜索命中表行应为深度 4"
     );
     check(&img, &rows, "搜索态");
 }
@@ -16148,11 +16061,9 @@ fn ime_composition_esc_keeps_palette_open() {
     );
 }
 
-/// 工具箱与连接列表同一滚动容器(用户:工具箱展开后滚动条应都能影响,而不是
-/// 连接区自己一个小滚动条、连接被挤进残余高度)。滚轮在工具箱上滚动:
-/// 工具箱行与连接行必须同位移(同一容器);旧布局工具箱在滚动区外纹丝不动。
+/// 连接树滚动不改变右上角的工具箱图标，工具菜单的行宽与左缘对齐。
 #[test]
-fn sidebar_toolbox_scrolls_with_connections() {
+fn sidebar_toolbox_stays_fixed_while_tree_scrolls() {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut harness = egui_kittest::Harness::builder()
         .with_size(egui::vec2(1000.0, 500.0)) // 矮窗:内容超出可视高度才有滚动
@@ -16161,19 +16072,13 @@ fn sidebar_toolbox_scrolls_with_connections() {
         .build_eframe(|cc| {
             let mut app = full_app("role");
             app.auto_connect_done = true;
-            app.toolbox_open = true;
             ShujingApp::apply_fonts(&cc.egui_ctx);
             crate::theme::set_dark(true);
             app
         });
     harness.run_steps(8);
     let tb_y = |h: &egui_kittest::Harness<ShujingApp>| {
-        let a = h.state();
-        a.sidebar_rows
-            .iter()
-            .find(|r| r.kind == "toolbox")
-            .map(|r| r.rect.center().y)
-            .expect("工具箱行矩形")
+        node_rect(&h.get_by_label("工具箱")).center().y
     };
     let conn_y = |h: &egui_kittest::Harness<ShujingApp>| {
         let a = h.state();
@@ -16184,20 +16089,11 @@ fn sidebar_toolbox_scrolls_with_connections() {
             .expect("连接行矩形")
     };
     let (tb0, conn0) = (tb_y(&harness), conn_y(&harness));
-    assert!(
-        conn0 > tb0 + 300.0,
-        "工具箱展开后连接行应在工具行之下:tb={tb0} conn={conn0}"
-    );
-    // 滚轮跟随指针:先悬停在工具行上(工具箱在滚动容器内)
-    let hover = {
-        let a = harness.state();
-        a.sidebar_rows
-            .iter()
-            .find(|r| r.kind == "tool")
-            .map(|r| r.rect.center())
-            .expect("工具行矩形")
-    };
-    harness.input_mut().events.push(egui::Event::PointerMoved(hover));
+    let hover = egui::pos2(120., conn0);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(hover));
     harness.step();
     // 向下滚 5 行 ×3 帧
     for _ in 0..3 {
@@ -16210,14 +16106,23 @@ fn sidebar_toolbox_scrolls_with_connections() {
     }
     harness.run_steps(2);
     let (tb1, conn1) = (tb_y(&harness), conn_y(&harness));
-    assert!(
-        (tb1 - tb0).abs() > 10.0,
-        "滚轮在工具箱上应滚动整个容器:工具箱行位移 {tb0}→{tb1}"
-    );
-    assert!(
-        (tb1 - tb0 - (conn1 - conn0)).abs() < 0.5,
-        "工具箱行与连接行必须同位移(同一滚动容器):{tb0}→{tb1} vs {conn0}→{conn1}"
-    );
+    assert!((tb1 - tb0).abs() < 0.5, "工具箱应固定");
+    assert!(conn0 - conn1 > 10., "连接树应正常滚动");
+    harness.get_by_label("工具箱").simulate_click();
+    harness.run_steps(4);
+    let json = node_rect(&harness.get_by_label("JSON"));
+    for (_, name, _) in crate::toolbox::tools() {
+        let item = node_rect(&harness.get_by_label(name));
+        assert_eq!(item.x_range(), json.x_range(), "{name} 未对齐");
+    }
+    assert!(harness.query_by_label("数据传输…").is_none());
+    harness.get_by_label("JSON").simulate_click();
+    harness.run_steps(3);
+    let app = harness.state();
+    assert!(matches!(
+        &app.tabs[app.active_tab].kind,
+        TabKind::Tool(crate::toolbox::Tool::Json)
+    ));
 }
 
 #[test]
@@ -16355,3 +16260,4 @@ fn data_grid_culls_offscreen_cells_but_keeps_visible_ones() {
 }
 
 mod workspace;
+mod workbench;

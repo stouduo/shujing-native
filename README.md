@@ -1,7 +1,7 @@
 # 数镜(shujing-native)
 
 数镜的 Rust 原生版本:egui + eframe,无 WebView。目标:低内存(数据量增大时占用有上界)、原生渲染。
-发布在 GitHub Releases(dmg + DuckDB 驱动插件),应用内「设置 → 关于」可检查更新。
+[下载最新版本](https://github.com/stouduo/shujing-native/releases/latest)。启动后数镜会自动检查更新，有新版本时可在右上角的齿轮菜单中打开下载页。
 
 ## 结构
 
@@ -26,17 +26,15 @@ SHUJING_AUTOOPEN=/tmp/shujing_big.db cargo run --release -p shujing-app
 
 ## 界面
 
-v0.4.0 起界面按高保真原型重做,统一设计令牌(深浅双主题):
+![数镜深色紧凑工作台，右侧为行详情](docs/ui/workbench_graphite.png)
 
-- 色板「石墨蓝 / 雾白」:背景 `#0C0E12` / 卡片 `#15181E` / 凸起 `#1F232A` / 分隔 `#2A2F38`,
-  强调 `#5B8CFF`、成功 `#3DD68C`、危险 `#EF4444`;浅色对应 `#F4F6F9` / `#FFFFFF` / `#EAEDF2` / `#D9DEE6` / `#3B82F6`
-- 字体:拉丁 SF Pro / 粗体 Helvetica Neue Bold / 中文冬青黑体 W3·W6 / 数据 Menlo
-- 节奏:行高 32、工具条 44、标签栏 38、列头 36、状态栏 34;圆角 6/8/9/12
-- 结构:侧栏连接树(搜索/展开收起/选中药丸)、标签栏、表工具条(筛选/刷新/更多/保存/丢弃)、
-  虚拟化数据网格(排序、NULL 弱化、长文本省略、矩形选区、冻结列)、状态栏分页、弹窗统一 Modal
+- 点击在线连接可以展开或收起数据库列表。收起后，连接和标签页仍然保留。右键打开连接管理菜单。
+- [连接配置](docs/ui/conn_type_picker.png)把 15 种连接类型按图标和名称分列展示。
+- 「行详情」支持逐行浏览、切换字段与 JSON 视图、复制和导出当前行。
+- 在[查询结果](docs/ui/workbench_query.png)中点「数据条」，选择数值列即可比较已加载行的绝对值大小。
+- 开发工具箱和设置位于右上角。设置菜单可切换深浅外观、紧凑行高和状态色标。
 
-界面截图见 `docs/ui/`(由 `cargo test -p shujing-app render_` 离屏渲染生成),
-其中 `compare_dark.png` / `compare_light.png` 是与原型的并排对比。
+以上截图来自内置的渲染测试，使用示例数据。运行 `cargo test --locked -p shujing-app workbench_` 可在 `/tmp/shujing_ui/` 中生成截图。
 
 ## 状态
 
@@ -56,6 +54,7 @@ v0.4.0 起界面按高保真原型重做,统一设计令牌(深浅双主题):
   +结果集 Arc 化(大结果克隆变引用计数)、⌘P 候选随树刷新、侧栏每帧克隆清零
 - v0.21 ✓ 优化大库侧栏搜索、工作区恢复和长 SQL 编辑，改进窄窗口布局与多结果集编辑。
   表格浏览直接读取共享数据，Apple 芯片减少滚动时的 GPU 拷贝，Excel 与 Parquet 导出降低内存峰值。
+- v0.22 ✓ 更新侧栏和工作台布局，新增行详情导出、查询结果数据条和带图标的连接类型选择器。
 
 ## 验收
 

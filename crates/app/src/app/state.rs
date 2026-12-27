@@ -713,7 +713,7 @@ impl RabbitTab {
     }
 }
 
-/// 开发工具箱标签(左侧工具导航 + 右侧工具页)
+/// 开发工具箱的共享状态
 pub struct ToolboxTab {
     pub tool: crate::toolbox::Tool,
     pub codec: crate::toolbox::CodecTool,
@@ -1082,7 +1082,7 @@ pub enum TabKind {
     Kv(KvTab),
     /// 服务器会话面板(不参与会话恢复)
     Session(SessionsTab),
-    /// 工具箱单工具页(批次131:导航在侧栏树;输入状态在 ShujingApp.toolbox 的
+    /// 工具箱单工具页(导航在右上角;输入状态在 ShujingApp.toolbox 的
     /// 各子结构里,不参与会话恢复)
     Tool(crate::toolbox::Tool),
     Ddl(DdlTab),
@@ -1126,6 +1126,8 @@ impl Tab {
 #[derive(Default, Clone)]
 pub struct ConnTree {
     pub online: bool,
+    /// 仅控制侧栏可见性，收起时保留当前库和已加载的对象。
+    pub collapsed: bool,
     pub version: String,
     pub databases: Vec<String>,
     pub expanded_db: Option<String>,

@@ -13,6 +13,37 @@ pub enum Format {
     Parquet,
 }
 
+/// 详情面板只导出当前一行，包括已经暂存的编辑。不会将整页展开为字符串。
+pub fn save_row(app: &mut ShujingApp, tab_id: &str, index: usize) {
+    let Some(TabKind::Table(table)) = app
+        .tabs
+        .iter_mut()
+        .find(|t| t.id == tab_id)
+        .map(|t| &mut t.kind)
+    else {
+        return;
+    };
+    if index >= table.rows.len() {
+        return;
+    }
+    let Some(path) = rfd::FileDialog::new()
+        .set_file_name("row.csv")
+        .add_filter("CSV", &["csv"])
+        .save_file()
+    else { return };
+    let rows = table.rows.view();
+    let row = (0..table.columns.len())
+        .map(|i| rows.cell_str(index, i).map(str::to_owned))
+        .collect::<Vec<_>>();
+    write_background(
+        table.columns.clone(),
+        vec![row],
+        path,
+        Format::Csv,
+        app.event_tx.clone(),
+    );
+}
+
 pub fn save(app: &ShujingApp, tab_id: &str, format: Format) {
     let Some(tab) = app.tabs.iter().find(|t| t.id == tab_id) else {
         return;

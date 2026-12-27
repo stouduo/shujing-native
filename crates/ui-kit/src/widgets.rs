@@ -35,7 +35,9 @@ pub fn ghost_button(ui: &mut egui::Ui, label: impl Into<String>) -> egui::Respon
 /// 查询栏 WHERE 芯片(漏斗 + 等宽 WHERE,DBX 蓝);有生效条件时点亮,筛选栏打开时带淡底
 pub fn where_chip(ui: &mut egui::Ui, active: bool, open: bool) -> egui::Response {
     let p = crate::theme::c();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(76.0, 24.0), egui::Sense::click());
+    let label = crate::t!("Filter", "筛选");
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(64.0, 28.0), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     if open || resp.hovered() {
         ui.painter().rect_filled(
             rect,
@@ -61,8 +63,8 @@ pub fn where_chip(ui: &mut egui::Ui, active: bool, open: bool) -> egui::Response
         col,
     );
     let g = ui.painter().layout_no_wrap(
-        "WHERE".to_owned(),
-        crate::theme::mono(12.0),
+        label.to_owned(),
+        egui::FontId::proportional(fs_px(12.5)),
         col,
     );
     ui.painter().galley(
@@ -107,7 +109,7 @@ pub fn col_right_line(ui: &egui::Ui) {
 // ---------------------------------------------------------------- 列头几何与部件
 
 /// 列头左右内边距
-pub const HEAD_PAD_X: f32 = 8.0;
+pub const HEAD_PAD_X: f32 = 12.0;
 /// 列头顶部内边距
 pub const HEAD_PAD_Y: f32 = 6.0;
 /// 第一行(名称 + 控件)行高
@@ -155,12 +157,25 @@ pub fn paint_rowno_head(painter: &egui::Painter, rect: egui::Rect) {
 }
 /// 结果网格的列头(不能排序/筛选):只有 名称 + 类型 两行
 pub fn paint_result_col_head(painter: &egui::Painter, rect: egui::Rect, name: &str, ty: &str) {
-    paint_col_title(painter, rect, name, 0.0);
+    paint_col_title(painter, rect, name, 0.0, numeric_type(ty));
     let ty = (!ty.is_empty()).then_some(ty);
     paint_col_anno(painter, rect, ty, None, false);
 }
+pub fn numeric_type(ty: &str) -> bool {
+    matches!(
+        crate::theme::classify_type(ty),
+        crate::theme::TypeKind::Integer | crate::theme::TypeKind::Numeric
+    )
+}
+
 /// 第一行:列名(13px 粗体);`reserve_right` 是名称右侧让给控件的宽度
-pub fn paint_col_title(painter: &egui::Painter, rect: egui::Rect, name: &str, reserve_right: f32) {
+pub fn paint_col_title(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    name: &str,
+    reserve_right: f32,
+    numeric: bool,
+) {
     let p = crate::theme::c();
     let cy1 = rect.top() + HEAD_PAD_Y + HEAD_LINE1 / 2.0;
     let name_w = (rect.width() - HEAD_PAD_X * 2.0 - reserve_right).max(24.0);
@@ -171,13 +186,16 @@ pub fn paint_col_title(painter: &egui::Painter, rect: egui::Rect, name: &str, re
         p.text,
         name_w,
     );
-    painter.galley(
-        egui::pos2(rect.left() + HEAD_PAD_X, cy1 - g.size().y / 2.0),
-        g,
-        p.text,
-    );
+    let x = rect.left()
+        + HEAD_PAD_X
+        + if numeric {
+            (name_w - g.size().x).max(0.)
+        } else {
+            0.
+        };
+    painter.galley(egui::pos2(x, cy1 - g.size().y / 2.0), g, p.text);
 }
-/// 第二行:主键钥匙 + 类型小字(按类别着色);第三行:列注释(灰字,有才显示)
+/// 第二行:主键钥匙 + 类型小字;第三行:列注释(灰字,有才显示)
 pub fn paint_col_anno(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -186,31 +204,35 @@ pub fn paint_col_anno(
     pk: bool,
 ) {
     let p = crate::theme::c();
-    let y2 = rect.top() + HEAD_PAD_Y + HEAD_LINE1;
-    let mut x = rect.left() + HEAD_PAD_X;
-    if pk {
-        paint_key(
-            painter,
-            egui::pos2(x + 5.0, y2 + HEAD_LINE2 / 2.0),
-            crate::theme::pk_key_color(),
-        );
-        x += 12.0;
-    }
-    // 只剩一个省略号的位置(列被压到最窄)就不画:孤零零的"…"没有信息
-    if let Some(ty) = ty.filter(|_| rect.right() - HEAD_PAD_X - x >= 20.0) {
-        let color = crate::theme::type_color(crate::theme::classify_type(ty));
-        let avail = (rect.right() - HEAD_PAD_X - x).max(8.0);
+    let y2 = rect.top() + HEAD_PAD_Y + HEAD_LINE1 + if comment.is_none() { 3.0 } else { 0.0 };
+    let left = rect.left() + HEAD_PAD_X;
+    let right = rect.right() - HEAD_PAD_X;
+    let key_width = if pk { 14.0 } else { 0.0 };
+    let avail = right - left - key_width;
+    let mut x = left + key_width;
+    // 数值列将钥匙与类型一起右对齐，极窄列只保留钥匙。
+    if let Some(ty) = ty.filter(|_| avail >= 20.0) {
         let tg = crate::icons::text_galley(
             painter,
             ty.to_owned(),
-            egui::FontId::proportional(crate::theme::fs_type()),
-            color,
+            crate::theme::mono(11.0),
+            p.muted,
             avail,
         );
+        if numeric_type(ty) {
+            x = (right - tg.size().x).max(x);
+        }
         painter.galley(
             egui::pos2(x, y2 + (HEAD_LINE2 - tg.size().y) / 2.0),
             tg,
-            color,
+            p.muted,
+        );
+    }
+    if pk {
+        paint_key(
+            painter,
+            egui::pos2(x - key_width + 5.0, y2 + HEAD_LINE2 / 2.0),
+            crate::theme::pk_key_color(),
         );
     }
     if let Some(cm) = comment {
@@ -353,7 +375,7 @@ pub fn paint_grid_row_bg(
     let p = crate::theme::c();
     if hovered {
         painter.rect_filled(rect, 0, p.row_hover);
-    } else if ri % 2 == 1 {
+    } else if ri % 2 == 1 && p.stripe != p.bg {
         painter.rect_filled(rect, 0, p.stripe);
     }
     if changed {
@@ -400,7 +422,17 @@ pub fn paint_grid_value(
     } else {
         painter.with_clip_rect(rect).galley(pos, g, color);
     }
-    vline(painter, rect, crate::theme::c().row_line);
+    let p = crate::theme::c();
+    vline(painter, rect, crate::theme::mix(p.row_line, p.bg, 0.38));
+    hline(painter, rect, p.row_line);
+    if changed {
+        let c = rect.right_top();
+        painter.add(egui::Shape::convex_polygon(
+            vec![c, c - egui::vec2(7., 0.), c + egui::vec2(0., 7.)],
+            p.orange,
+            egui::Stroke::NONE,
+        ));
+    }
 }
 /// 行号格:行号右对齐 + 右竖线
 pub fn paint_grid_rowno(painter: &egui::Painter, rect: egui::Rect, rowno: usize) {
@@ -412,6 +444,7 @@ pub fn paint_grid_rowno(painter: &egui::Painter, rect: egui::Rect, rowno: usize)
         crate::theme::c().muted,
     );
     vline(painter, rect, crate::theme::c().row_line);
+    hline(painter, rect, crate::theme::c().row_line);
 }
 /// 结果行的只读访问:列宽 / 对齐启发式按它取前若干行的值。结果网格直接借用数据源
 /// (扁平字符串池或行向量),不必为取样拷贝一份
@@ -446,10 +479,7 @@ pub fn numeric_flags<R: CellRows + ?Sized>(columns: &[String], column_types: &[S
         .iter()
         .enumerate()
         .map(|(i, _)| match (!type_at(column_types, i).is_empty()).then_some(type_at(column_types, i)) {
-            Some(ty) => matches!(
-                crate::theme::classify_type(ty),
-                crate::theme::TypeKind::Integer | crate::theme::TypeKind::Numeric
-            ),
+            Some(ty) => numeric_type(ty),
             None => {
                 let mut seen = false;
                 let all_numeric = (0..rows.cell_row_count().min(200)).all(|r| match rows.cell_str(r, i) {

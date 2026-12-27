@@ -19,7 +19,7 @@ pub(super) fn draw(
         .exact_height(theme::footer_h())
         .frame(
             egui::Frame::new()
-                .fill(theme::c().bg)
+                .fill(theme::c().header)
                 .inner_margin(egui::Margin {
                     left: 14,
                     right: 12,

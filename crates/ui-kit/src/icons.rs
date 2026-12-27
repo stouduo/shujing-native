@@ -41,10 +41,8 @@ pub fn paint_icon(p: &egui::Painter, icon: &Icon, c: Pos2, size: f32, color: Col
 
 // ---------------------------------------------------------------- 数据库品牌图标
 
-/// 画一个数据库品牌图标(Simple Icons 单色路径,预三角化网格):以 `c` 为中心、
-/// 外接尺寸 `size`,整体着 `color`(品牌色/离线灰/连接自设色由调用方决定)。
-/// 网格是生成期按扫描线偶奇规则三角化的(凹形与挖孔都正确)——epaint 的
-/// PathShape 填充只支持凸多边形,不能走那条路
+/// 品牌图标中的细线可能窄于一个像素。与字形一样计算像素覆盖率，
+/// 按品牌和显示尺寸缓存白色蒙版，深浅主题和连接自定义颜色共用。
 pub fn paint_db_brand(
     p: &egui::Painter,
     brand: &crate::dbicons::DbBrand,
@@ -52,25 +50,46 @@ pub fn paint_db_brand(
     size: f32,
     color: Color32,
 ) {
-    let t = &brand.tris;
-    if t.verts.is_empty() || t.idx.is_empty() {
+    use egui::emath::GuiRounding;
+    if brand.tris.idx.is_empty() || size <= 0.0 {
         return;
     }
-    let k = size / 24.0;
-    let mesh = egui::Mesh {
-        vertices: t
-            .verts
-            .iter()
-            .map(|&[x, y]| egui::epaint::Vertex {
-                pos: Pos2::new(c.x + (x - 12.0) * k, c.y + (y - 12.0) * k),
-                uv: egui::epaint::WHITE_UV,
-                color,
-            })
-            .collect(),
-        indices: t.idx.iter().flat_map(|&[a, b, d]| [a, b, d]).collect(),
-        texture_id: Default::default(),
-    };
-    p.add(Shape::Mesh(std::sync::Arc::new(mesh)));
+    let ppp = p.pixels_per_point();
+    let px = (size * ppp).round().max(1.0) as usize;
+    let key = egui::Id::new(("db-brand", brand.name, size.to_bits()));
+    let texture = p
+        .ctx()
+        .data(|d| d.get_temp::<egui::TextureHandle>(key))
+        .filter(|t| t.size()[0] == px)
+        .unwrap_or_else(|| {
+            let mask = brand_mask(&brand.tris, px);
+            let texture = p.ctx().load_texture(brand.name, mask, egui::TextureOptions::LINEAR);
+            p.ctx().data_mut(|d| d.insert_temp(key, texture.clone()));
+            texture
+        });
+    let extent = Vec2::splat(px as f32 / ppp);
+    let rect = egui::Rect::from_min_size((c - extent * 0.5).round_to_pixels(ppp), extent);
+    let uv = egui::Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.));
+    p.image(texture.id(), rect, uv, color);
+}
+
+fn brand_mask(tris: &crate::dbicons::DbTris, px: usize) -> egui::FontImage {
+    use ab_glyph_rasterizer::{point, Rasterizer};
+    let mut raster = Rasterizer::new(px, px);
+    let k = px as f32 / 24.;
+    // 生成的三角形绕向一致，共边反向抵消，图标内部的空洞得以保留。
+    for tri in tris.idx {
+        let [a, b, c] = tri.map(|i| {
+            let [x, y] = tris.verts[i as usize];
+            point(x * k, y * k)
+        });
+        raster.draw_line(a, b);
+        raster.draw_line(b, c);
+        raster.draw_line(c, a);
+    }
+    let mut mask = egui::FontImage::new([px, px]);
+    raster.for_each_pixel(|i, coverage| mask.pixels[i] = coverage.min(1.0));
+    mask
 }
 
 /// 品牌图标的主题取色:暗色用提亮变体,浅色用加深变体
@@ -319,7 +338,7 @@ pub fn paint_table(p: &egui::Painter, rect: egui::Rect, color: Color32) {
     );
 }
 
-/// 标签页类型 glyph:表(网格)/查询(播放)/结构(横线);绝对位置绘制
+/// 标签页类型 glyph:表(网格)/查询(终端)/结构(横线);绝对位置绘制
 pub fn tab_glyph(ui: &mut Ui, kind: u8, color: egui::Color32, left: f32, center_y: f32) {
     let rect = egui::Rect::from_min_size(egui::pos2(left, center_y - 6.0), Vec2::splat(12.0));
     let p = ui.painter();
@@ -327,16 +346,10 @@ pub fn tab_glyph(ui: &mut Ui, kind: u8, color: egui::Color32, left: f32, center_
         0 => paint_table(p, rect, color),
         1 => {
             let c = rect.center();
-            let s = 3.2;
-            p.add(Shape::convex_polygon(
-                vec![
-                    egui::pos2(c.x - s / 2.0, c.y - s),
-                    egui::pos2(c.x - s / 2.0, c.y + s),
-                    egui::pos2(c.x + s, c.y),
-                ],
-                color,
-                Stroke::NONE,
-            ));
+            let stroke = Stroke::new(1.4, color);
+            p.line_segment([c + egui::vec2(-5., -4.), c + egui::vec2(-1., 0.)], stroke);
+            p.line_segment([c + egui::vec2(-1., 0.), c + egui::vec2(-5., 4.)], stroke);
+            p.line_segment([c + egui::vec2(0., 4.), c + egui::vec2(5., 4.)], stroke);
         }
         3 => {
             // 设计器:铅笔(斜杆 + 笔尖三角)

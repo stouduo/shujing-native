@@ -27,7 +27,7 @@ pub(super) fn draw(ui: &Ui, area: Rect, editor: &TextEditOutput) {
         egui::pos2(area.left(), area.bottom()),
     );
     let painter = ui.painter().with_clip_rect(gutter);
-    let x = area.left() - 6.0;
+    let x = area.left() - 10.0;
     painter.line_segment(
         [egui::pos2(x, area.top()), egui::pos2(x, area.bottom())],
         egui::Stroke::new(1.0, colors.border),
@@ -54,7 +54,7 @@ pub(super) fn draw(ui: &Ui, area: Rect, editor: &TextEditOutput) {
             );
         }
         painter.text(
-            egui::pos2(x - 6.0, y),
+            egui::pos2(x - 9.0, y),
             egui::Align2::RIGHT_CENTER,
             (index + 1).to_string(),
             theme::mono(if index >= 9999 { 9.0 } else { 11.0 }),

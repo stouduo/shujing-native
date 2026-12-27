@@ -83,7 +83,7 @@ fn catalog_search_reuses_indices_and_refreshes_on_rename() {
     assert!(!q.all.iter().any(|t| t.1 == old.all()[hits[0]].name));
 }
 
-fn shell_harness(mut app: ShujingApp) -> Harness<'static, ShujingApp> {
+pub(super) fn shell_harness(mut app: ShujingApp) -> Harness<'static, ShujingApp> {
     app.auto_connect_done = true;
     app.update_check_done = true;
     let mut h = Harness::builder()

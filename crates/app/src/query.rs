@@ -1,6 +1,7 @@
 //! 查询标签:SQL 编辑 + 执行 + 多结果集。
 mod autocomplete;
 mod gutter;
+pub(crate) mod bars;
 mod results;
 
 use ui_kit::theme::RespTip;
@@ -42,7 +43,7 @@ pub fn draw_query_view(
     egui::TopBottomPanel::top("query_toolbar")
         .show_separator_line(false)
         .exact_height(theme::toolbar_h())
-        .frame(egui::Frame::new().fill(p.panel).inner_margin(egui::Margin {
+        .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin {
             left: 14,
             right: 10,
             top: 0,
@@ -400,7 +401,7 @@ pub fn draw_query_view(
         .frame(
             egui::Frame::new()
                 .fill(p.bg)
-                .inner_margin(egui::Margin::symmetric(12, 12)),
+                .inner_margin(egui::Margin::symmetric(0, 2)),
         )
         .show(ctx, |ui| {
             let is_redis = conns
@@ -422,7 +423,7 @@ pub fn draw_query_view(
             }
             // 编辑器卡片:有无结果都保持上下分割结构,运行后无布局跳动
             let editor_h = if !q.results.is_empty() {
-                (ui.available_height() * 0.32).clamp(110.0, 260.0)
+                (ui.available_height() * 0.37).clamp(110.0, 340.0)
             } else {
                 // 空态也只占上部(预留底部诊断条 20px),下方留给结果占位区
                 ((ui.available_height() - 20.0) * 0.45).clamp(140.0, 320.0)
@@ -504,12 +505,9 @@ pub fn draw_query_view(
                 });
             }
 
-            // 编辑器容器:比页面底亮半级(input_bg)+描边圆角,传达"代码区"语义;
-            // 左内边距留出行号 gutter(与高亮 layouter 同源行高,滚动同步)
+            // 行号和编辑器使用同一背景，底部边线划分结果区。
             let editor_frame = egui::Frame::new()
-                .fill(p.input_bg)
-                .stroke(egui::Stroke::new(1.0, p.border))
-                .corner_radius(egui::CornerRadius::same(theme::radius_card() as u8))
+                .fill(p.bg)
                 .inner_margin(egui::Margin {
                     left: 44,
                     right: 12,
@@ -567,7 +565,7 @@ pub fn draw_query_view(
                                         } else {
                                             ui_kit::t!("SELECT / INSERT / UPDATE / DDL …    ⌘↵ Run    ⌃Space Complete", "SELECT / INSERT / UPDATE / DDL …    ⌘↵ 运行    ⌃Space 补全")
                                         })
-                                        .font(theme::mono(12.0))
+                                        .font(theme::mono(14.0))
                                         .color(p.muted),
                                     )
                                     .desired_width(f32::INFINITY)
@@ -675,6 +673,7 @@ pub fn draw_query_view(
             }
             ui.add_space(10.0);
 
+            theme::hairline_at_cursor(ui);
             results::draw(ui, conns, tab_id, q, &mut actions);
         });
 

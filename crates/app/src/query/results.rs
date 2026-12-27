@@ -112,6 +112,7 @@ fn summary(ui: &mut Ui, id: &str, q: &QueryTab, editable: bool) {
     let selection = grid::selection(ui.ctx(), id, (r.rows.len(), r.columns.len()));
     let lineage = q.result_lineage.as_deref().filter(|cols| !cols.is_empty());
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        super::bars::selector(ui, id, r, editable && !q.q_changes.is_empty());
         if let Some(((r1, c1), (r2, c2))) = selection {
             if theme::tool_button(
                 ui,
@@ -179,6 +180,14 @@ pub(super) fn draw(
             Layout::left_to_right(Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add_space(10.);
+                if q.results.len() == 1 && ui.available_width() > 680. {
+                    ui.label(
+                        theme::strong(ui_kit::t!("Results", "查询结果"), 13.)
+                            .color(theme::c().text),
+                    );
+                    theme::vsep(ui);
+                }
                 let go = switcher(ui, q);
                 summary(ui, &grid_id, q, editable);
                 go

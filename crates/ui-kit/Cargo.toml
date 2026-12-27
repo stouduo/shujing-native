@@ -5,6 +5,7 @@ edition = "2021"
 description = "iOS 风格深浅双主题 egui 组件库(从数镜沉淀:控件/图标/滚动纪律)"
 
 [dependencies]
+ab_glyph_rasterizer = "0.1"
 egui = "0.31"
 i18n = { path = "../i18n" }
 

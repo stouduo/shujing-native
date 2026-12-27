@@ -514,7 +514,7 @@ pub struct ShujingApp {
     /// 会话持久化
     pub snippets: std::sync::Arc<Vec<String>>,
     pub settings_open: bool,
-    /// 键盘快捷键速查弹窗(独立窗口;入口在顶栏「更多」与 ⌘⇧/)
+    /// 键盘快捷键速查弹窗(独立窗口;入口在顶栏「管理」与 ⌘⇧/)
     pub shortcuts_open: bool,
     /// Parquet 文件预览(路径,解析结果)
     pub parquet_preview: Option<(String, shujing_core::parquet_preview::ParquetPreview)>,
@@ -537,12 +537,8 @@ pub struct ShujingApp {
     pub auto_backup_running: bool,
     pub plugin_run: Option<crate::app::PluginRunState>,
     pub query_history: Option<crate::app::HistoryState>,
-    /// 工具箱(单实例,不在标签页里;批次128 从 tablist 拆出)
+    /// 开发工具共享的输入和后台任务状态。
     pub toolbox: crate::app::ToolboxTab,
-    /// 工具箱视图开关:开时主区画工具箱(标签条仍画,点标签即离开)
-    /// 工具箱组在侧栏的展开状态(默认收起:常驻可见,点开见工具树;
-    /// 仅本会话)
-    pub toolbox_open: bool,
     /// 上次显示的表页，使用稳定 ID 以支持关闭、拖动和重排标签。
     pub last_table_id: Option<String>,
     pub plugin_manager_open: bool,
@@ -600,6 +596,7 @@ pub struct ShotState {
 
 /// settings.json 里密度皮肤(标准 / 紧凑)的键:保存与启动恢复共用同一个名字
 pub(crate) const SETTINGS_KEY_DENSITY: &str = "density";
+const SETTINGS_KEY_STATUS_DOTS: &str = "statusDots";
 
 impl ShujingApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -654,6 +651,11 @@ impl ShujingApp {
             .and_then(|v| v.get(SETTINGS_KEY_DENSITY).and_then(|x| x.as_u64()))
             .unwrap_or(0) as usize;
         crate::theme::set_density(density);
+        let dots = settings
+            .as_ref()
+            .and_then(|v| v.get(SETTINGS_KEY_STATUS_DOTS)?.as_bool())
+            .unwrap_or(true);
+        crate::theme::set_status_dots(dots);
         // 预设显式持久化优先;旧配置只有 dark 布尔 → 基调默认预设;
         // 跟随系统时明暗由系统外观决定(忽略持久化预设,取该基调默认)
         if !follow_system {
@@ -728,7 +730,6 @@ impl ShujingApp {
             plugin_run: None,
             query_history: None,
             toolbox: Default::default(),
-            toolbox_open: false,
             last_table_id: None,
             plugin_manager_open: false,
             plugin_drivers_cache: None,
@@ -818,13 +819,11 @@ impl ShujingApp {
             Ok(scene) if crate::toolbox::shot_tool(scene).is_some() => {
                 if let Some(tool) = crate::toolbox::shot_tool(scene) {
                     app.open_tool_tab(tool);
-                    app.toolbox_open = true;
                     crate::toolbox::shot_fill(&mut app.toolbox, scene);
                 }
             }
             Ok("toolbox-img") => {
                 app.open_tool_tab(crate::toolbox::Tool::Img);
-                app.toolbox_open = true;
                 // 装机包真机全链路:SHUJING_IMG_SRC 加载源图进页面;
                 // SHUJING_IMG_SAVE 按页面默认参数(JPEG q85、等比宽 160)
                 // 真转换真写文件,供与 sips/直接调用逐字节对拍
@@ -836,7 +835,6 @@ impl ShujingApp {
             }
             Ok("toolbox-qr") => {
                 app.open_tool_tab(crate::toolbox::Tool::Qr);
-                app.toolbox_open = true;
                 crate::toolbox::shot_fill(&mut app.toolbox, "toolbox-qr");
                 // 装机包真机全链路:给了 SHUJING_QR_SAVE 就按页面默认参数
                 // 真编码、真写 PNG(绕过对话框),供与测试产出逐字节对拍
@@ -857,7 +855,6 @@ impl ShujingApp {
             }
             Ok("toolbox-ws") => {
                 app.open_tool_tab(crate::toolbox::Tool::Ws);
-                app.toolbox_open = true;
                 // 装机包真机自截图:给了 SHUJING_WS_URL 就真连、真发
                 // (对手是本地起的手写 RFC 服务器),否则只展示表单
                 let url = std::env::var("SHUJING_WS_URL")
@@ -1137,6 +1134,7 @@ impl ShujingApp {
             "english": ui_kit::i18n::is_english(),
         });
         json[SETTINGS_KEY_DENSITY] = serde_json::json!(crate::theme::density_idx());
+        json[SETTINGS_KEY_STATUS_DOTS] = serde_json::json!(crate::theme::status_dots());
         let _ = std::fs::write(path, json.to_string());
     }
 
@@ -1510,10 +1508,7 @@ impl ShujingApp {
         });
     }
 
-    /// 打开开发工具箱(批次128:不再占用标签页,主区切到工具箱视图;
-    /// 点任意标签即离开)。单实例天然成立:状态就一份
-    /// 打开一个工具标签(批次131:工具箱是侧栏常驻树,每个工具独立标签;
-    /// 同一工具再点 = 激活已有标签)
+    /// 右上角工具箱里的每个工具使用独立标签，重复打开时激活已有标签。
     pub fn open_tool_tab(&mut self, tool: crate::toolbox::Tool) {
         if let Some(i) = self
             .tabs
@@ -5655,6 +5650,7 @@ impl ShujingApp {
                         if databases.is_empty() {
                             databases = vec!["main".to_string()];
                         }
+                        let first_load = tree.databases.is_empty();
                         tree.databases = databases;
                         // 会话恢复:优先展开上次使用的库(被筛选隐藏的库除外)
                         let visible = tree.visible_dbs.clone();
@@ -5669,8 +5665,8 @@ impl ShujingApp {
                                 tree.expanded_db = Some(db);
                             }
                         }
-                        // 没有要恢复的展开库就展开列表里第一个可见的
-                        if tree.expanded_db.is_none() {
+                        // 首次加载才默认展开。刷新时保留用户手动收起的状态。
+                        if first_load && tree.expanded_db.is_none() {
                             tree.expanded_db = tree.databases.iter().find(|d| shown(d)).cloned();
                         }
                         // 展开的库还没拉过表清单就拉一次:会话恢复只带回了展开状态,

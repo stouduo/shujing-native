@@ -1,6 +1,8 @@
 //! 表数据网格视图 + 标签栏 + 连接弹窗 + eframe::App 实现。
 //! egui 即时模式惯例:绘制函数返回"动作",由 update 循环执行(避免 self 双重借用)。
+mod db_type_picker;
 mod footer;
+mod inspector;
 
 use ui_kit::theme::RespTip;
 
@@ -117,6 +119,10 @@ pub enum TabAction {
     SetPageSize {
         tab_id: String,
         size: usize,
+    },
+    ExportRow {
+        tab_id: String,
+        index: usize,
     },
     ExportFile {
         tab_id: String,
@@ -516,9 +522,6 @@ pub enum ConnAction {
 // ---------------------------------------------------------------- 标签栏
 
 pub(crate) fn draw_tabs(app: &mut ShujingApp, ctx: &egui::Context) {
-    if app.tabs.is_empty() {
-        return;
-    }
     let p = theme::c();
     let mut activate: Option<usize> = None;
     let mut close: Option<usize> = None;
@@ -536,9 +539,8 @@ pub(crate) fn draw_tabs(app: &mut ShujingApp, ctx: &egui::Context) {
             rename = None;
         }
     }
-    // 只在 active 发生变化时把对应标签滚进可视区;首次绘制不强行滚动,避免打断用户。
+    // 恢复会话、切换标签或调整窗口时确保当前标签可见，手动横滚不回弹。
     let last_active = ctx.memory(|m| m.data.get_temp::<usize>(egui::Id::new("tabbar-active")));
-    let active_changed = last_active.is_some() && last_active != Some(app.active_tab);
     let mut active_rect: Option<egui::Rect> = None;
 
     egui::TopBottomPanel::top("tabbar")
@@ -555,14 +557,31 @@ pub(crate) fn draw_tabs(app: &mut ShujingApp, ctx: &egui::Context) {
             // 单向滚动区合并滚轮的 y 分量到 x(默认 false 时横向区无视纯 y 滚轮);
             // native 直改 offset 的路径零动画,配合上面的 smooth=raw 覆写=一步到位
             ui.style_mut().always_scroll_the_only_direction = true;
-            // 标签条单独占左侧可滚动视口;“全部标签/＋”固定在右侧,不随标签滚动,
+            // 标签条单独占左侧可滚动视口;“全部标签、管理、新建查询”固定在右侧,不随标签滚动,
             // 标签再多也能直接点到,不需要先滚到末尾。
             let bar_h = theme::tabbar_h() - 1.0;
             let full_w = ui.available_width();
-            let controls_w = 92.0 + 8.0;
+            let small = full_w < 845.;
+            let controls_w = if small {
+                196.
+            } else if ui_kit::i18n::is_english() {
+                444.
+            } else {
+                396.
+            };
+            let show_sidebar = crate::appbar::sidebar_hidden(ctx);
+            let inset = if show_sidebar { 32. } else { 0. };
+            let tab_width = (full_w - controls_w - inset).max(1.);
+            let old_width = ctx.data_mut(|d| {
+                let key = egui::Id::new("tabbar-width");
+                let old = d.get_temp::<f32>(key);
+                d.insert_temp(key, tab_width);
+                old
+            });
+            let active_changed =
+                last_active != Some(app.active_tab) || old_width != Some(tab_width);
             let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(full_w, bar_h), Sense::hover());
             // 标签条台阶:底缘 1px 分隔线,与下方工具栏/内容区分层。
-            // 先画(标签在下划线里压上去);若画在标签之后,会把激活标签的下划线盖掉
             ui.painter().line_segment(
                 [
                     egui::pos2(bar_rect.left(), bar_rect.bottom() - 0.5),
@@ -571,18 +590,27 @@ pub(crate) fn draw_tabs(app: &mut ShujingApp, ctx: &egui::Context) {
                 egui::Stroke::new(1.0, p.border),
             );
             let tabs_rect = egui::Rect::from_min_size(
-                bar_rect.min,
-                egui::vec2((full_w - controls_w).max(80.0), bar_h),
+                bar_rect.min + egui::vec2(inset, 0.),
+                egui::vec2(tab_width, bar_h),
             );
             let controls_rect = egui::Rect::from_min_max(
                 egui::pos2(bar_rect.right() - controls_w, bar_rect.top()),
                 bar_rect.max,
             );
+            if show_sidebar {
+                let mut left = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(bar_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                crate::appbar::sidebar_toggle(&mut left);
+            }
             let mut tabs_ui = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(tabs_rect)
-                    .layout(Layout::left_to_right(Align::Center)),
+                    .layout(Layout::top_down(Align::Min)),
             );
+            tabs_ui.shrink_clip_rect(tabs_rect);
             let scroll_out = egui::ScrollArea::horizontal()
                 .id_salt("tabbar-scroll")
                 .auto_shrink([false, true])
@@ -693,7 +721,7 @@ pub(crate) fn draw_tabs(app: &mut ShujingApp, ctx: &egui::Context) {
                             if !renaming_now && (primary_pressed_now || middle_pressed_now) {
                                 if let Some(pp) = press_origin {
                                     // 浮层打开时不登记
-                                    let in_rect = tab_rect.contains(pp);
+                                    let in_rect = tab_rect.contains(pp) && tabs_rect.contains(pp);
                                     if in_rect && !bg_layer(ui.ctx(), pp) {
                                         tab_dbg(format!(
                                             "press {pp:?} tab{i} BLOCK:layer={:?}",
@@ -823,16 +851,14 @@ pub(crate) fn draw_tabs(app: &mut ShujingApp, ctx: &egui::Context) {
                     });
                     if active_changed {
                         if let Some(rect) = active_rect {
-                            // 只在激活标签(部分)不可见时才滚入居中——原来每次激活都
-                            // 强制居中,快速连点时上一次激活的瞬跳会把下一个点击目标
-                            // 挪走(真机日志实锤:max_d=0 的死点击,松开落在标签外)
+                            // 仅滚动到刚好能看全当前标签的位置，避免挤走前面的标签。
                             let vp = ui.clip_rect();
                             let out_of_view =
                                 rect.left() < vp.left() + 2.0 || rect.right() > vp.right() - 2.0;
                             if out_of_view {
                                 ui.scroll_to_rect_animation(
                                     rect,
-                                    Some(egui::Align::Center),
+                                    None,
                                     egui::style::ScrollAnimation::none(),
                                 );
                             }
@@ -843,31 +869,44 @@ pub(crate) fn draw_tabs(app: &mut ShujingApp, ctx: &egui::Context) {
                 scroll_out.state.offset.x.to_bits(),
                 std::sync::atomic::Ordering::Relaxed,
             );
-            // 固定右侧控件:“全部标签”。新建查询只有顶部工具栏那一个入口(⌘T),
-            // 这里原来的 ＋ 是重复的
             let mut controls_ui = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(controls_rect)
                     .layout(Layout::right_to_left(Align::Center)),
             );
-            let _ = theme::tool_menu(
-                &mut controls_ui,
-                None,
-                ui_kit::t!("All tabs", "全部标签"),
-                "",
-                |ui| {
-                    ui.set_min_width(220.0);
-                    for (i, t) in app.tabs.iter().enumerate() {
-                        let sel = i == app.active_tab;
-                        ui.horizontal(|ui| {
-                            if theme::menu_item_ex(ui, &t.title, sel, false, true).clicked() {
+            controls_ui.spacing_mut().item_spacing.x = 4.;
+            app.workbench_commands(&mut controls_ui, small);
+            if app.tabs.is_empty() {
+                return;
+            }
+            theme::vsep(&mut controls_ui);
+            let all = ui_kit::t!("All tabs", "全部标签");
+            let label = if small {
+                String::new()
+            } else {
+                format!("{all} · {}", app.tabs.len())
+            };
+            let _ = theme::tool_menu(&mut controls_ui, Some(&icons::ROWS), &label, all, |ui| {
+                ui.set_width(246.);
+                let max_height = (ctx.screen_rect().height() - 100.).max(60.);
+                ui.set_max_height(max_height);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
+                        for (i, t) in app.tabs.iter().enumerate() {
+                            let selected = i == app.active_tab;
+                            let label = icons::clip(&t.title, 30);
+                            let entry = theme::menu_item_ex(ui, &label, selected, false, true);
+                            if entry.clicked() {
                                 activate = Some(i);
                                 ui.close_menu();
                             }
-                        });
-                    }
-                },
-            );
+                            if label != t.title {
+                                entry.tip(t.title.as_str());
+                            }
+                        }
+                    });
+                });
+            });
         });
 
     ctx.memory_mut(|m| {
@@ -951,7 +990,7 @@ pub struct TabEvents {
     pub rename_cancel: bool,
 }
 
-/// 自绘单个标签:DBX 式方框(细描边;激活态薄荷绿淡底)
+/// 激活标签使用独立底色，关闭按钮只在激活或悬停时显示。
 fn draw_one_tab(
     ui: &mut egui::Ui,
     active: bool,
@@ -974,6 +1013,14 @@ fn draw_one_tab(
         w - 76.0,
     );
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), Sense::click_and_drag());
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::SelectableLabel,
+            true,
+            format!("{} · {title}", ui_kit::t!("Tab", "标签")),
+        )
+    });
+
     let close_rect = egui::Rect::from_center_size(
         egui::pos2(rect.right() - 16.0, rect.center().y),
         egui::vec2(22.0, 22.0),
@@ -1018,33 +1065,34 @@ fn draw_one_tab(
     });
 
     let painter = ui.painter();
-    // CPUI 线式页签:没有方框;激活 = 贴底 2px 文字色下划线(压在标签条的发丝线上,
-    // 经典线页签收口),悬停垫淡底;未激活只有次级文字。激活语义从"强调色底/描边"
-    // 改为"文字变亮 + 下划线"(批次83 的 accent 纪律让位给 CPUI 观感)
-    if !active && resp.hovered() {
-        painter.rect_filled(rect, 0, theme::tint(p.text, 10));
+    let face = egui::Rect::from_center_size(rect.center(), egui::vec2(w - 2., 33f32.min(h - 6.)));
+    if active && theme::is_graphite() {
+        painter.rect_filled(face, 5, p.hover);
+    } else if active {
+        painter.rect_filled(face, 6, p.bg);
+        painter.rect_stroke(
+            face,
+            6,
+            egui::Stroke::new(1., p.border),
+            egui::StrokeKind::Inside,
+        );
+    } else if resp.hovered() {
+        painter.rect_filled(face, 6, if theme::is_graphite() { p.header } else { p.border });
     }
-    if active {
-        // 下划线贴"可见底"画:标签条的内容区裁剪比标签矩形矮 ~5.5px(ScrollArea
-        // 内容对齐的怪癖,探针实测 rect.bottom=82.5 / clip.bottom=77,旧方框的底边
-        // 一直被裁掉、只是被整块填充色掩盖),按 rect.bottom 画整条都落在裁剪区外
-        let y = painter.clip_rect().bottom().min(rect.bottom()) - 1.0;
-        painter.line_segment(
-            [
-                egui::pos2(rect.left() + 12.0, y),
-                egui::pos2(rect.right() - 12.0, y),
-            ],
-            egui::Stroke::new(2.0, p.text),
+    // 两侧只露出部分标签时，按可见宽度排标题，避免出现半个图标或一截后缀。
+    let visible = rect.intersect(ui.clip_rect());
+    let partial = visible.width() + 1. < rect.width();
+    if partial && visible.is_positive() {
+        resp.clone().tip(title);
+    }
+    if !partial || visible.width() >= 61. {
+        icons::tab_glyph(
+            ui, glyph,
+            if active { p.accent } else if glyph == 1 { p.sql_keyword } else { p.muted },
+            visible.left() + 12., rect.center().y,
         );
     }
-    icons::tab_glyph(
-        ui,
-        glyph,
-        if active { p.text } else { p.text2 },
-        rect.left() + 14.0,
-        rect.center().y,
-    );
-    let tcol = if active { p.text } else { p.text2 };
+    let tcol = if active { p.text } else { p.muted };
     if let Some(draft) = rename_draft.as_deref_mut() {
         let iren = egui::Rect::from_min_max(
             egui::pos2(rect.left() + 30.0, rect.center().y - 11.0),
@@ -1079,16 +1127,22 @@ fn draw_one_tab(
         rename_commit = enter && (r.has_focus() || r.lost_focus());
         rename_cancel =
             (press_outside || ui.input(|i| i.key_pressed(egui::Key::Escape))) && !rename_commit;
-    } else {
-        let text_painter = ui.painter().with_clip_rect(egui::Rect::from_min_max(
-            egui::pos2(rect.left() + 32.0, rect.top()),
-            egui::pos2(rect.right() - 30.0, rect.bottom()),
-        ));
-        text_painter.galley(
-            egui::pos2(rect.left() + 32.0, rect.center().y - title_g.size().y / 2.0),
-            title_g,
+    } else if !partial || visible.width() >= 61. {
+        let x = visible.left() + 32.;
+        let max = (visible.right() - 6.).min(rect.right() - 30.);
+        let text = if partial {
+            icons::text_galley(ui.painter(), title.to_owned(), font, Color32::PLACEHOLDER, (max - x).max(1.))
+        } else {
+            title_g
+        };
+        let clip = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(max, rect.bottom()));
+        ui.painter().with_clip_rect(clip).galley(
+            egui::pos2(x, rect.center().y - text.size().y / 2.),
+            text,
             tcol,
         );
+    } else if visible.width() >= 24. && !close_hovered {
+        icons::paint_icon(ui.painter(), &icons::ELLIPSIS, visible.center(), 14., p.muted);
     }
 
     if close_hovered {
@@ -1102,7 +1156,9 @@ fn draw_one_tab(
     } else {
         p.muted
     };
-    icons::paint_close(ui.painter(), close_rect.center(), 4.0, xcol);
+    if (active || resp.hovered()) && visible.contains_rect(close_rect) && (visible.width() >= 61. || close_hovered) {
+        icons::paint_close(ui.painter(), close_rect.center(), 3.6, xcol);
+    }
     (
         TabEvents {
             activated,
@@ -1128,17 +1184,17 @@ fn order_chip(
 ) -> Option<Option<(String, bool)>> {
     let label = match &tab.sort {
         Some((col, asc)) => {
-            format!("ORDER BY {} {}", icons::clip(col, 16), if *asc { "↑" } else { "↓" })
+            format!("{} {}", icons::clip(col, 10), if *asc { "↑" } else { "↓" })
         }
-        None => "ORDER BY".to_string(),
+        None => ui_kit::t!("Sort", "排序").to_string(),
     };
     let mut pick: Option<(String, bool)> = None;
     let mut clear = false;
     let _ = theme::tool_menu(
         ui,
-        Some(&icons::LIST_FILTER),
+        Some(&icons::ARROW_UP_DOWN),
         &label,
-        "",
+        "ORDER BY",
         |ui| {
             ui.set_min_width(200.0);
             let cols: Vec<String> = tab
@@ -1193,6 +1249,69 @@ fn order_chip(
 
 // ---------------------------------------------------------------- 表数据视图
 
+fn table_switch(ui: &mut egui::Ui, compact: bool) -> bool {
+    let p = theme::c();
+    let width = if compact {
+        34.
+    } else if ui_kit::i18n::is_english() {
+        91.
+    } else {
+        70.
+    };
+    let (r, _) = ui.allocate_exact_size(egui::vec2(width * 2. + 6., 32.), Sense::hover());
+    let mut open = false;
+    for (i, (icon, label)) in [
+        (&icons::TABLE, ui_kit::t!("Data", "数据")),
+        (&icons::TABLE_PROPS, ui_kit::t!("Structure", "结构")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rect = egui::Rect::from_min_size(
+            r.min + egui::vec2(3. + i as f32 * width, 3.),
+            egui::vec2(width, 26.),
+        );
+        let resp = ui.interact(rect, ui.id().with(("table-mode", i)), Sense::click());
+        if i == 0 {
+            ui.painter().hline(
+                rect.left() + 7.0..=rect.right() - 7.0,
+                rect.bottom() + 2., egui::Stroke::new(1.5, p.accent),
+            );
+        } else if resp.hovered() {
+            ui.painter().rect_filled(rect, 4, p.hover);
+        }
+        let x = if compact {
+            rect.center().x
+        } else {
+            rect.left() + 17.
+        };
+        icons::paint_icon(
+            ui.painter(),
+            icon,
+            egui::pos2(x, rect.center().y),
+            15.,
+            if i == 0 { p.accent } else { p.muted },
+        );
+        if !compact {
+            ui.painter().text(
+                egui::pos2(x + 13., rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                label,
+                egui::FontId::proportional(theme::fs_px(12.5)),
+                if i == 0 { p.text } else { p.text2 },
+            );
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+        if i == 1 && resp.clicked() {
+            open = true;
+        }
+        if compact {
+            resp.tip(label);
+        }
+    }
+    open
+}
+
 pub(crate) fn draw_table_view(
     ctx: &egui::Context,
     tab_id: &str,
@@ -1209,7 +1328,7 @@ pub(crate) fn draw_table_view(
     let mut toolbar_menu: Option<TabAction> = None;
     // 页面工具栏「导出」菜单选中的格式(0 CSV / 1 Excel / 2 SQL)
     let mut export: Option<u8> = None;
-    // ---- 查询栏(36pt,DBX 式):WHERE / ORDER BY 芯片 + 快速筛选;右侧 更多/刷新/新增行/保存/丢弃
+    // ---- 表格工具栏，未保存操作另占一行
     egui::TopBottomPanel::top("table_querybar")
         .show_separator_line(false)
         .exact_height(theme::querybar_h())
@@ -1220,17 +1339,23 @@ pub(crate) fn draw_table_view(
             bottom: 0,
         }))
         .show(ctx, |ui| {
-            theme::hairline_top(ui);
             ui.horizontal_centered(|ui| {
-                // 窄窗口(脏状态更窄)把"新增行"收进 ···,给芯片和筛选框让位
+                // 窄窗口把"新增行"收进 ···,给芯片和筛选框让位
                 let compact = ui.available_width()
-                    < if tab.changes.is_empty() {
-                        900.0
+                    < if ui_kit::i18n::is_english() {
+                        970.
                     } else {
-                        1040.0
+                        860.
                     };
-                ui.spacing_mut().item_spacing.x = 6.0;
-
+                ui.spacing_mut().item_spacing.x = if compact { 2. } else { 5. };
+                if table_switch(ui, compact) {
+                    actions.push(TabAction::OpenStructure {
+                        conn_id: tab.conn_id.clone(),
+                        table: tab.table.clone(),
+                        database: tab.database.clone(),
+                    });
+                }
+                theme::vsep(ui);
                 // WHERE 芯片:开关字段/自由模式筛选栏;已有生效条件时点亮
                 let where_active = tab
                     .applied_where
@@ -1255,19 +1380,19 @@ pub(crate) fn draw_table_view(
                 }
 
                 // 快速筛选:全列模糊匹配,回车应用
-                let fresp = theme::filter_box(
+                let fresp = theme::search_box(
                     ui,
                     "table-filter",
                     &mut tab.filter,
-                    ui_kit::t!("Filter rows (⌘F)", "筛选行 (⌘F)"),
-                    if compact { 150.0 } else { 220.0 },
+                    ui_kit::t!("Find rows (⌘F)", "查找行 (⌘F)"),
+                    if compact { 111.0 } else { 158.0 },
                 );
                 fresp.clone().tip(ui_kit::t!(
                     "Press Enter to filter (fuzzy match across all columns)",
                     "回车应用筛选(全列模糊匹配)"
                 ));
                 let enter = fresp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if enter {
+                if enter || (fresp.changed() && tab.filter.is_empty()) {
                     let new_filter =
                         (!tab.filter.trim().is_empty()).then(|| tab.filter.trim().to_string());
                     if new_filter != tab.active_filter {
@@ -1279,56 +1404,14 @@ pub(crate) fn draw_table_view(
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if !tab.changes.is_empty() {
-                        let save_label = ui_kit::tf!("Save {}", "保存 {}", tab.changes.len());
-                        let save =
-                            theme::button_shortcut(ui, &save_label, "⌘S", theme::BtnKind::Success);
-                        save.clone().tip(ui_kit::t!(
-                            "Save all unsaved changes (⌘S)",
-                            "保存全部未保存修改 (⌘S)"
-                        ));
-                        if save.clicked() {
-                            actions.push(TabAction::SaveChanges {
-                                tab_id: tab_id_s.clone(),
-                            });
-                        }
-                        let discard = theme::button(
-                            ui,
-                            ui_kit::t!("Discard Changes", "丢弃修改"),
-                            theme::BtnKind::Danger,
-                        );
-                        discard.clone().tip(ui_kit::t!(
-                            "Discard unsaved cell changes",
-                            "丢弃未保存的单元格修改"
-                        ));
-                        if discard.clicked() {
-                            actions.push(TabAction::DiscardChanges {
-                                tab_id: tab_id_s.clone(),
-                            });
-                        }
-                    }
-                    // 表结构 / 设计表(批次131:从表格上方的独立行并入本工具栏,
-                    // 消掉"上下两条工具栏"的怪观感;右到左布局,排脏状态按钮左边)
+                    ui.spacing_mut().item_spacing.x = if compact { 2. } else { 5. };
                     if theme::tool_button(
                         ui,
                         Some(&icons::PENCIL_RULER),
-                        ui_kit::t!("Design Table", "设计表"),
                         "",
+                        ui_kit::t!("Design Table", "设计表"),
                     ) {
                         actions.push(TabAction::OpenDesigner {
-                            conn_id: tab.conn_id.clone(),
-                            table: tab.table.clone(),
-                            database: tab.database.clone(),
-                        });
-                    }
-                    if theme::tool_button(
-                        ui,
-                        Some(&icons::TABLE_PROPS),
-                        ui_kit::t!("Structure", "表结构"),
-                        "",
-                    ) {
-                        actions.push(TabAction::OpenStructure {
                             conn_id: tab.conn_id.clone(),
                             table: tab.table.clone(),
                             database: tab.database.clone(),
@@ -1337,15 +1420,13 @@ pub(crate) fn draw_table_view(
                     let conn_is_mongo = conns
                         .iter()
                         .any(|c| c.id == tab.conn_id && c.db_type == shujing_core::DbType::Mongo);
-                    let more = theme::tool_menu(
+                    theme::tool_menu(
                         ui,
                         Some(&icons::ELLIPSIS),
                         "",
                         ui_kit::t!("More actions", "更多操作"),
                         |ui| {
-                            // 这里只放"这一页怎么看":列显隐与复制格式。全局功能(数据传输/对比、
-                            // 外观、设置)在顶部应用工具栏,导出在页面工具栏的「导出」,整行详情在
-                            // 单元格右键菜单——此前各有一份,是重复入口
+                            // 当前页操作。传输和对比统一由标签栏的「管理」菜单打开。
                             ui.set_min_width(180.0);
                             if compact {
                                 if theme::menu_item(ui, &ui_kit::t!("Add Row", "新增行")).clicked() {
@@ -1502,12 +1583,29 @@ pub(crate) fn draw_table_view(
                         },
                     );
 
+                    if theme::tool_button_on(
+                        ui,
+                        Some(&icons::COLUMNS),
+                        "",
+                        ui_kit::t!("Row details", "行详情"),
+                        !tab.rows.is_empty(),
+                    ) {
+                        tab.detail = !tab.detail;
+                        if tab.detail && tab.selected.is_none() {
+                            tab.selected = Some((0, 0));
+                        }
+                    }
+                    theme::vsep(ui);
                     // 导出:页面工具栏这一处(原先底栏和 ··· 菜单各有一份)
                     let _ = theme::tool_menu(
                         ui,
                         Some(&icons::DOWNLOAD),
+                        if compact {
+                            ""
+                        } else {
+                            ui_kit::t!("Export", "导出")
+                        },
                         ui_kit::t!("Export", "导出"),
-                        "",
                         |ui| {
                             ui.set_min_width(170.0);
                             if theme::menu_item(ui, &ui_kit::t!("Export CSV", "导出 CSV")).clicked() {
@@ -1564,6 +1662,56 @@ pub(crate) fn draw_table_view(
             theme::hairline_bottom(ui);
         });
 
+    if !tab.changes.is_empty() {
+        egui::TopBottomPanel::top("pending-edits")
+            .exact_height(theme::querybar_h() - 6.)
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.header)
+                    .inner_margin(egui::Margin::symmetric(14, 0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.label(
+                        theme::strong(
+                            ui_kit::tf!("{} unsaved edits", "{} 处修改未保存", tab.changes.len()),
+                            12.,
+                        )
+                        .color(p.orange),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let save_label = ui_kit::tf!("Save {}", "保存 {}", tab.changes.len());
+                        let save =
+                            theme::button_shortcut(ui, &save_label, "⌘S", theme::BtnKind::Primary);
+                        save.clone().tip(ui_kit::t!(
+                            "Save all unsaved changes (⌘S)",
+                            "保存全部未保存修改 (⌘S)"
+                        ));
+                        if save.clicked() {
+                            actions.push(TabAction::SaveChanges {
+                                tab_id: tab_id_s.clone(),
+                            });
+                        }
+                        let discard = theme::button(
+                            ui,
+                            ui_kit::t!("Discard Changes", "丢弃修改"),
+                            theme::BtnKind::Ghost,
+                        );
+                        discard.clone().tip(ui_kit::t!(
+                            "Discard unsaved cell changes",
+                            "丢弃未保存的单元格修改"
+                        ));
+                        if discard.clicked() {
+                            actions.push(TabAction::DiscardChanges {
+                                tab_id: tab_id_s.clone(),
+                            });
+                        }
+                    });
+                });
+                theme::hairline_bottom(ui);
+            });
+    }
     if let Some(a) = toolbar_menu {
         actions.push(a);
     }
@@ -1796,21 +1944,28 @@ pub(crate) fn draw_table_view(
         if !detail_ready {
             tab.detail = false;
         } else {
-            let (sr, _) = tab.selected.unwrap();
-            let row_no = sr + 1;
             let mut close_detail = false;
             egui::SidePanel::right("row_detail_panel")
                 .resizable(false)
                 .show_separator_line(false)
-                .exact_width(384.0)
+                .exact_width(if ctx.available_rect().width() < 900. {
+                    236.
+                } else {
+                    274.
+                })
                 .frame(
                     egui::Frame::new()
-                        .fill(p.panel)
-                        .stroke(egui::Stroke::new(1.0, p.border))
-                        .inner_margin(egui::Margin::same(12)),
+                        .fill(p.bg)
+                        .inner_margin(egui::Margin::symmetric(16, 0)),
                 )
                 .show(ctx, |ui| {
-                    close_detail = detail_body(ui, &tab_id_s, &tab.columns, tab.rows.view(), row_no);
+                    let edge = ui.max_rect().left() - 16.;
+                    ui.painter().vline(
+                        edge,
+                        ui.max_rect().y_range(),
+                        egui::Stroke::new(1., p.border),
+                    );
+                    close_detail = inspector::draw(ui, &tab_id_s, tab, &mut actions);
                 });
             // Esc 关闭详情;输入框聚焦时不抢(避免打断编辑中的 Esc 取消)
             let editing_any = matches!(tab.editing, Some(_));
@@ -1944,16 +2099,7 @@ pub(crate) fn draw_table_view(
                 let desired_w =
                     if tab.show_rowno { 48.0 } else { 0.0 } + col_widths.iter().sum::<f32>();
 
-                // 注意:必须在外层 ui 上设置,ScrollArea 自己的滚动条不会读取闭包内 ui 的 spacing。
-                // 主题默认是 floating + dormant 全透明,不显式改就会“看不见横向滚动条”。
-                ui.spacing_mut().scroll.floating = false;
-                // 常驻、足够显眼:用户反馈“表格没有横向滚动条”,不能再用静止透明样式
-                ui.spacing_mut().scroll.dormant_handle_opacity = 0.9;
-                ui.spacing_mut().scroll.dormant_background_opacity = 0.15;
-                ui.spacing_mut().scroll.interact_handle_opacity = 1.0;
-                ui.spacing_mut().scroll.active_handle_opacity = 1.0;
-                ui.spacing_mut().scroll.bar_width = 12.0;
-                ui.spacing_mut().scroll.bar_inner_margin = 2.0;
+                theme::grid_scroll_style(ui);
                 // 网格的键盘焦点位:一块只可获焦点的区域(不拦点击)。持焦时把
                 // Tab/方向键/Esc 锁给网格,否则 egui 会拿它们在控件间遍历焦点
                 let grid_resp = ui.interact(
@@ -1969,8 +2115,9 @@ pub(crate) fn draw_table_view(
                     // 内建拖拽平移与矩形拖选冲突:拖动手势让位选区,平移走滚轮/滚动条
                     .drag_to_scroll(false)
                     .auto_shrink([false, false])
-                    // 常驻横向滚动条:即便没有溢出也显示,用户能明确知道表格可横向滚动
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .scroll_bar_visibility(
+                        egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                    )
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width().max(desired_w));
                         // 注:数据网格的“按住拖动平移”手势已移除——按住数据格拖动现在是
@@ -2911,8 +3058,9 @@ fn draw_data_table(
     let srt = &*sort;
     let table_left = ui.max_rect().left();
     let table_right = ui.max_rect().right();
-    // body 闭包内外层 ui 被 builder 借用,先 clone painter/ctx 供空行延伸与测试诊断
+    // body 闭包内外层 ui 被 builder 借用,先取 painter/ctx 绘制可见行并供测试诊断
     let body_painter = ui.painter().clone();
+    #[cfg(test)]
     let body_ctx = ui.ctx().clone();
     let builder = egui_extras::TableBuilder::new(ui)
         .id_salt(format!("data-table-{tab_id}"))
@@ -3127,7 +3275,7 @@ fn draw_data_table(
                 })
                 .unwrap_or(false)
         };
-        // rows() 消费 body:先取数据区矩形供空行延伸
+        // rows() 消费 body:先取数据区矩形限制绘制范围
         let brect = body.max_rect();
         let batch = body_painter.with_clip_rect(brect);
         body.rows(theme::row_h(), rows.row_count(), |mut row| {
@@ -3150,7 +3298,7 @@ fn draw_data_table(
                         ui.painter().rect_filled(rect, 0, p.selected_row);
                     } else if hovered {
                         ui.painter().rect_filled(rect, 0, p.row_hover);
-                    } else if ri % 2 == 1 {
+                    } else if ri % 2 == 1 && p.stripe != p.bg {
                         ui.painter().rect_filled(rect, 0, p.stripe);
                     }
                     ui.painter().text(
@@ -3161,6 +3309,7 @@ fn draw_data_table(
                         if row_selected { p.accent } else { p.muted },
                     );
                     theme::col_right_line(ui);
+                    theme::hline(ui.painter(),rect,p.row_line);
                     let resp = ui.allocate_rect(rect, crate::grid::cell_sense());
                     // 行号点击选择:单击=单选;⌘=切换多选;Shift=范围选(直接操作,不走弹窗)
                     let (cmd, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
@@ -3317,7 +3466,7 @@ fn draw_data_table(
                     ui.painter().rect_filled(rect, 0, p.selected_row);
                 } else if hovered {
                     ui.painter().rect_filled(rect, 0, p.row_hover);
-                } else if ri % 2 == 1 {
+                } else if ri % 2 == 1 && p.stripe != p.bg {
                     ui.painter().rect_filled(rect, 0, p.stripe);
                 }
                 if ui.allocate_rect(rect, crate::grid::cell_sense()).clicked() {
@@ -3327,37 +3476,6 @@ fn draw_data_table(
             geom.vis_rows.push((ri, row_y.get()));
             let _ = is_editing_row;
         });
-        // 空白区网格延续(Notion/Linear 式):数据行下方到网格底部画空行
-        // 斑马纹+行线——评审两轮共指"5 行数据下方 500px 纯背景的断裂感"。
-        // 放在逐行闭包之外(此前写在闭包内,每渲染一行就把整个空白区重画一遍,
-        // 冗余倍数 = 可见行数)
-        {
-            let mut y = brect.top() + rows.row_count() as f32 * theme::row_h();
-            let mut empty_ri = rows.row_count();
-            while y + theme::row_h() <= brect.bottom() + 0.5 {
-                let band = egui::Rect::from_min_max(
-                    egui::pos2(brect.left(), y),
-                    egui::pos2(brect.right(), y + theme::row_h()),
-                );
-                if empty_ri % 2 == 1 {
-                    body_painter.rect_filled(band, 0, p.stripe);
-                }
-                // 列分隔线延续到空白区:竖线位置与数据列右缘对齐
-                let mut ex = band.left();
-                for w in ws_snapshot.iter() {
-                    ex += w;
-                    if ex >= band.right() - 1.0 {
-                        break;
-                    }
-                    body_painter.line_segment(
-                        [egui::pos2(ex - 0.5, band.top()), egui::pos2(ex - 0.5, band.bottom())],
-                        egui::Stroke::new(1.0, p.row_line),
-                    );
-                }
-                y += theme::row_h();
-                empty_ri += 1;
-            }
-        }
         // —— 矩形拖选状态机(直接操作):按住数据格拖 = 选区;按住行号拖 = 行多选。
         // 命中用几何反推;钉住覆盖层滚动时做逆映射(按上一帧横向偏移)
         {
@@ -4061,7 +4179,16 @@ fn paint_col_head(
         egui::vec2(16.0, 16.0),
     );
     // 名称右侧让出控件的位置
-    theme::paint_col_title(painter, rect, name, reserve);
+    let numeric = anno
+        .types
+        .get(name)
+        .is_some_and(|ty| theme::numeric_type(ty));
+    let controls = if sorted.is_some() || show_funnel || show_pair {
+        reserve
+    } else {
+        0.
+    };
+    theme::paint_col_title(painter, rect, name, controls, numeric);
     match sorted {
         Some(asc) => paint_sort_arrow(painter, sort_center.x, cy1, asc, p.accent),
         None if show_pair => paint_sort_pair(painter, sort_center, p.muted),
@@ -4184,16 +4311,15 @@ fn draw_data_cell(
         painter.rect_filled(rect, 0, p.selected_row);
     } else if hovered_row {
         painter.rect_filled(rect, 0, p.row_hover);
-    } else if ri % 2 == 1 {
+    } else if ri % 2 == 1 && p.stripe != p.bg {
         painter.rect_filled(rect, 0, p.stripe);
     }
-    let _ = is_sel; // 原型为整行淡蓝底,不再单独加重单元格
     if changed {
         painter.rect_filled(rect.shrink2(egui::vec2(2.0, 3.0)), 3, p.change_bg);
     }
     if range_hit {
         // 选区浸染 + 边缘描线(拖选/Shift 点选的矩形单元格选区)
-        painter.rect_filled(rect, 0, range_tint(p.accent));
+        painter.rect_filled(rect, 0, range_tint(p.muted));
         let (t, b, l, r) = range_edges;
         let st = egui::Stroke::new(1.5, p.accent);
         if t {
@@ -4210,12 +4336,30 @@ fn draw_data_cell(
         }
     }
 
-    theme::paint_grid_value(painter, rect, v, changed, numeric, 512);
+    let mut text_rect = rect;
+    if !numeric && rect.width() > 68. {
+        if let Some(dot) = theme::status_dot(col_name, v) {
+            let x = rect.left() + 15.;
+            painter.circle_filled(egui::pos2(x, rect.center().y), 3., dot);
+            text_rect.min.x += 14.;
+        }
+    }
+    theme::paint_grid_value(painter, text_rect, v, changed, numeric, 512);
+    if text_rect.left() > rect.left() {
+        painter.hline(
+            rect.left()..=text_rect.left(),
+            rect.bottom() - 0.5,
+            egui::Stroke::new(1., p.row_line),
+        );
+    }
+    if is_sel && !range_hit {
+        theme::cell_focus(painter, rect);
+    }
 
     let resp = ui.allocate_rect(rect, crate::grid::cell_sense());
     if resp.clicked() {
         *new_selection = Some(Some((ri, ci)));
-        *detail = true; // 点击行数据:左侧拉起详情页
+        *detail = true; // 点击行数据:右侧拉起详情页
     }
     // 双击要落在同一格:egui 自带判定只看间隔不看位置,快速连点两格的第二下会直接进编辑
     if has_pk && resp.clicked() &&
@@ -4569,6 +4713,7 @@ pub(crate) fn execute_tab_action(app: &mut ShujingApp, ctx: &egui::Context, acti
             }
             app.load_rows(&tab_id);
         }
+        TabAction::ExportRow { tab_id, index } => crate::export::save_row(app, &tab_id, index),
         TabAction::ExportFile { tab_id, format } => crate::export::save(app, &tab_id, format),
         TabAction::ExportSql { tab_id } => {
             let Some(t) = app.table_tab(&tab_id) else {
@@ -5482,18 +5627,10 @@ fn conn_form_basic(ui: &mut egui::Ui, m: &mut ConnModal) {
         )
     });
     theme::form_row(ui, ui_kit::t!("Type", "类型"), |ui| {
-        let opts: Vec<(String, String)> = DB_TYPE_OPTS
-            .iter()
-            .map(|(_, l)| (l.to_string(), l.to_string()))
-            .collect();
-        if let Some(picked) =
-            theme::select(ui, "conn-dbtype", db_type_label(m.db_type), &opts, ui.available_width())
-        {
-            if let Some((t, _)) = DB_TYPE_OPTS.iter().find(|(_, l)| *l == picked) {
-                if m.db_type != *t {
-                    m.db_type = *t;
-                    on_db_type_change(m);
-                }
+        if let Some(ty) = db_type_picker::show(ui, m.db_type) {
+            if m.db_type != ty {
+                m.db_type = ty;
+                on_db_type_change(m);
             }
         }
         // 兼容库提示(协议兼容的国产/分布式库直接用同协议类型连)
@@ -6187,7 +6324,6 @@ impl eframe::App for ShujingApp {
         }
 
         // 顶部应用工具栏 + 侧栏 + 标签栏
-        self.draw_app_toolbar(ctx);
         self.draw_sidebar_panel(ctx);
         draw_tabs(self, ctx);
 
@@ -6516,70 +6652,6 @@ pub fn export_rows_inserts<R: RowAccess + ?Sized>(
 }
 
 /// 行详情悬浮层内容(列-值竖排);返回 true = 用户点了关闭
-fn detail_body(
-    ui: &mut egui::Ui,
-    tab_id: &str,
-    cols: &[String],
-    rows: &dyn RowAccess,
-    row_no: usize,
-) -> bool {
-    let p = theme::c();
-    let mut close = false;
-    ui.horizontal(|ui| {
-        ui.label(
-            theme::strong(format!("{} #{}", ui_kit::t!("Row", "行"), row_no), 14.0).color(p.text),
-        );
-        ui.label(
-            RichText::new(ui_kit::t!("Details", "详情"))
-                .size(theme::fs_px(11.0))
-                .color(p.muted),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::click());
-            if resp.hovered() {
-                ui.painter()
-                    .rect_filled(rect, egui::CornerRadius::same(5), p.elevated);
-            }
-            icons::paint_close(
-                ui.painter(),
-                rect.center(),
-                4.0,
-                if resp.hovered() { p.text } else { p.muted },
-            );
-            let _ = resp.clone().tip(ui_kit::t!("Close", "关闭"));
-            if resp.clicked() {
-                close = true;
-            }
-        });
-    });
-    ui.add_space(6.0);
-    egui::ScrollArea::vertical()
-        .id_salt(format!("detail-scroll-{tab_id}"))
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            let row = row_no - 1;
-            for (i, c) in cols.iter().take(rows.row_len(row)).enumerate() {
-                let v = rows.cell_str(row, i);
-                ui.label(RichText::new(c).font(theme::mono(11.0)).color(p.muted));
-                let text = v.unwrap_or("NULL");
-                ui.add(
-                    egui::Label::new(RichText::new(text).font(theme::mono(12.0)).color(
-                        if v.is_none() {
-                            p.null_text
-                        } else {
-                            p.cell_text
-                        },
-                    ))
-                    .wrap()
-                    .selectable(true),
-                );
-                theme::hairline_bottom(ui);
-                ui.add_space(4.0);
-            }
-        });
-    close
-}
-
 #[cfg(test)]
 mod export_tests {
     use super::export_rows_inserts;
